@@ -1,0 +1,32 @@
+# 大型二进制/可再生成产物，不入库
+*.iso
+work/extracted/
+work/assets/
+work/jp/
+work/ps2x-build/
+work/ghidra_proj/
+work/ghidra_export/
+work/recomp/output/
+work/ref/
+# 由重编译工具生成的函数分发表（77MB，可由 recomp 工具重新生成）
+work/ps2x/ps2xRuntime/src/runner/register_functions.cpp
+videos/
+tools/
+mc0/
+mc1/
+.screenshots/
+
+# 日志与临时导出
+*.log
+log
+dump.log
+*.raw
+
+# 构建/编辑器
+build/
+.vs/
+.vscode/
+*.o
+*.obj
+*.a
+*.so

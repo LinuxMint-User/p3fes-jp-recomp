@@ -1,0 +1,167 @@
+PS2 HARDWARE REFERENCE SOURCES
+Collected: 2026-11-15
+All files are publicly downloadable without login/payment.
+
+====================================================================
+A. OFFICIAL SONY (SCE) MANUALS, Version 6.0 (PDF)
+Source mirror: https://github.com/DarrenRainey/PS2-Programming-Docs
+(all files served via https://raw.githubusercontent.com/DarrenRainey/PS2-Programming-Docs/master/)
+====================================================================
+
+gs-users-manual.pdf
+  size: 1,265,948 bytes (1.3M), 176 pages, PDF 1.4
+  url:  https://raw.githubusercontent.com/DarrenRainey/PS2-Programming-Docs/master/GS_Users_Manual.pdf
+  info: GS User's Manual v6.0 - PSM formats, TBW, page/block/column addressing,
+        CLUT storage modes CSM1/CSM2, TEX0 bitfields, alpha/blend, tests,
+        transfers and DMA paths. PRIMARY GS REFERENCE.
+  verified: yes - pdfinfo "GS Users Manual", 176 pages; pdftotext finds
+        CLUT, CSM1, TEX0, PSMT8, Alpha blending; header %PDF-1.4.
+
+gs-users-manual-supplement.pdf
+  size: 393,773 bytes (385K), 22 pages, PDF 1.4
+  url:  https://raw.githubusercontent.com/DarrenRainey/PS2-Programming-Docs/master/GS_Users_Manual_Supplement.pdf
+  info: GS User's Manual v6.0 Supplement - corrections/errata to the GS manual
+        (read this alongside the main GS manual).
+  verified: yes - pdfinfo "GS Users Manual Supplement", 22 pages; %PDF-1.4.
+
+ee-core-users-manual.pdf
+  size: 1,306,759 bytes (1.2M), 180 pages, PDF 1.4
+  url:  https://raw.githubusercontent.com/DarrenRainey/PS2-Programming-Docs/master/EE_Core_Users_Manual.pdf
+  info: EE Core User's Manual v6.0 - R5900 core architecture, caches, TLB,
+        interrupts, timers, DMAC.
+  verified: yes - pdfinfo "EE Core User's Manual", 180 pages. (First download was
+        truncated at 1,115,730 bytes and failed pdfinfo; re-downloaded to full size.)
+
+ee-core-instruction-set.pdf
+  size: 1,820,607 bytes (1.8M), 408 pages, PDF 1.4
+  url:  https://raw.githubusercontent.com/DarrenRainey/PS2-Programming-Docs/master/EE_Core_Instruction_Set_Manual.pdf
+  info: EE Core Instruction Set Manual v6.0 - full R5900 MIPS instruction set
+        reference (encoding, semantics, delays, hazards).
+  verified: yes - pdfinfo "EE Core Instruction Set Manual", 408 pages.
+
+ee-users-manual.pdf
+  size: 1,963,242 bytes (1.9M), 218 pages, PDF 1.4
+  url:  https://raw.githubusercontent.com/DarrenRainey/PS2-Programming-Docs/master/EE_Users_Manual.pdf
+  info: EE User's Manual v6.0 - EE system level: memory map, VU0/VU1, DMAC,
+        GIF/VIF paths, EE-GS interconnection.
+  verified: yes - pdfinfo "EE User's Manual", 218 pages.
+
+ee-overview-manual.pdf
+  size: 571,805 bytes (559K), 64 pages, PDF 1.4
+  url:  https://raw.githubusercontent.com/DarrenRainey/PS2-Programming-Docs/master/EE_Overview_Manual.pdf
+  info: EE Overview v6.0 - high level PS2 hardware architecture overview
+        (EE, GS, IOP, buses, memory map). Best single "architecture overview".
+  verified: yes - pdfinfo "EE Overview", 64 pages.
+
+vu-users-manual.pdf
+  size: 1,787,849 bytes (1.8M), 368 pages, PDF 1.4
+  url:  https://raw.githubusercontent.com/DarrenRainey/PS2-Programming-Docs/master/VU_Users_Manual.pdf
+  info: VU User's Manual v6.0 - Vector Unit architecture, microcode, VU memory,
+        instructions and DMA (VIF) behaviour.
+  verified: yes - pdfinfo "VU User's Manual", 368 pages.
+
+====================================================================
+B. PS2TEK — MAINTAINED COMMUNITY GS / HARDWARE REFERENCE (HTML, saved pages)
+Source: https://israpps.github.io/ps2tek/  (Matias Israelson; revision 295bc61)
+Format: HTML (single-file pages, text/tables only, no external images).
+NOTE: pages link to the live site for navigation/CSS; content is readable offline.
+====================================================================
+
+gs-register-list.html
+  size: 24,392 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/Register_list.html
+  info: GS privilege/register list with bit layouts (incl. TEX0/TEX1/CLUT/TEST/ALPHA).
+  verified: yes - title "GS Register List", contains TEX0/CLUT/DMA text.
+
+gs-primitives.html
+  size: 24,436 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/Primitives.html
+  info: GS primitive types, vertex formats, GIF packet layout.
+  verified: yes - title "GS Primitives".
+
+gs-vertex-attributes.html
+  size: 25,198 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/Vertex_Attributes.html
+  info: GS vertex attributes (XYZ/UV/RGBA/Q/FOG), 32/64/128-bit vertex packing.
+  verified: yes - title "GS Vertex Attributes".
+
+gs-frame-and-zbuffer.html
+  size: 24,945 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/Frame_and_ZBUFFER.html
+  info: Frame/Z buffer setup, FBMSK, PSM, page layout, double buffering.
+  verified: yes - title "GS Frame and Z Buffers".
+
+gs-transfers.html
+  size: 26,014 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/Transfers.html
+  info: GS VRAM transfers (local-to-host/host-to-local), TRXPOS/TRXREG/TRXDIR,
+        image transfer path.
+  verified: yes - title "GS Transfers".
+
+gs-textures.html
+  size: 28,054 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/Textures.html
+  info: TEX0 bitfields, PSM formats, TBW, texture page/block/column addressing,
+        CLUT (CSM1/CSM2), swizzling. DIRECTLY RELEVANT TO TEXTURE BUGS.
+  verified: yes - title "GS Textures", 9 keyword hits (CSM1/CLUT/TEX0/PSMT8).
+
+gs-fog.html
+  size: 24,160 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/Fog.html
+  info: GS fog parameters and formula.
+  verified: yes - title "GS Fog".
+
+gs-alpha-blending.html
+  size: 25,645 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/AlphaBlending.html
+  info: Alpha blending modes (ALPHA register), Cs/Cd formulas, alpha test.
+  verified: yes - title "GS Alpha Blending".
+
+gs-tests-pixel-control.html
+  size: 25,643 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/Test_and_pixel_control.html
+  info: TEST register, Z test, ATE/ATST, DATE, pixel pipeline control.
+  verified: yes - title "GS Tests and Pixel Control".
+
+gs-sfx-optimizations.html
+  size: 28,495 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/GS/sfx_and_optimizations.html
+  info: GS special effects and optimization notes (swizzle tricks, packet batching).
+  verified: yes - title "GS Special Effects and Optimizations".
+
+ps2tek-overview.html
+  size: 24,705 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/Overview.html
+  info: PS2 hardware overview (EE/GS/IOP, buses, DMA channels) - community summary.
+  verified: yes - title "PS2 Overview".
+
+ps2tek-memory-map.html
+  size: 25,206 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/memory_maps.html
+  info: PS2 physical memory map (EE RAM, GS privileged regs, IOP, BIOS, scratchpad).
+  verified: yes - title "Memory Map".
+
+ps2tek-io-map.html
+  size: 33,348 bytes
+  url:  https://israpps.github.io/ps2tek/PS2/IO_Maps.html
+  info: PS2 I/O register maps, incl. GS/GIF/DMAC register addresses.
+  verified: yes - title "I/O Maps", 17 keyword hits.
+
+====================================================================
+C. NOT OBTAINED / SKIPPED
+====================================================================
+
+skipped: "Restrictions on EE/GS" (part of the v6.0 SystemDocs set) - only known
+  copies are on dead file-hosting links (rapidshare) or login/paid archive
+  forums; no public direct download found. It is partly covered by
+  gs-users-manual-supplement.pdf and the GS manual errata sections.
+
+skipped: PCSX2 GS renderer prose documentation - PCSX2 ships no standalone
+  public GS hardware manual; its knowledge lives in source code
+  (GSTextureCache.cpp, GSRendererHW.cpp) and the GameIndex workarounds.
+  ps2tek (section B) was collected instead as the maintained GS reference.
+
+skipped: EE/VU/SPU2 extras from the same mirror (eeprogramming.pdf,
+  PS2Optimisations.pdf, tx79architecture.pdf, SPU2_Overview_Manual.pdf) -
+  out of scope for the current GS rasterizer/CPU work; available at the
+  mirror URL above if needed later.

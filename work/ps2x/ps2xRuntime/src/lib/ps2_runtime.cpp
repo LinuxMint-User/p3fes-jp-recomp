@@ -16,6 +16,7 @@
 #include "ps2x/iop/iop_subsystem.h"
 
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <fstream>
 #include <cstdlib>
@@ -740,6 +741,19 @@ bool PS2Runtime::canBindIopRpc(uint32_t sid) const noexcept
 
 ps2x::iop::RpcResult PS2Runtime::handleIopRpc(uint8_t *rdram, R5900Context *ctx, ps2x::iop::RpcRequest request)
 {
+    // [rpc-sample] 采集宿主服务层的实现清单：每个 (sid, fno) 组合只打印一次。
+    // 用途：M0 按服务逐个替换 IOP 模块时，确认哪些接口真的被游戏调用。
+    {
+        static std::set<uint64_t> s_seen;
+        const uint64_t key = (static_cast<uint64_t>(request.sid) << 32) | request.function;
+        if (s_seen.insert(key).second)
+        {
+            RUNTIME_LOG("[rpc-sample] sid=0x" << std::hex << request.sid
+                        << " fno=0x" << request.function
+                        << " send=" << std::dec << request.send.size
+                        << " recv=" << request.receive.size << std::endl);
+        }
+    }
     auto scope = m_iopHost->enterCall(ctx, rdram);
     request.callToken = scope.token();
     return m_iopSubsystem->handleRpc(request);

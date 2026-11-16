@@ -14,3 +14,6 @@
 现行依据：
 - `docs/gs-spec/GS-机制规格清单.md` —— GS 行为规格（写 PSV 渲染器时的对照表，仍有效）
 - `docs/ps2-hw/` —— EE / VU / GS 官方手册与 ps2tek 摘要
+
+参考素材：
+- `videos/PCSX2-authentic.mp4` —— PCSX2 原版运行录像，作为后续画面/音频对照基准（未入库，本地保留）

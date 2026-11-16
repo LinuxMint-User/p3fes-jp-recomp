@@ -2056,27 +2056,32 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         g_movieSemaId.store(static_cast<int>(semaId));
 
         bool shouldSignal = false;
+        size_t pendingTotal = 0u;
+        size_t playbacks = 0u;
         {
             std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+            playbacks = g_mpeg_stub_state.playbackByMpeg.size();
             for (auto &[mpegAddr, playback] : g_mpeg_stub_state.playbackByMpeg)
             {
-                if (playback.pendingGuestDecodeAcks > 0u)
+                pendingTotal += static_cast<size_t>(playback.pendingGuestDecodeAcks);
+                if (playback.pendingGuestDecodeAcks > 0u && !shouldSignal)
                 {
                     --playback.pendingGuestDecodeAcks;
                     shouldSignal = true;
-                    break;
                 }
             }
         }
 
         static std::atomic<uint32_t> s_probe{0u};
         const uint32_t n = s_probe.fetch_add(1u);
-        if (n < 32u || (n % 200u) == 0u)
+        if (n < 200u || (n % 50u) == 0u)
         {
             RUNTIME_LOG("[mpegsem] n=" << std::dec << n
                         << " id=" << semaId
-                        << " ra=0x" << std::hex << ra
-                        << " signal=" << (shouldSignal ? 1 : 0) << std::dec
+                        << " ra=0x" << std::hex << ra << std::dec
+                        << " signal=" << (shouldSignal ? 1 : 0)
+                        << " pending=" << pendingTotal
+                        << " movies=" << playbacks
                         << std::endl);
         }
 
@@ -2647,7 +2652,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         {
             static std::atomic<uint32_t> s_gpic{0u};
             const uint32_t ng = s_gpic.fetch_add(1u, std::memory_order_relaxed);
-            if (ng < 40u || (ng % 20u) == 0u)
+            if (ng < 300u || (ng % 20u) == 0u)
             {
                 std::lock_guard<std::mutex> probeLock(g_mpeg_stub_mutex);
                 MpegPlaybackState &pb = getPlaybackState(mpegAddr);
@@ -2761,11 +2766,32 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     }
                     const uint64_t eligibleTick = (presentationTargetQ32 + kPictureClockOne - 1u) >> 32u;
                     lock.unlock();
+                    {
+                        static std::atomic<uint32_t> s_arm{0u};
+                        const uint32_t na = s_arm.fetch_add(1u, std::memory_order_relaxed);
+                        if (na < 40u || (na % 20u) == 0u)
+                        {
+                            RUNTIME_LOG("[picarm] n=" << std::dec << na
+                                        << " tick=" << (currentTickQ32 >> 32u)
+                                        << " waitUntil=" << (eligibleTick - 1u)
+                                        << std::endl);
+                        }
+                    }
                     runtime->eeScheduler().waitVSync(
                         eligibleTick - 1u,
                         -1,
                         [rdram, runtime](R5900Context &resumeContext)
                         {
+                            {
+                                static std::atomic<uint32_t> s_cb{0u};
+                                const uint32_t nc = s_cb.fetch_add(1u, std::memory_order_relaxed);
+                                if (nc < 40u || (nc % 20u) == 0u)
+                                {
+                                    RUNTIME_LOG("[piccb] n=" << std::dec << nc
+                                                << " v0=" << static_cast<int32_t>(getRegU32(&resumeContext, 2))
+                                                << std::endl);
+                                }
+                            }
                             if (static_cast<int32_t>(getRegU32(&resumeContext, 2)) < 0)
                             {
                                 return;

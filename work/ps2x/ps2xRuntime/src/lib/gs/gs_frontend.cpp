@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <sstream>
@@ -1288,6 +1289,23 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         t.csm = static_cast<uint8_t>((value >> 55) & 0x1);
         t.csa = static_cast<uint8_t>((value >> 56) & 0x1F);
         t.cld = static_cast<uint8_t>((value >> 61) & 0x7);
+        // [PROBE] PS2X_GS_TEX0LOG=1：打印 0x3780~0x3800 这一段 TEX0 写入，
+        // 用于确认"游戏到底写没写过 tbp=0x37c0"（PCSX2 的 T4 1024×512 就在 0x37c0）。
+        {
+            static const bool s_tex0Log = []
+            {
+                const char *v = std::getenv("PS2X_GS_TEX0LOG");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (s_tex0Log && t.tbp0 >= 0x3780u && t.tbp0 <= 0x3800u)
+            {
+                std::printf("[tex0] t=%llu ctx=%d tbp=0x%04x tbw=%u psm=0x%02x tw=%u th=%u cbp=0x%04x\n",
+                            (unsigned long long)(m_privRegs ? m_privRegs->vsyncTick.load(std::memory_order_relaxed) : 0ull),
+                            ci, t.tbp0, (unsigned)t.tbw, (unsigned)t.psm,
+                            (unsigned)t.tw, (unsigned)t.th, t.cbp);
+                std::fflush(stdout);
+            }
+        }
         m_backend->LoadClut(t, m_texclut);
         break;
     }
@@ -1746,9 +1764,13 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
     batch.state.textureWidth = static_cast<uint16_t>(1u << std::min<uint32_t>(batch.state.context.tex0.tw, 10u));
     batch.state.textureHeight = static_cast<uint16_t>(1u << std::min<uint32_t>(batch.state.context.tex0.th, 10u));
     const uint64_t tex1 = batch.state.context.tex1;
+    const uint8_t mxl = static_cast<uint8_t>((tex1 >> 2u) & 0x7u);
     const uint8_t mmag = static_cast<uint8_t>((tex1 >> 5u) & 0x1u);
     const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
-    batch.state.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
+    // MXL==0 时 MMIN 被硬件忽略，只用 MMAG 决定过滤方式。
+    batch.state.linearFilter = (mxl == 0u)
+                                   ? (mmag != 0u)
+                                   : (mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u);
     return batch;
 }
 
@@ -1771,6 +1793,15 @@ void GS::updatePreferredDisplaySourceForDraw(const GSPrimitiveBatch &batch)
     if (y0 > y1) std::swap(y0, y1);
     const int xEnd = x0 + std::max(1, x1 - x0) - 1;
     const int yEnd = y0 + std::max(1, y1 - y0) - 1;
+    // [EXPERIMENT] PS2X_GS_PREFER=0：关闭"全屏贴图拷贝 → 首选显示源"的启发式。
+    static const bool s_preferEnabled = []
+    {
+        const char *value = std::getenv("PS2X_GS_PREFER");
+        return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+    }();
+    if (!s_preferEnabled)
+        return;
+
     const uint8_t alphaMode = static_cast<uint8_t>(ctx.alpha & 0xFFu);
     const uint8_t alphaFix = static_cast<uint8_t>((ctx.alpha >> 32u) & 0xFFu);
     const bool displayCopy = state.prim.tme && state.prim.abe && state.prim.fst && state.prim.ctxt &&

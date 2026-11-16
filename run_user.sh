@@ -5,6 +5,16 @@
 cd "/run/media/echan/DATA/项目/GitHub Projects/P3FES-port2psv-project/work/game" || exit 1
 # 探针全部只读（受控实验已撤销）
 export PS2X_WATCH="0x1708900,0x1708904,0x19ce86c"
+# 记忆卡链路探针（[mcprobe]/[mcstate]）已在代码里常开：EE 侧 libmc/libdbc 关键函数入口
+# + libdbc 共享状态区 0x998E40 的转储，用于确认 IOP 有没有把“通道就绪/卡信息”写回 EE。
+# IPU 寄存器逐次访问日志（上限 400 条）：确认游戏是否真的依赖 IPU 硬件
+export PS2X_IPUWATCH=1
+# IOP 侧 SIO2 寄存器窗（0x1F808200-0x1F8082BF）+ DMA11/12 启动 + intrman 注册日志。
+# 目的：确认记忆卡链路（libmc -> DBCMAN -> mc2man -> SIO2MAN）到底有没有走到 SIO2 硬件。
+export PS2X_IOPHW=1
+# 跟踪 DBCMAN(0x1da00) 与 MC2_S1/mc2man(0x21000) 这段区间里发起的导入调用，
+# 看记忆卡链路的初始化到底停在哪一步。
+export PS2X_IOPTRACE=0x1da00-0x2a100
 # 绕过 GS 纹理页缓存（直接读 VRAM）。开缓存时背景出现脏块（缓存未随传输失效）。
 # 注意：变量名必须是 PS2X_TEXCACHE（之前写成 PS2X_TEXTCACHE，导致这个开关一直没生效）。
 export PS2X_TEXCACHE=0
@@ -20,6 +30,11 @@ export PS2X_GS_VRAM_DUMP=400
 # 上传监视：凡写入这几个区块的 GS 图片传输全部打印（dbp/dpsm/dbw/rrw/rrh + 源数据前 8 字节 + 写前 VRAM）
 # 前两个是帧缓冲（0x000000 / 0x118000）：验证"影片没停、还在往帧缓冲写东西"。
 export PS2X_GS_UPWATCH=0x000000,0x118000,0x2BC000,0x2FE000,0x378000,0x380000,0x3C0000,0x2FC000
+# 顺序探针：给 [upw] 上传和 0x3780 的采样都打上"帧号 + 帧内图元序号"，用来判断同一帧里
+# "先采样后写完"是否发生（若是，说明是提交时机问题，不是寻址/数据问题）。
+export PS2X_GS_TEXORDER=1
+# TEX0 写入探针：只打印 0x3780~0x3800 段，确认游戏是否写过 tbp=0x37c0
+export PS2X_GS_TEX0LOG=1
 # 受控实验：按"图层"屏蔽（1 层 = 1 个矩形 = 连续 2 个三角形，同 PS 图层直觉）
 # 这个界面：第 0 层=最底云、1~5 = 中间几层雾/格栅、第 6 层=前景云，第 7+ 层=按钮/文字/剪影
 # 例：关掉第 3 层 -> PS2X_GS_SKIP_LAYER=3 ；关掉第 1~3 层 -> PS2X_GS_SKIP_LAYER=1-4
@@ -38,11 +53,11 @@ export PS2X_GS_TRXLOG=1
 export PS2X_GS_FBHASH=1
 # 抓崩坏现场的完整绘制清单（顶点/TEX0/alpha/blend）+ 解码贴图。
 # 手动操作到界面的时机不稳定，所以铺一串 tick：停在菜单上总能命中其中几个。
-export PS2X_GS_DUMP_TICK=550,600,650,700,750,800,850,900,950,1000
+export PS2X_GS_DUMP_TICK=460,470,480,490,500,550,650,750,850
 # 全量显存快照（4MB/张），挑几张够用，用于离线复算贴图。
-export PS2X_GS_VRAM_DUMP_TICK=550,650,750,850
+export PS2X_GS_VRAM_DUMP_TICK=470,480,650,750
 # 导出"真正上屏"的 RGBA 帧（/tmp/ps2x_frame_<tick>.rgba），用于离线看清画面到底坏在哪一层
-export PS2X_FRAME_DUMP=550,650,750,850
+export PS2X_FRAME_DUMP=470,480,650,750
 # 判定实验：把指定贴图整张替换成"全透明"或"纯白"（用于二分定位坏图层）。
 #   PS2X_GS_TEX_REPLACE=0x2fe0,0x3620   只替换这些 tbp（可写 0x2bc0:0x14 限定 psm）
 #   PS2X_GS_TEX_REPLACE_MODE=white      默认 transparent

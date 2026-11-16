@@ -6,6 +6,8 @@
 #include "module_factories.h"
 #include "ps2x/iop/ps2_path.h"
 
+#include <iostream>
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -202,7 +204,29 @@ namespace ps2x::iop
         RpcResult emulated = m_impl->emulator.handleRpc(request);
         if (emulated.handled || !hle)
         {
+            // [PROBE] 每个 sid 首次收到请求时打印它的归属，用于确认记忆卡请求被谁接走。
+            static std::mutex s_routeMutex;
+            static std::unordered_set<uint32_t> s_routeLogged;
+            std::lock_guard<std::mutex> lock(s_routeMutex);
+            if (s_routeLogged.insert(request.sid).second)
+            {
+                std::cerr << "[sif:route] sid=0x" << std::hex << request.sid
+                          << " -> "
+                          << (emulated.handled ? std::string_view("emulator")
+                                               : std::string_view("unhandled"))
+                          << std::dec << std::endl;
+            }
             return emulated;
+        }
+        {
+            static std::mutex s_routeMutex2;
+            static std::unordered_set<uint32_t> s_routeLogged2;
+            std::lock_guard<std::mutex> lock(s_routeMutex2);
+            if (s_routeLogged2.insert(request.sid).second)
+            {
+                std::cerr << "[sif:route] sid=0x" << std::hex << request.sid
+                          << " -> " << hle->name() << std::dec << std::endl;
+            }
         }
         return hle->handleRpc(request);
     }

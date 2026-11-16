@@ -4,8 +4,24 @@
 #include "../core/iop_memory.h"
 #include "../services/iop_rpc.h"
 
+#include <cstdlib>
+#include <iostream>
+
 namespace ps2x::iop::detail
 {
+    namespace
+    {
+        bool traceIntrEnabled()
+        {
+            static const bool enabled = []
+            {
+                const char *value = std::getenv("PS2X_IOPHW");
+                return value != nullptr && value[0] != '\0' && value[0] != '0';
+            }();
+            return enabled;
+        }
+    }
+
     IopIntrman::IopIntrman(IopMemory &memory) noexcept
         : m_memory(memory)
     {
@@ -35,6 +51,11 @@ namespace ps2x::iop::detail
             return true;
         case 4: // RegisterIntrHandler
             m_handlers[static_cast<int>(a0)] = {a2, a3, cpu.gpr[28]};
+            if (traceIntrEnabled())
+            {
+                std::cerr << "[iopintr] register irq=" << a0 << " handler=0x" << std::hex << a2
+                          << " arg=0x" << a3 << std::dec << std::endl;
+            }
             setV0(0u);
             return true;
         case 5: // ReleaseIntrHandler
@@ -45,6 +66,8 @@ namespace ps2x::iop::detail
             m_enabled[static_cast<int>(a0)] = true;
             if (a0 < 32u)
                 m_memory.setInterruptMask(m_memory.interruptMask() | (1u << a0));
+            if (traceIntrEnabled())
+                std::cerr << "[iopintr] enable irq=" << a0 << std::endl;
             setV0(0u);
             return true;
         case 7: // DisableIntr

@@ -1,6 +1,9 @@
 #pragma once
 
+#include "../devices/sio2.h"
+
 #include <cstddef>
+#include <functional>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -70,11 +73,18 @@ namespace ps2x::iop::detail
         [[nodiscard]] std::optional<DmaStart> takeDmaStart() noexcept;
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
 
+        // 两个插槽的记忆卡镜像（528 字节/页的原始镜像）。路径为空表示该槽不插卡。
+        void openMemoryCards(const std::string &port0, const std::string &port1);
+
+        // 硬件设备抛出的中断（SIO2 的 IRQ17 等）交给上层派发到 guest 处理函数。
+        void setInterruptSink(std::function<void(int)> sink) { m_interruptSink = std::move(sink); }
+
         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
 
     private:
         [[nodiscard]] uint32_t readHardware32(uint32_t address) const;
         void writeHardware32(uint32_t address, uint32_t value);
+        void runSio2Dma(bool outbound);
         void markOwned(uint32_t address, size_t size);
 
         std::vector<uint8_t> m_ram;
@@ -87,5 +97,7 @@ namespace ps2x::iop::detail
         uint32_t m_interruptMask = 0;
         uint32_t m_interruptControl = 1;
         std::optional<DmaStart> m_dmaStart;
+        mutable Sio2Device m_sio2;
+        std::function<void(int)> m_interruptSink;
     };
 }

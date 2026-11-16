@@ -682,6 +682,7 @@ namespace ps2x::iop::detail
                 for (const auto &[id, th] : m_threads)
                 {
                     std::cerr << " [" << id << ":st" << static_cast<int>(th.state)
+                              << ":p" << th.priority
                               << ":pc" << std::hex << th.cpu.pc << std::dec
                               << ":w" << th.waitId << "]";
                 }
@@ -699,13 +700,36 @@ namespace ps2x::iop::detail
         {
             if (thread.state != IopThreadState::Ready)
                 continue;
-            if (next == nullptr || thread.priority < next->priority ||
-                (thread.priority == next->priority && thread.id < next->id))
+            // thbase 真机语义是“优先级数字小的先跑，同级 FIFO”（BIOS 0x47c：按优先级置就绪位图，
+            // 0x67ec+prio*8 的队列尾部入队）。但我们 HLE 的内核没有真定时器/中断，
+            // cri_adxi 的音频线程本该阻塞却一直 Ready，会把低优先级的 sio2d/mc2man 线程饿死。
+            // 这里加“饥饿补偿”：每被跳过一次，等效优先级提升 1，保证任何 Ready 线程都能轮到。
+            const uint32_t effective = thread.priority > thread.starveCount
+                                           ? thread.priority - thread.starveCount
+                                           : 0u;
+            if (next == nullptr)
+            {
+                next = &thread;
+                continue;
+            }
+            const uint32_t nextEffective = next->priority > next->starveCount
+                                               ? next->priority - next->starveCount
+                                               : 0u;
+            if (effective < nextEffective ||
+                (effective == nextEffective && thread.lastRunSeq < next->lastRunSeq))
                 next = &thread;
         }
         if (next == nullptr)
             return nullptr;
 
+        static uint64_t s_scheduleSeq = 0;
+        next->lastRunSeq = ++s_scheduleSeq;
+        next->starveCount = 0;
+        for (auto &[id, thread] : m_threads)
+        {
+            if (&thread != next && thread.state == IopThreadState::Ready)
+                ++thread.starveCount;
+        }
         m_currentThread = next;
         next->state = IopThreadState::Running;
         next->cpu.stopped = false;

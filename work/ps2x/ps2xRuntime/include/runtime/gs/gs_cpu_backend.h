@@ -19,7 +19,6 @@ public:
     void LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut) override;
     void BeginTransfer(const GSTransferCommand &command) override;
     void UploadImage(const uint8_t *data, uint32_t sizeBytes) override;
-
     void Flush() override;
     void TextureFlush() override;
     void Sync(GSSyncReason reason) override;
@@ -188,4 +187,15 @@ private:
     GSTransferSnapshot m_transferState{};
     std::vector<uint8_t> m_localToHostBuffer;
     size_t m_localToHostReadPos = 0;
+    // 24 位上传的挂起字节：GIF 数据包恒为 16 字节整数倍，而一个 CT24 像素占 3 字节，
+    // 每个包末尾会剩下 1~2 字节，必须留到下一个包继续拼，否则后续像素整体错位。
+    uint8_t m_uploadPending[3] = {};
+    uint8_t m_uploadPendingBytes = 0;
+    // [EXPERIMENT] PS2X_GS_UPBUF=1：按 PCSX2 的方式先把整次传输收满再写 VRAM。
+    // 默认关闭（保持原有的流式写入）。
+    void UploadImageBytes(const uint8_t *data, uint32_t sizeBytes);
+    std::vector<uint8_t> m_uploadBuffer;
+    // [PROBE] PS2X_GS_TRXCHK=1：统计每次传输"声明字节数 vs 实收字节数 vs 已写像素"，
+    // 用于判断 GIF→VRAM 这条通道是否在字节层面丢数据。
+    uint64_t m_transferBytesReceived = 0u;
 };

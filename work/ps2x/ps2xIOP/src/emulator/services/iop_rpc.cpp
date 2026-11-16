@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <map>
+#include <mutex>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -342,13 +344,19 @@ namespace ps2x::iop::detail
                                                                request.send.size,
                                                                0u,
                                                                server.gp);
-        if (request.sid == 0x90000200u)
+        if (request.sid == 0x90000200u || (request.sid >= 0x80001300u && request.sid <= 0x8000131Fu))
         {
-            static std::atomic<uint32_t> s_disp{0u};
-            const uint32_t n = s_disp.fetch_add(1u);
-            if (n < 40u || (n % 500u) == 0u)
+            static std::mutex s_dispMutex;
+            static std::map<uint32_t, uint32_t> s_disp;
+            uint32_t n = 0u;
             {
-                std::cerr << "[ioprpc:90000200] n=" << std::dec << n
+                std::lock_guard<std::mutex> lock(s_dispMutex);
+                n = s_disp[request.sid]++;
+            }
+            if (n < 40u || (n % 200u) == 0u)
+            {
+                std::cerr << "[ioprpc" << (request.sid == 0x90000200u ? ":cdvd" : ":mc") << "] sid=0x"
+                          << std::hex << request.sid << " n=" << std::dec << n
                           << " fn=0x" << std::hex << request.function
                           << " sendSize=0x" << request.send.size
                           << " recvSize=0x" << request.receive.size

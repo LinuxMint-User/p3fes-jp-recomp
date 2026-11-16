@@ -1,13 +1,17 @@
 # 大型二进制/可再生成产物，不入库
 *.iso
+*.tar.gz
+scph10000.bin
 work/extracted/
 work/assets/
+work/game/
 work/jp/
 work/ps2x-build/
 work/ghidra_proj/
 work/ghidra_export/
 work/recomp/output/
 work/ref/
+work/pcsx2texdump/
 # 由重编译工具生成的函数分发表（77MB，可由 recomp 工具重新生成）
 work/ps2x/ps2xRuntime/src/runner/register_functions.cpp
 videos/

@@ -211,6 +211,52 @@ namespace
         return enabled;
     }
 
+    // [EXPERIMENT] PS2X_GS_POISON="addr:len[,addr:len]"：每帧把这些显存区间刷成 0xFF，
+    // 用于二分"某块画面到底从显存哪里读数据"。
+    void GsApplyPoison(uint8_t *vram, uint32_t size)
+    {
+        static const std::vector<std::pair<uint32_t, uint32_t>> ranges = []
+        {
+            std::vector<std::pair<uint32_t, uint32_t>> out;
+            const char *value = std::getenv("PS2X_GS_POISON");
+            if (value == nullptr || value[0] == '\0')
+                return out;
+            const std::string spec = value;
+            size_t start = 0u;
+            while (start < spec.size())
+            {
+                const size_t comma = spec.find(',', start);
+                const std::string item = spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                const size_t colon = item.find(':');
+                if (colon != std::string::npos)
+                {
+                    const uint32_t addr = static_cast<uint32_t>(std::strtoul(item.substr(0, colon).c_str(), nullptr, 0));
+                    const uint32_t len = static_cast<uint32_t>(std::strtoul(item.substr(colon + 1u).c_str(), nullptr, 0));
+                    if (len > 0u)
+                        out.emplace_back(addr & 0x3FFFFFu, len);
+                }
+                if (comma == std::string::npos)
+                    break;
+                start = comma + 1u;
+            }
+            return out;
+        }();
+        if (ranges.empty() || vram == nullptr || size == 0u)
+            return;
+        for (const auto &r : ranges)
+        {
+            uint32_t offset = r.first % size;
+            uint32_t remaining = r.second;
+            while (remaining > 0u)
+            {
+                const uint32_t chunk = std::min<uint32_t>(remaining, size - offset);
+                std::memset(vram + offset, 0xFF, chunk);
+                remaining -= chunk;
+                offset = 0u;
+            }
+        }
+    }
+
     // [EXPERIMENT] PS2X_FBFAST=0 关闭帧缓冲算术寻址（回退到查表实现）。
     bool framebufferFastAddressEnabled()
     {
@@ -220,6 +266,164 @@ namespace
             return !(value != nullptr && value[0] == '0' && value[1] == '\0');
         }();
         return enabled;
+    }
+
+    // [EXPERIMENT] PS2X_GS_PREFER=0：关闭"全屏贴图拷贝 → 首选显示源"的启发式
+    // （这是模拟器自创的行为，硬件没有）。默认开启，保持原有表现。
+    bool preferredDisplaySourceEnabled()
+    {
+        static const bool enabled = []
+        {
+            const char *value = std::getenv("PS2X_GS_PREFER");
+            return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+        }();
+        return enabled;
+    }
+
+    // [EXPERIMENT] PS2X_GS_FBFALLBACK=0：关闭"显示缓冲全黑就换上下文里的帧缓冲"的回退。
+    bool framebufferFallbackEnabled()
+    {
+        static const bool enabled = []
+        {
+            const char *value = std::getenv("PS2X_GS_FBFALLBACK");
+            return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+        }();
+        return enabled;
+    }
+
+    // [EXPERIMENT] PS2X_GS_FIELD=0：关闭"按 vsync 奇偶猜场"的显示方式。
+    bool fieldModeEnabled()
+    {
+        static const bool enabled = []
+        {
+            const char *value = std::getenv("PS2X_GS_FIELD");
+            return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+        }();
+        return enabled;
+    }
+
+    // [EXPERIMENT] PS2X_GS_CLUTCACHE=0：关闭 CLUT 解析/展开缓存（每次都重新算）。
+    bool clutCacheEnabled()
+    {
+        static const bool enabled = []
+        {
+            const char *value = std::getenv("PS2X_GS_CLUTCACHE");
+            return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+        }();
+        return enabled;
+    }
+
+    // [PROBE] PS2X_GS_TBPUSE=1：按帧统计每个被采样贴图（tbp + psm）被多少图元用到，
+    // 每 60 帧打印一次。用途：找"由大量小图元拼出来的整屏图层"——
+    // 这种层不会被 [fsq]（按整屏判定）识别，所以此前一直没出现在统计里。
+    struct TbpUseEntry
+    {
+        uint32_t tbp = 0u;
+        uint8_t psm = 0u;
+        uint32_t count = 0u;
+    };
+
+    std::vector<TbpUseEntry> &TbpUseTable()
+    {
+        static std::vector<TbpUseEntry> table;
+        return table;
+    }
+
+    bool tbpUseEnabled()
+    {
+        static const bool enabled = []
+        {
+            const char *value = std::getenv("PS2X_GS_TBPUSE");
+            return value != nullptr && value[0] == '1';
+        }();
+        return enabled;
+    }
+
+    void recordTbpUse(uint32_t tbp, uint8_t psm)
+    {
+        if (!tbpUseEnabled())
+            return;
+        std::vector<TbpUseEntry> &table = TbpUseTable();
+        for (TbpUseEntry &entry : table)
+        {
+            if (entry.tbp == tbp && entry.psm == psm)
+            {
+                ++entry.count;
+                return;
+            }
+        }
+        table.push_back(TbpUseEntry{tbp, psm, 1u});
+    }
+
+    void dumpTbpUse()
+    {
+        if (!tbpUseEnabled())
+            return;
+        static uint64_t frames = 0u;
+        if (++frames % 60ull != 0ull)
+            return;
+
+        std::vector<TbpUseEntry> &table = TbpUseTable();
+        std::sort(table.begin(), table.end(), [](const TbpUseEntry &a, const TbpUseEntry &b)
+                  { return a.count > b.count; });
+        std::printf("[tbpuse] f=%llu unique=%zu:", (unsigned long long)GsPresentCount(), table.size());
+        const size_t limit = std::min<size_t>(table.size(), 10u);
+        for (size_t i = 0u; i < limit; ++i)
+            std::printf(" %04x/psm%02x x%u", table[i].tbp, (unsigned)table[i].psm, table[i].count);
+        std::printf("\n");
+        std::fflush(stdout);
+        table.clear();
+    }
+
+    // [EXPERIMENT] 启动时回显所有实验开关的实际取值。
+    // 起因：曾出现过环境变量没传进进程、探针静默不打印，导致整轮实验白跑。
+    void dumpExperimentEnv()
+    {
+        static bool dumped = false;
+        if (dumped)
+            return;
+        dumped = true;
+
+        struct EnvItem
+        {
+            const char *name;
+            const char *fallback; // 变量未设置时代码实际采用的行为
+        };
+        static const EnvItem items[] = {
+            {"PS2X_GS_PROBE", "off"},
+            {"PS2X_GS_PAGEHASH", "off"},
+            {"PS2X_GS_TRXCHK", "off"},
+            {"PS2X_GS_TEXORDER", "off"},
+            {"PS2X_GS_UPWATCH", "off"},
+            {"PS2X_GS_TEX_REPLACE", "off"},
+            {"PS2X_GS_TEX_REPLACE_MODE", "white"},
+            {"PS2X_GS_POISON", "off"},
+            {"PS2X_GS_SKIP_LAYER", "off"},
+            {"PS2X_GS_DUMP_TICK", "default"},
+            {"PS2X_GS_THREADS", "0"},
+            {"PS2X_TEXCACHE", "on"},
+            {"PS2X_TEXDECODE", "on"},
+            {"PS2X_FBFAST", "on"},
+            {"PS2X_GIF_NATIVE", "on"},
+            {"PS2X_GS_PREFER", "on"},
+            {"PS2X_GS_FBFALLBACK", "on"},
+            {"PS2X_GS_FIELD", "on"},
+            {"PS2X_GS_CLUTCACHE", "on"},
+            {"PS2X_GS_FLUSHALWAYS", "off"},
+            {"PS2X_GS_TBPUSE", "off"},
+            {"PS2X_GS_UPBUF", "off"},
+        };
+
+        std::printf("[env] ---- 实验开关实际取值 ----\n");
+        for (const EnvItem &item : items)
+        {
+            const char *value = std::getenv(item.name);
+            if (value != nullptr && value[0] != '\0')
+                std::printf("[env] %-26s = %s\n", item.name, value);
+            else
+                std::printf("[env] %-26s = (unset, default=%s)\n", item.name, item.fallback);
+        }
+        std::fflush(stdout);
     }
 
     // [EXPERIMENT] 行级并行光栅化线程池（默认关闭，PS2X_GS_THREADS=N 才启用）。
@@ -506,16 +710,9 @@ namespace
         const uint8_t atst = static_cast<uint8_t>((testReg >> 1) & 0x7u);
         const uint8_t aref = static_cast<uint8_t>((testReg >> 4) & 0xFFu);
 
-        // GS 的像素 alpha 是 0..128（0x80 = 1.0），而 TEST.AREF 是 8 位 0..255；
-        // 硬件比较的是展开后的 8 位 alpha，所以这里必须先 *2，否则半透明区会被误判丢弃。
-        // PS2X_GS_ATST8=0 可退回旧的（未展开）行为，便于对拍。
-        static const bool s_alphaExpand = []()
-        {
-            const char *value = std::getenv("PS2X_GS_ATST8");
-            return value == nullptr || value[0] == '\0' || value[0] != '0';
-        }();
-        const int alpha8 = s_alphaExpand ? std::min(255, static_cast<int>(alpha) * 2)
-                                         : static_cast<int>(alpha);
+        // alpha test 直接比较原始 8 位 alpha（0..255）与 AREF，不做任何缩放：
+        // 0x80 = 1.0 只是显示混合的约定，alpha test 没有翻倍语义。
+        const int alpha8 = static_cast<int>(alpha);
 
         switch (atst)
         {
@@ -726,9 +923,10 @@ namespace
         const uint32_t dw = static_cast<uint32_t>((display64 >> 32) & 0x0FFFu);
         const uint32_t dh = static_cast<uint32_t>((display64 >> 44) & 0x07FFu);
         const uint32_t magh = static_cast<uint32_t>((display64 >> 23) & 0x0Fu);
+        const uint32_t magv = static_cast<uint32_t>((display64 >> 27) & 0x3u);
 
         outWidth = (dw + 1u) / (magh + 1u);
-        outHeight = dh + 1u;
+        outHeight = (dh + 1u) / (magv + 1u);
         if (outWidth < 64u || outHeight < 64u)
         {
             outWidth = kDefaultDisplayWidth;
@@ -928,6 +1126,7 @@ void GSCpuBackend::Initialize(uint8_t *vram, uint32_t vramSize)
     m_vram = vram;
     m_vramSize = vramSize;
     ResetUnlocked();
+    dumpExperimentEnv();
 }
 
 void GSCpuBackend::Reset()
@@ -946,6 +1145,8 @@ void GSCpuBackend::ResetUnlocked()
     m_transfer.direction = 3u;
     m_transferState = {};
     m_transferState.direction = 3u;
+    m_uploadPendingBytes = 0u;
+    m_uploadBuffer.clear();
     m_localToHostBuffer.clear();
     m_localToHostReadPos = 0u;
 }
@@ -1769,6 +1970,9 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
         }
     });
 
+    if (state.prim.tme)
+        recordTbpUse(ctx.tex0.tbp0, static_cast<uint8_t>(ctx.tex0.psm));
+
     if (shouldDumpDrawTick(batch.tick))
     {
         static uint64_t s_dumpTick = UINT64_MAX;
@@ -1992,6 +2196,9 @@ namespace
         uint8_t dsel = 0;
         uint8_t fix = 0;
         bool fba = false;
+        bool colclamp = false;
+        bool dthe = false;
+        uint64_t dimx = 0;
         uint32_t fbmsk = 0;
         bool fbReadNeeded = false;
         bool fge = false;
@@ -2048,6 +2255,9 @@ namespace
         p.dsel = static_cast<uint8_t>((ctx.alpha >> 6) & 3u);
         p.fix = static_cast<uint8_t>((ctx.alpha >> 32) & 0xFFu);
         p.fba = (ctx.fba & 0x1ull) != 0ull;
+        p.colclamp = (state.colclamp & 0x1ull) != 0ull;
+        p.dthe = (state.dthe & 0x1ull) != 0ull;
+        p.dimx = state.dimx;
         p.fbmsk = ctx.frame.fbmsk;
         p.fbReadNeeded = p.fbmsk != 0u || p.abe;
         p.fge = state.prim.fge;
@@ -2114,10 +2324,14 @@ namespace
 
         if (p.fge)
         {
-            const uint32_t inverseFog = 255u - fog;
-            r = static_cast<uint8_t>(((static_cast<uint32_t>(fog) * r) >> 8) + ((inverseFog * p.fogR) >> 8));
-            g = static_cast<uint8_t>(((static_cast<uint32_t>(fog) * g) >> 8) + ((inverseFog * p.fogG) >> 8));
-            b = static_cast<uint8_t>(((static_cast<uint32_t>(fog) * b) >> 8) + ((inverseFog * p.fogB) >> 8));
+            // C' = (C*FOG + FOGCOL*(256-FOG)) >> 8
+            const uint32_t inverseFog = 256u - fog;
+            r = static_cast<uint8_t>((static_cast<uint32_t>(fog) * r +
+                                      inverseFog * static_cast<uint32_t>(p.fogR)) >> 8);
+            g = static_cast<uint8_t>((static_cast<uint32_t>(fog) * g +
+                                      inverseFog * static_cast<uint32_t>(p.fogG)) >> 8);
+            b = static_cast<uint8_t>((static_cast<uint32_t>(fog) * b +
+                                      inverseFog * static_cast<uint32_t>(p.fogB)) >> 8);
         }
 
         const PixelWriteMask writeMask = p.alphaTestEnabled
@@ -2164,21 +2378,35 @@ namespace
 
         if (writeMask.writesFramebuffer())
         {
-            const u8 srcR = r;
-            const u8 srcG = g;
-            const u8 srcB = b;
+            // 混合在 8 位域里算完再按 COLCLAMP 收尾；溢出/下溢必须留到收尾处理，
+            // 不能在每个通道上就地 clamp（COLCLAMP=0 时硬件是回绕，不是饱和）。
+            int outR = r;
+            int outG = g;
+            int outB = b;
+            int outA = a;
 
             if (p.abe)
             {
-                const uint8_t dr = static_cast<uint8_t>(fbrgba & 0xFFu);
-                const uint8_t dg = static_cast<uint8_t>((fbrgba >> 8) & 0xFFu);
-                const uint8_t db = static_cast<uint8_t>((fbrgba >> 16) & 0xFFu);
-                const uint8_t da = static_cast<uint8_t>((fbrgba >> 24) & 0xFFu);
+                const int dr = static_cast<int>(fbrgba & 0xFFu);
+                const int dg = static_cast<int>((fbrgba >> 8) & 0xFFu);
+                const int db = static_cast<int>((fbrgba >> 16) & 0xFFu);
+                const int da = static_cast<int>((fbrgba >> 24) & 0xFFu);
 
-                if (!(p.pabe && (a & 0x80u) == 0u))
+                if (p.pabe && (a & 0x80u) == 0u)
                 {
-                    const int cAlpha = (p.csel == 0) ? a : (p.csel == 1) ? da
-                                                                         : p.fix;
+                    // PABE 且源 alpha 最高位为 0：整像素（含 alpha）取源值。
+                    outR = r;
+                    outG = g;
+                    outB = b;
+                    outA = a;
+                }
+                else
+                {
+                    // CT24 + ALPHA.C=Cd：目标没有 alpha 通道，乘 C 被硬件跳过（等价 C=1.0）。
+                    int cAlpha = (p.csel == 0) ? static_cast<int>(a)
+                                               : (p.csel == 1) ? da : static_cast<int>(p.fix);
+                    if (p.fbIs24 && p.csel == 1)
+                        cAlpha = 128;
 
                     auto pick = [](uint8_t sel, int cs, int cd) -> int
                     {
@@ -2188,17 +2416,46 @@ namespace
                             return cd;
                         return 0;
                     };
+                    auto blend = [&](uint8_t asel, uint8_t bsel, uint8_t dsel, int cs, int cd) -> int
+                    {
+                        return ((pick(asel, cs, cd) - pick(bsel, cs, cd)) * cAlpha >> 7) + pick(dsel, cs, cd);
+                    };
 
-                    r = clampU8(((pick(p.asel, r, dr) - pick(p.bsel, r, dr)) * cAlpha >> 7) + pick(p.dsel, r, dr));
-                    g = clampU8(((pick(p.asel, g, dg) - pick(p.bsel, g, dg)) * cAlpha >> 7) + pick(p.dsel, g, dg));
-                    b = clampU8(((pick(p.asel, b, db) - pick(p.bsel, b, db)) * cAlpha >> 7) + pick(p.dsel, b, db));
+                    outR = blend(p.asel, p.bsel, p.dsel, r, dr);
+                    outG = blend(p.asel, p.bsel, p.dsel, g, dg);
+                    outB = blend(p.asel, p.bsel, p.dsel, b, db);
+                    // PABE 下 alpha 也按像素混合；非 PABE 时 alpha 取源值。
+                    outA = p.pabe ? blend(p.asel, p.bsel, p.dsel, a, da) : static_cast<int>(a);
                 }
-                else
-                {
-                    r = srcR;
-                    g = srcG;
-                    b = srcB;
-                }
+            }
+
+            // DTHE：只对 16 位帧缓冲生效，在混合之后、收尾之前加上抖动矩阵值。
+            if (p.dthe && p.fbIs16)
+            {
+                const uint32_t row = static_cast<uint32_t>(y) & 3u;
+                const uint32_t column = static_cast<uint32_t>(x) & 3u;
+                const uint32_t shift = (row * 4u + column) * 4u;
+                int dither = static_cast<int>((p.dimx >> shift) & 0x7u);
+                if (dither >= 4)
+                    dither -= 8; // DIMX 的 DMxy 是 3 位有符号
+                outR += dither;
+                outG += dither;
+                outB += dither;
+            }
+
+            if (p.colclamp)
+            {
+                r = clampU8(outR);
+                g = clampU8(outG);
+                b = clampU8(outB);
+                a = clampU8(outA);
+            }
+            else
+            {
+                r = static_cast<uint8_t>(outR & 0xFF);
+                g = static_cast<uint8_t>(outG & 0xFF);
+                b = static_cast<uint8_t>(outB & 0xFF);
+                a = static_cast<uint8_t>(outA & 0xFF);
             }
 
             if (writeMask.writeAlpha && p.fba && !p.fbIs24)
@@ -2561,10 +2818,13 @@ const uint16_t *GSCpuBackend::ClutEntriesFor(const GSTex0Reg &tex)
     key.cbp = tex.cbp;
     key.cpsm = tex.cpsm;
     key.csa = tex.csa;
-    for (const ResolvedClutSlot &slot : m_resolvedCluts)
+    if (clutCacheEnabled())
     {
-        if (slot.valid && slot.key == key)
-            return slot.entries.data();
+        for (const ResolvedClutSlot &slot : m_resolvedCluts)
+        {
+            if (slot.valid && slot.key == key)
+                return slot.entries.data();
+        }
     }
 
     ResolvedClutSlot &slot = m_resolvedCluts[m_resolvedClutNext++ % kResolvedClutSlots];
@@ -2588,7 +2848,7 @@ const uint32_t *GSCpuBackend::DecodedClutFor(const GSTex0Reg &tex, const GSTexaR
     key.ta1 = texa.ta1;
     key.aem = texa.aem ? 1u : 0u;
 
-    if (!(key == m_decodedClutKey))
+    if (!clutCacheEnabled() || !(key == m_decodedClutKey))
     {
         const uint16_t *entries = ClutEntriesFor(tex);
         for (uint32_t i = 0u; i < 512u; ++i)
@@ -2691,6 +2951,52 @@ const GSCpuBackend::DecodedTexture *GSCpuBackend::AcquireDecodedTexture(const GS
 {
     if (width <= 0 || height <= 0)
         return nullptr;
+
+    // [EXPERIMENT] PS2X_GS_FLUSHALWAYS=1：每次采样前强制失效全部纹理缓存。
+    // 用来判别"画面里的旧内容是不是缓存里的过期数据"——正常实现下它应当毫无影响，
+    // 如果开启后画面变正常，说明缓存失效时机有漏。
+    {
+        static const bool s_flushAlways = []
+        {
+            const char *value = std::getenv("PS2X_GS_FLUSHALWAYS");
+            return value != nullptr && value[0] == '1';
+        }();
+        if (s_flushAlways)
+        {
+            m_texturePageCache.Invalidate();
+            InvalidateDecodedTextures();
+        }
+    }
+
+    // [PROBE] PS2X_GS_TEXORDER=1：记录"采样 0x378000 这一层"发生在帧内第几个图元，
+    // 与 [upw] 的 f/seq 对照，判断上传与采样在同一帧里的先后顺序。
+    {
+        static const bool s_texOrder = []
+        {
+            const char *value = std::getenv("PS2X_GS_TEXORDER");
+            return value != nullptr && value[0] == '1';
+        }();
+        if (s_texOrder && tex.tbp0 == 0x3780u)
+        {
+            static uint64_t s_lastFrame = ~0ull;
+            static int s_perFrame = 0;
+            if (GsPresentCount() != s_lastFrame)
+            {
+                s_lastFrame = GsPresentCount();
+                s_perFrame = 0;
+            }
+            if (s_perFrame < 4)
+            {
+                ++s_perFrame;
+                std::printf("[ord] f=%llu seq=%llu DRAW tbp=0x3780 tw=%u th=%u tbw=%u\n",
+                            (unsigned long long)GsPresentCount(),
+                            (unsigned long long)GsFramePrimIndex(),
+                            (unsigned)tex.tw, (unsigned)tex.th, (unsigned)tex.tbw);
+                std::fflush(stdout);
+            }
+        }
+    }
+
     if (!textureDecodeCacheEnabled())
         return nullptr;
 
@@ -3013,8 +3319,9 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
                     }
                 }
                 char path[160];
-                std::snprintf(path, sizeof(path), "/tmp/ps2x_dec_%03llu_tbp%04x_psm%02x_%dx%d.raw",
+                std::snprintf(path, sizeof(path), "/tmp/ps2x_dec_%03llu_f%llu_tbp%04x_psm%02x_%dx%d.raw",
                               (unsigned long long)(s_dumpedKeys.size() - 1u),
+                              (unsigned long long)GsPresentCount(),
                               ctx.tex0.tbp0, ctx.tex0.psm, w, h);
                 if (FILE *f = std::fopen(path, "wb"))
                 {
@@ -3249,8 +3556,9 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
                     }
                 }
                 char path[160];
-                std::snprintf(path, sizeof(path), "/tmp/ps2x_dec_%03llu_tbp%04x_psm%02x_%dx%d.raw",
+                std::snprintf(path, sizeof(path), "/tmp/ps2x_dec_%03llu_f%llu_tbp%04x_psm%02x_%dx%d.raw",
                               (unsigned long long)(s_dumpedKeys.size() - 1u),
+                              (unsigned long long)GsPresentCount(),
                               ctx.tex0.tbp0, ctx.tex0.psm, w, h);
                 if (FILE *f = std::fopen(path, "wb"))
                 {
@@ -3474,6 +3782,61 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch)
 void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    // [PROBE] PS2X_GS_TRXCHK=1：上一次传输如果在"没有写完"的情况下被新传输顶掉，
+    // 说明这条通道丢了数据（或者游戏真的中途改主意）。只读，不改任何行为。
+    {
+        static const bool s_trxChk = []
+        {
+            const char *value = std::getenv("PS2X_GS_TRXCHK");
+            if (value != nullptr)
+                return value[0] == '1';
+            const char *probe = std::getenv("PS2X_GS_PROBE");
+            return probe != nullptr && probe[0] == '1';
+        }();
+        if (s_trxChk && m_transferState.direction == 0u && m_transferState.totalPixels != 0u &&
+            m_transferState.copiedPixels != m_transferState.totalPixels)
+        {
+            uint64_t bytesPerPixel = 4u;
+            switch (m_transfer.bitbltbuf.dpsm)
+            {
+            case GS_PSM_CT16:
+            case GS_PSM_CT16S:
+            case GS_PSM_Z16:
+            case GS_PSM_Z16S:
+                bytesPerPixel = 2u;
+                break;
+            case GS_PSM_T8:
+            case GS_PSM_T8H:
+                bytesPerPixel = 1u;
+                break;
+            case GS_PSM_T4:
+            case GS_PSM_T4HL:
+            case GS_PSM_T4HH:
+                bytesPerPixel = 0u;
+                break;
+            case GS_PSM_CT24:
+            case GS_PSM_Z24:
+                bytesPerPixel = 3u;
+                break;
+            default:
+                break;
+            }
+            const uint64_t pixels = m_transferState.totalPixels;
+            const uint64_t declared = (bytesPerPixel != 0u) ? pixels * bytesPerPixel : (pixels + 1u) / 2u;
+            std::printf("[trxchk] f=%llu INCOMPLETE dbp=0x%04x dpsm=0x%02x dbw=%u rrw=%u rrh=%u "
+                        "declared=%lluB received=%lluB copied=%u/%u\n",
+                        (unsigned long long)GsPresentCount(),
+                        (unsigned)m_transfer.bitbltbuf.dbp, (unsigned)m_transfer.bitbltbuf.dpsm,
+                        (unsigned)m_transfer.bitbltbuf.dbw,
+                        (unsigned)m_transfer.trxreg.rrw, (unsigned)m_transfer.trxreg.rrh,
+                        (unsigned long long)declared, (unsigned long long)m_transferBytesReceived,
+                        (unsigned)m_transferState.copiedPixels, (unsigned)m_transferState.totalPixels);
+            std::fflush(stdout);
+        }
+    }
+    m_transferBytesReceived = 0u;
+
     m_transfer = command;
     m_transferState.x = command.trxpos.dsax;
     m_transferState.y = command.trxpos.dsay;
@@ -3481,6 +3844,8 @@ void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
     m_transferState.copiedPixels = 0u;
     m_transferState.direction = command.direction;
     m_transferState.localToHostPendingBytes = 0u;
+    m_uploadPendingBytes = 0u;
+    m_uploadBuffer.clear();
 
     if (command.direction == 2u)
         PerformLocalToLocalTransfer();
@@ -3491,6 +3856,65 @@ void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
 void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (!data || sizeBytes == 0u || !m_vram)
+        return;
+
+    // [EXPERIMENT] PS2X_GS_UPBUF=1：按 PCSX2 的做法先把整次传输收满再写，
+    // 避免"包尾半截写入 + 传输被重定位"造成后续像素整体错位。默认关闭。
+    static const bool s_uploadBuffer = []
+    {
+        const char *value = std::getenv("PS2X_GS_UPBUF");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (s_uploadBuffer && m_transferState.direction == 0u)
+    {
+        m_uploadBuffer.insert(m_uploadBuffer.end(), data, data + sizeBytes);
+        const uint8_t dpsm = m_transfer.bitbltbuf.dpsm;
+        uint32_t bytesPerPixel = 4u;
+        switch (dpsm)
+        {
+        case GS_PSM_CT16:
+        case GS_PSM_CT16S:
+        case GS_PSM_Z16:
+        case GS_PSM_Z16S:
+            bytesPerPixel = 2u;
+            break;
+        case GS_PSM_T8:
+        case GS_PSM_T8H:
+            bytesPerPixel = 1u;
+            break;
+        case GS_PSM_T4:
+        case GS_PSM_T4HL:
+        case GS_PSM_T4HH:
+            bytesPerPixel = 0u; // 半字节
+            break;
+        case GS_PSM_CT24:
+        case GS_PSM_Z24:
+            bytesPerPixel = 3u;
+            break;
+        default:
+            break;
+        }
+        const uint64_t pixels = static_cast<uint64_t>(m_transferState.totalPixels);
+        const uint64_t totalBytes = (bytesPerPixel != 0u)
+                                        ? pixels * bytesPerPixel
+                                        : (pixels + 1u) / 2u;
+        if (totalBytes == 0u || m_uploadBuffer.size() > (8u << 20))
+            return;
+        if (static_cast<uint64_t>(m_uploadBuffer.size()) < totalBytes)
+            return;
+
+        std::vector<uint8_t> full;
+        full.swap(m_uploadBuffer);
+        UploadImageBytes(full.data(), static_cast<uint32_t>(totalBytes));
+        return;
+    }
+
+    UploadImageBytes(data, sizeBytes);
+}
+
+void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
+{
     if (!data || sizeBytes == 0u || !m_vram)
         return;
 
@@ -3513,6 +3937,7 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
         }
         return;
     }
+    m_transferBytesReceived += sizeBytes;
     InvalidateDecodedTextures();
     if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
         return;
@@ -3580,8 +4005,10 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
                 uint64_t before = 0u;
                 for (uint32_t i = 0u; i < 8u; ++i)
                     before = (before << 8u) | m_vram[(dst + i) & (GSMem::MEMORY_SIZE - 1u)];
-                std::printf("[upw] dbp=0x%04x dst=0x%06x dpsm=0x%02x dbw=%u rrw=%u rrh=%u dsax=%u dsay=%u bytes=%u "
+                std::printf("[upw] f=%llu seq=%llu dbp=0x%04x dst=0x%06x dpsm=0x%02x dbw=%u rrw=%u rrh=%u dsax=%u dsay=%u bytes=%u "
                             "src0=%016llx vram_before=%016llx\n",
+                            (unsigned long long)GsPresentCount(),
+                            (unsigned long long)GsFramePrimIndex(),
                             dbp, dst, dpsm, dbw, rrw, m_transfer.trxreg.rrh,
                             m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, sizeBytes,
                             (unsigned long long)sig, (unsigned long long)before);
@@ -3629,8 +4056,28 @@ void GSCpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)
         case GS_PSM_CT24:
         case GS_PSM_Z24:
         {
+            // 24 位像素占 3 字节，而 GIF 数据包恒为 16 字节整数倍：
+            // 包尾剩下的 1~2 字节必须留到下一个包继续拼，否则后续像素整体错位。
+            if (m_uploadPendingBytes != 0u)
+            {
+                while (m_uploadPendingBytes < 3u && offset < sizeBytes)
+                    m_uploadPending[m_uploadPendingBytes++] = data[offset++];
+                if (m_uploadPendingBytes < 3u)
+                    return;
+                const uint32_t value = static_cast<uint32_t>(m_uploadPending[0]) |
+                                       (static_cast<uint32_t>(m_uploadPending[1]) << 8u) |
+                                       (static_cast<uint32_t>(m_uploadPending[2]) << 16u);
+                m_uploadPendingBytes = 0u;
+                WriteVramUnlocked(dpsm, dbp, dbw, m_transferState.x, m_transferState.y, value);
+                advancePixel(1u);
+                break;
+            }
             if (sizeBytes - offset < 3u)
+            {
+                m_uploadPendingBytes = static_cast<uint8_t>(sizeBytes - offset);
+                std::memcpy(m_uploadPending, data + offset, m_uploadPendingBytes);
                 return;
+            }
             const uint32_t value = static_cast<uint32_t>(data[offset]) |
                                    (static_cast<uint32_t>(data[offset + 1u]) << 8u) |
                                    (static_cast<uint32_t>(data[offset + 2u]) << 16u);
@@ -3937,9 +4384,10 @@ bool GSCpuBackend::CopyFrameToHostRgba(const GSFrameReg &frame,
                 const uint32_t r = color & 31u;
                 const uint32_t g = (color >> 5u) & 31u;
                 const uint32_t b = (color >> 10u) & 31u;
-                dst[x * 4u] = static_cast<uint8_t>((r << 3u) | (r >> 2u));
-                dst[x * 4u + 1u] = static_cast<uint8_t>((g << 3u) | (g >> 2u));
-                dst[x * 4u + 2u] = static_cast<uint8_t>((b << 3u) | (b >> 2u));
+                // PSMCT16(S) 显示扩展：bit4..0 -> bit7..3，低 3 位补 0（不做位复制）。
+                dst[x * 4u] = static_cast<uint8_t>(r << 3u);
+                dst[x * 4u + 1u] = static_cast<uint8_t>(g << 3u);
+                dst[x * 4u + 2u] = static_cast<uint8_t>(b << 3u);
                 dst[x * 4u + 3u] = preserveAlpha ? ((color & 0x8000u) ? 0x80u : 0u) : 255u;
             }
             else
@@ -3963,6 +4411,9 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
     // [PROBE] 定点像素追踪：每 15 帧抓一次，避免日志爆炸。
     ++GsPresentCount();
     GsTraceActive() = !GsTracePoints().empty() && (GsPresentCount() % 15u) == 0u;
+
+    // [EXPERIMENT] 显存毒化：每帧把指定区间刷成 0xFF。
+    GsApplyPoison(m_vram, m_vramSize);
 
     // 先取一份一致的显存快照：下面所有逐帧哈希/定点 dump 都必须基于它。
     // 直接读 m_vram 会读到光栅化线程的中间状态，让探针自身产生"假差异"。
@@ -4109,12 +4560,103 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
     return snapshotBackend.PresentFromLocalMemory(request);
 }
 
+namespace
+{
+    // [PROBE] PS2X_GS_PAGEHASH="0x380000:32,0x38a000:32"：第一个数是 VRAM 字节地址
+    // （与 PS2X_GS_UPWATCH 同一套写法），第二个数是从该地址起的页数（1 页 = 8KB）。
+    // 每帧对指定页求哈希，只在某一页内容变化时打印。用来判断"那 32 块"到底是静态纹理页，
+    // 还是被每帧重写的帧缓冲/临时区（后者会每帧/每隔几帧就变一次）。
+    void probeWatchedPageHashes(const uint8_t *vram, uint32_t vramSize)
+    {
+        static const std::vector<std::pair<uint32_t, uint32_t>> s_ranges = []
+        {
+            std::vector<std::pair<uint32_t, uint32_t>> result;
+            std::string spec;
+            if (const char *value = std::getenv("PS2X_GS_PAGEHASH"); value != nullptr && value[0] != '\0')
+                spec = value;
+            else if (const char *probe = std::getenv("PS2X_GS_PROBE"); probe != nullptr && probe[0] == '1')
+                spec = "0x380000:32,0x38A000:32,0x2BC000:32,0x364000:16";
+            if (spec.empty())
+                return result;
+            size_t start = 0u;
+            while (start < spec.size())
+            {
+                const size_t comma = spec.find(',', start);
+                const std::string item = spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                const size_t colon = item.find(':');
+                if (colon != std::string::npos)
+                    result.emplace_back(
+                        static_cast<uint32_t>(std::strtoul(item.substr(0, colon).c_str(), nullptr, 0)),
+                        static_cast<uint32_t>(std::strtoul(item.substr(colon + 1u).c_str(), nullptr, 0)));
+                if (comma == std::string::npos)
+                    break;
+                start = comma + 1u;
+            }
+            return result;
+        }();
+        if (s_ranges.empty() || vram == nullptr)
+            return;
+
+        static bool s_armedPrinted = false;
+        if (!s_armedPrinted)
+        {
+            s_armedPrinted = true;
+            uint32_t armed = 0u;
+            for (const auto &range : s_ranges)
+                armed += range.second;
+            std::printf("[ph] armed ranges=%zu pages=%u\n", s_ranges.size(), (unsigned)armed);
+            std::fflush(stdout);
+        }
+
+        static std::vector<uint64_t> s_prev;
+        static std::vector<uint32_t> s_changes;
+        uint32_t total = 0u;
+        for (const auto &range : s_ranges)
+            total += range.second;
+        if (s_prev.size() != total)
+        {
+            s_prev.assign(total, 0u);
+            s_changes.assign(total, 0u);
+        }
+
+        uint32_t slot = 0u;
+        for (const auto &range : s_ranges)
+        {
+            const uint32_t firstPage = range.first / 8192u;
+            for (uint32_t i = 0u; i < range.second; ++i, ++slot)
+            {
+                const uint64_t offset = (static_cast<uint64_t>(firstPage) + i) * 8192ull;
+                if (offset + 8192ull > vramSize)
+                    continue;
+                const uint8_t *p = vram + offset;
+                uint64_t hash = 1469598103934665603ull;
+                for (uint32_t k = 0u; k < 8192u; ++k)
+                    hash = (hash ^ p[k]) * 1099511628211ull;
+                if (hash == s_prev[slot])
+                    continue;
+                ++s_changes[slot];
+                if (s_changes[slot] <= 6u || (s_changes[slot] % 30u) == 0u)
+                {
+                    std::printf("[ph] f=%llu page=0x%04x change#%u hash=%016llx\n",
+                                (unsigned long long)GsPresentCount(),
+                                (unsigned)(firstPage + i), (unsigned)s_changes[slot],
+                                (unsigned long long)hash);
+                    std::fflush(stdout);
+                }
+                s_prev[slot] = hash;
+            }
+        }
+    }
+}
+
 PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationRequest &request)
 {
     PresentationFrame result{};
+    probeWatchedPageHashes(m_vram, m_vramSize);
+    dumpTbpUse();
     const GSPmodeState pmode = decodePmode(request.pmode);
     const GSSmode2State smode2 = decodeSMode2(request.smode2);
-    const bool fieldMode = smode2.interlaced && !smode2.frameMode;
+    const bool fieldMode = smode2.interlaced && !smode2.frameMode && fieldModeEnabled();
     const bool oddField = (request.vsyncTick & 1ull) != 0ull;
     const GSFrameReg displayFrame1 = decodeDisplayFrame(request.dispfb1);
     const GSFrameReg displayFrame2 = decodeDisplayFrame(request.dispfb2);
@@ -4141,7 +4683,8 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
         selected = displayFrame;
         pixels.clear();
         usedPreferred = false;
-        if (allowPreferred && request.hasPreferredSource && request.preferredDestFbp == displayFrame.fbp &&
+        if (preferredDisplaySourceEnabled() && allowPreferred && request.hasPreferredSource &&
+            request.preferredDestFbp == displayFrame.fbp &&
             (request.preferredSource.fbw != 0u || request.preferredSource.fbp != displayFrame.fbp) &&
             CopyFrameToHostRgba(request.preferredSource, width, height, pixels, preserveAlpha, true, false, 0u, 0u))
         {
@@ -4151,7 +4694,8 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
         if (pixels.empty() && !CopyFrameToHostRgba(displayFrame, width, height, pixels, preserveAlpha, true, true, origin.x, origin.y))
             return false;
 
-        if (!usedPreferred && displayFrame.fbp == 0u && countNonBlackPixels(pixels, width, height) == 0u)
+        if (framebufferFallbackEnabled() && !usedPreferred && displayFrame.fbp == 0u &&
+            countNonBlackPixels(pixels, width, height) == 0u)
         {
             for (const GSFrameReg &candidate : request.contextFrames)
             {

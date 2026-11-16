@@ -37,6 +37,8 @@ namespace ps2x::iop::detail
         uint32_t attr = 0;
         uint64_t wakeCycle = 0;
         int waitId = 0;
+        uint64_t lastRunSeq = 0;
+        uint32_t starveCount = 0;
         uint32_t waitBits = 0;
         uint32_t waitMode = 0;
         uint32_t waitResultAddress = 0;
@@ -61,6 +63,8 @@ namespace ps2x::iop::detail
         void delayCurrentUntil(uint64_t wakeCycle, IopCpuState &cpu);
 
         [[nodiscard]] IopThread *beginNextReady(uint64_t currentCycle);
+
+        [[nodiscard]] IopThread *currentThread() const noexcept { return m_currentThread; }
         [[nodiscard]] uint64_t nextWakeCycle(uint64_t fallback) const;
         void endTimeslice(IopThread &thread, uint32_t returnSentinel);
         void cleanupDeadThreads();

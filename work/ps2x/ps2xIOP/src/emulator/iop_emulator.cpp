@@ -19,11 +19,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <span>
 #include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -113,6 +115,28 @@ namespace ps2x::iop::detail
               loadcore(memory, imports)
         {
             reset();
+            memory.openMemoryCards(resolveMemoryCardPath(0), resolveMemoryCardPath(1));
+        }
+
+        // 记忆卡镜像路径：环境变量 PS2X_MC0/PS2X_MC1 优先，否则从宿主的记忆卡根目录派生
+        // （<game>/mc0 -> <game>/mc0.ps2 与 <game>/mc1.ps2）。
+        std::string resolveMemoryCardPath(int port) const
+        {
+            if (const char *value = std::getenv(port == 0 ? "PS2X_MC0" : "PS2X_MC1");
+                value != nullptr && value[0] != '\0')
+            {
+                return std::string(value);
+            }
+
+            const std::string root = host.hostPath(HostPathKind::MemoryCardRoot);
+            if (root.empty())
+                return {};
+            if (port == 0)
+                return root + ".ps2";
+
+            const size_t slash = root.find_last_of('/');
+            const std::string directory = slash == std::string::npos ? std::string() : root.substr(0, slash + 1u);
+            return directory + "mc1.ps2";
         }
 
         void reset()
@@ -141,6 +165,11 @@ namespace ps2x::iop::detail
             secrMcCommandHandler = {};
             secrMcDevIdHandler = {};
             checkKelfPathCallback = {};
+
+            // SIO2 等设备抛出的中断走和 DMA 一样的派发路径：
+            // 排进 pendingDmaInterrupts，稍后调用 guest 的 RegisterIntrHandler 处理函数。
+            memory.setInterruptSink([this](int irq)
+                                    { pendingDmaInterrupts[irq] = totalCycles + 64u; });
         }
 
         uint8_t read8(uint32_t address) const
@@ -217,6 +246,34 @@ namespace ps2x::iop::detail
             host.log(level, text);
         }
 
+        // 调试探针：PS2X_IOPTRACE=0x21000-0x2a100 时，打印该 PC 区间内发起的导入调用，
+        // 用来观察某个模块（例如 mc2_s1）初始化的调用序列卡在哪里。
+        bool traceImportRange(uint32_t pc)
+        {
+            static bool initialised = false;
+            static uint32_t low = 0u;
+            static uint32_t high = 0u;
+            if (!initialised)
+            {
+                initialised = true;
+                if (const char *value = std::getenv("PS2X_IOPTRACE"); value != nullptr)
+                {
+                    const char *end = nullptr;
+                    const unsigned long start = std::strtoul(value, const_cast<char **>(&end), 16);
+                    if (end != nullptr && *end == '-')
+                    {
+                        const unsigned long stop = std::strtoul(end + 1, nullptr, 16);
+                        if (stop > start)
+                        {
+                            low = static_cast<uint32_t>(start);
+                            high = static_cast<uint32_t>(stop);
+                        }
+                    }
+                }
+            }
+            return low != 0u && pc >= low && pc < high;
+        }
+
         bool checkInterrupt(CpuState &cpu)
         {
             const uint32_t status = cpu.cop0[12];
@@ -242,6 +299,31 @@ namespace ps2x::iop::detail
         ImportDisposition dispatchImport(const IopImportCall &call, CpuState &cpu)
         {
             const uint32_t a0 = cpu.gpr[4];
+            // 记忆卡排查探针：cri_adxi 的线程 14 一直 Ready，把 sio2d/mc2man 的线程饿死。
+            // 打出它在循环里调的导入调用，看哪个本该阻塞却直接返回了。
+            if (const IopThread *thread = kernel.currentThread(); thread != nullptr && thread->id == 14)
+            {
+                static uint32_t s_thread14Calls = 0u;
+                if (s_thread14Calls < 120u)
+                {
+                    ++s_thread14Calls;
+                    std::cerr << "[th14] pc=0x" << std::hex << cpu.pc << ' ' << call.library << ':'
+                              << std::dec << call.ordinal << " a0=0x" << std::hex << cpu.gpr[4]
+                              << " a1=0x" << cpu.gpr[5] << std::dec << std::endl;
+                }
+            }
+            if (traceImportRange(cpu.pc))
+            {
+                std::cerr << "[ioptrace] pc=0x" << std::hex << cpu.pc << ' ' << call.library << ':'
+                          << std::dec << call.ordinal << " a0=0x" << std::hex << cpu.gpr[4]
+                          << " a1=0x" << cpu.gpr[5] << " a2=0x" << cpu.gpr[6] << " a3=0x"
+                          << cpu.gpr[7] << std::dec << std::endl;
+            }
+            else if (iequals(call.library, "thbase") && cpu.gpr[6] >= 0x20000u && cpu.gpr[6] < 0x31000u)
+            {
+                std::cerr << "[ioptrace] CreateThread entry=0x" << std::hex << cpu.gpr[6]
+                          << " arg=0x" << cpu.gpr[7] << std::dec << std::endl;
+            }
             auto setV0 = [&](uint32_t value)
             {
                 cpu.gpr[2] = value;
@@ -306,6 +388,22 @@ namespace ps2x::iop::detail
                     secrMcDevIdHandler = {a0, cpu.gpr[28]};
                     setV0(0);
                     return ImportDisposition::Handled;
+                case 6: // SecrAuthCard(port, slot, cnum)
+                {
+                    // sio2d 的导出 12 就是 SecrAuthCard 的包装（日志里 sio2d:12 -> 0x12804 就是 secrman:6 的 stub）。
+                    // 我们的记忆卡是直接应答 SIO2 命令的仿真卡，不做 MagicGate 挑战应答，
+                    // 这里直接按“认证成功”返回 1（ps2sdk 的 card_auth_write/read 成功也是返回 1）。
+                    static uint32_t s_authLog = 0u;
+                    if (const char *trace = std::getenv("PS2X_IOPHW");
+                        trace != nullptr && trace[0] != '\0' && trace[0] != '0' && s_authLog < 8u)
+                    {
+                        ++s_authLog;
+                        std::cerr << "[iophw] secrman SecrAuthCard port=" << std::dec << a0
+                                  << " slot=" << cpu.gpr[5] << " cnum=" << cpu.gpr[6] << std::endl;
+                    }
+                    setV0(1);
+                    return ImportDisposition::Handled;
+                }
                 default:
                     break;
                 }
@@ -330,6 +428,36 @@ namespace ps2x::iop::detail
                 return ImportDisposition::Handled;
             if (iequals(call.library, "dmacman"))
             {
+                // sio2man/mc2man 的数据全部走 DMA11（IOP→SIO2）/ DMA12（SIO2→IOP），
+                // 描述符里“立即发送长度”(+0x6c) 是 0，只有 DMA 会真正搬字节。
+                // 28 号负责把 MADR/BCR/CHCR 写进通道寄存器（由 IopMemory 的 SIO2 DMA
+                // 引擎实际搬运），32 号是同步/等待；我们的模型里搬运是同步完成的。
+                if (call.ordinal == 28u)
+                {
+                    const uint32_t channel = a0;
+                    const uint32_t address = cpu.gpr[5];
+                    const uint32_t size = cpu.gpr[6];
+                    static uint32_t s_dmaLog = 0u;
+                    if (const char *trace = std::getenv("PS2X_IOPHW");
+                        trace != nullptr && trace[0] != '\0' && trace[0] != '0' && s_dmaLog < 32u)
+                    {
+                        ++s_dmaLog;
+                        std::cerr << "[iophw] dmacman send ch=" << std::dec << channel
+                                  << " addr=0x" << std::hex << address << " size=0x" << size
+                                  << std::dec << std::endl;
+                    }
+                    if ((channel == 11u || channel == 12u) && size != 0u)
+                    {
+                        const bool outbound = channel == 12u; // SIO2 -> IOP
+                        const uint32_t base = outbound ? 0x1F801550u : 0x1F801540u;
+                        const uint32_t words = (size + 3u) / 4u;
+                        memory.write32(base, address);
+                        memory.write32(base + 4u, (1u << 16u) | words);
+                        memory.write32(base + 8u, outbound ? 0x41000200u : 0x01000201u);
+                    }
+                    setV0(0);
+                    return ImportDisposition::Handled;
+                }
                 setV0(0);
                 return ImportDisposition::Handled;
             }
@@ -379,6 +507,34 @@ namespace ps2x::iop::detail
             }
             if (checkInterrupt(cpu))
                 return true;
+
+            if (traceImportRange(cpu.pc))
+            {
+                // 分区间统计执行次数，用来判断某个模块的代码在什么时候还活着。
+                static uint64_t s_dbcHits = 0u;
+                static uint64_t s_mc2Hits = 0u;
+                static uint64_t s_hdlHits = 0u;
+                const uint32_t pc = cpu.pc;
+                if (pc < 0x21000u)
+                {
+                    if (++s_dbcHits <= 3u || (s_dbcHits % 20000u) == 0u)
+                        std::cerr << "[ioptrace] dbcman hits=" << s_dbcHits << " pc=0x" << std::hex
+                                  << pc << std::dec << std::endl;
+                }
+                else
+                {
+                    if (++s_mc2Hits <= 3u || (s_mc2Hits % 20000u) == 0u)
+                        std::cerr << "[ioptrace] mc2man hits=" << s_mc2Hits << " pc=0x" << std::hex
+                                  << pc << std::dec << std::endl;
+                }
+                // DBCMAN 的 RPC 入口。它一旦被调用，说明请求真的进到了 guest 处理函数。
+                if (pc >= 0x1f600u && pc < 0x1f800u)
+                {
+                    if (++s_hdlHits <= 5u || (s_hdlHits % 500u) == 0u)
+                        std::cerr << "[ioptrace] dbcman-rpc hits=" << s_hdlHits << " pc=0x"
+                                  << std::hex << pc << std::dec << std::endl;
+                }
+            }
 
             if (const auto import = imports.decode(cpu.pc))
             {

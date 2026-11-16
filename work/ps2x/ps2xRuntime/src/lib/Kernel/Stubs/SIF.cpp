@@ -320,13 +320,19 @@ namespace ps2_stubs
     void sceSifBindRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         static int s_bindLog = 0;
-        if (s_bindLog < 20)
-        {
+        const bool logIt = s_bindLog < 200;
+        if (logIt)
             ++s_bindLog;
-            RUNTIME_LOG("[sif:bind] client=0x" << std::hex << getRegU32(ctx, 4)
-                        << " sid=0x" << getRegU32(ctx, 5) << std::dec << std::endl);
-        }
         ps2_syscalls::SifBindRpc(rdram, ctx, runtime);
+        if (logIt)
+        {
+            // 同时打印绑定结果：失败时 sid=0 且返回非 0，用于确认记忆卡服务是否连上。
+            RUNTIME_LOG("[sif:bind] client=0x" << std::hex << getRegU32(ctx, 4)
+                        << " sid=0x" << getRegU32(ctx, 5)
+                        << " serv=0x" << getRegU32(ctx, 6)
+                        << " ret=0x" << getRegU32(ctx, 2)
+                        << std::dec << std::endl);
+        }
     }
 
     void sceSifCheckStatRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

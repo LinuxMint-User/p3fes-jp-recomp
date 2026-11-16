@@ -1193,13 +1193,38 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
         return true;
     }
 
+    if ((address >= 0x1000F200 && address <= 0x1000F2FF) ||
+        (address >= 0x1F808200 && address <= 0x1F8082FF))
+    {
+        // [PROBE] SIO2（记忆卡）寄存器写入观测：确认游戏是否真的直接跟 SIO2 打交道。
+        static std::atomic<uint32_t> s_sio2w{0u};
+        const uint32_t sio2n = s_sio2w.fetch_add(1u);
+        static const bool s_sio2Watch = []
+        {
+            const char *v = std::getenv("PS2X_SIO2");
+            return v != nullptr && v[0] == '1';
+        }();
+        if (s_sio2Watch ? (sio2n < 400u) : ((sio2n % 16u) == 0u))
+        {
+            RUNTIME_LOG("[sio2w] n=" << std::dec << sio2n
+                                    << " reg=0x" << std::hex << address
+                                    << " val=0x" << value
+                                    << std::dec << std::endl);
+        }
+    }
+
     if (address >= 0x10002000 && address <= 0x10002030)
     {
         if (address == 0x10002000 || address == 0x10002010)
         {
             static std::atomic<uint32_t> s_ipuw{0u};
             const uint32_t n = s_ipuw.fetch_add(1u);
-            if ((n % 32u) == 0u)
+            static const bool s_ipuWatch = []
+            {
+                const char *v = std::getenv("PS2X_IPUWATCH");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (s_ipuWatch ? (n < 400u) : ((n % 32u) == 0u))
             {
                 RUNTIME_LOG("[ipuw] n=" << std::dec << n
                                         << " reg=0x" << std::hex << address
@@ -2353,7 +2378,14 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
     {
         static std::atomic<uint32_t> s_ipur{0u};
         const uint32_t rn = s_ipur.fetch_add(1u);
-        if ((rn % 64u) == 0u)
+        // PS2X_IPUWATCH=1：逐次打印 IPU 寄存器访问（上限 400 条），
+        // 用来确认游戏到底有没有在轮询 IPU 硬件。默认仍按 1/64 采样。
+        static const bool s_ipuWatch = []
+        {
+            const char *v = std::getenv("PS2X_IPUWATCH");
+            return v != nullptr && v[0] == '1';
+        }();
+        if (s_ipuWatch ? (rn < 400u) : ((rn % 64u) == 0u))
         {
             RUNTIME_LOG("[ipur] n=" << std::dec << rn
                                     << " reg=0x" << std::hex << address
@@ -2414,6 +2446,16 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
 
         if (address >= 0x1000F200 && address <= 0x1000F260)
         {
+            {
+                static std::atomic<uint32_t> s_sio2r{0u};
+                const uint32_t sio2rn = s_sio2r.fetch_add(1u);
+                if (sio2rn < 200u || (sio2rn % 16u) == 0u)
+                {
+                    RUNTIME_LOG("[sio2r] n=" << std::dec << sio2rn
+                                            << " reg=0x" << std::hex << address
+                                            << std::dec << std::endl);
+                }
+            }
             if (address == 0x1000F230)
             {
                 return 0x60000;

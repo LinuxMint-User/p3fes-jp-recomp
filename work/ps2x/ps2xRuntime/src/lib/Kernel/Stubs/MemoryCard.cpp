@@ -1,6 +1,11 @@
 #include "Common.h"
 #include "MemoryCard.h"
 
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
 namespace ps2_stubs
 {
     namespace
@@ -1528,5 +1533,276 @@ namespace ps2_stubs
     void mcWriteStartSaveFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnS32(ctx, 1);
+    }
+
+    // ---------------------------------------------------------------------
+    // 扇区设备层（路线 B / M0）
+    //
+    // libmc2 的调用链：游戏 → sceMc2* → _sceMcFat* → 0x51B600/0x51B648 → DBC → IOP
+    // 这里只替换最后两个块读写函数，让它们直接读写宿主上的 8MB 记忆卡镜像。
+    // 上层的 FAT、目录、图标全由游戏自带的 libmc2 处理，存档格式保持原样。
+    // ---------------------------------------------------------------------
+    namespace
+    {
+        constexpr uint32_t kSectorBytes = 512u;
+        constexpr uint32_t kImageBytes = 8u * 1024u * 1024u;
+        constexpr uint32_t kSectorReadFunction = 0x0051B600u;
+        constexpr uint32_t kSectorWriteFunction = 0x0051B648u;
+        constexpr int32_t kMaxBlockCount = 0x1000;
+
+        struct SectorImage
+        {
+            std::FILE *file = nullptr;
+            std::string path;
+        };
+
+        SectorImage g_sectorImages[2];
+        std::atomic<uint32_t> g_sectorLogCount{0u};
+
+        std::string sectorImagePath(int32_t port)
+        {
+            if (const char *value = std::getenv(port == 0 ? "PS2X_MC0" : "PS2X_MC1");
+                value != nullptr && value[0] != '\0')
+            {
+                return std::string(value);
+            }
+
+            const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
+            const std::string root = paths.mcRoot.string();
+            if (root.empty())
+            {
+                return {};
+            }
+            if (port == 0)
+            {
+                return root + ".ps2";
+            }
+
+            const size_t slash = root.find_last_of('/');
+            const std::string directory = slash == std::string::npos ? std::string() : root.substr(0, slash + 1u);
+            return directory + "mc1.ps2";
+        }
+
+        std::FILE *sectorImage(int32_t port)
+        {
+            const int32_t index = port & 1;
+            SectorImage &image = g_sectorImages[index];
+            if (image.file != nullptr)
+            {
+                return image.file;
+            }
+
+            const std::string path = sectorImagePath(index);
+            if (path.empty())
+            {
+                return nullptr;
+            }
+
+            std::FILE *file = std::fopen(path.c_str(), "r+b");
+            if (file == nullptr)
+            {
+                file = std::fopen(path.c_str(), "w+b");
+                if (file != nullptr)
+                {
+                    std::vector<uint8_t> blank(kImageBytes, 0u);
+                    std::fwrite(blank.data(), 1u, blank.size(), file);
+                    std::fflush(file);
+                    std::cerr << "[mc-dev] created blank card image: " << path << std::endl;
+                }
+            }
+            if (file == nullptr)
+            {
+                std::cerr << "[mc-dev] cannot open card image: " << path << std::endl;
+                return nullptr;
+            }
+
+            image.file = file;
+            image.path = path;
+            std::cerr << "[mc-dev] card port" << index << ": " << path << std::endl;
+            return file;
+        }
+
+        void sectorLog(const char *op, int32_t fd, int32_t block, int32_t count, bool ok)
+        {
+            if (g_sectorLogCount.fetch_add(1u) >= 32u)
+            {
+                return;
+            }
+            std::cerr << "[mc-dev] " << op << " fd=" << fd << " block=" << block
+                      << " count=" << count << " -> " << (ok ? "ok" : "fail") << std::endl;
+        }
+
+        void sectorRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const int32_t fd = static_cast<int32_t>(getRegU32(ctx, 4));
+            const uint32_t destination = getRegU32(ctx, 5);
+            const int32_t block = static_cast<int32_t>(getRegU32(ctx, 6));
+            const int32_t count = static_cast<int32_t>(getRegU32(ctx, 7));
+
+            bool ok = false;
+            if (block >= 0 && count > 0 && count <= kMaxBlockCount)
+            {
+                if (std::FILE *file = sectorImage(fd & 1))
+                {
+                    if (uint8_t *dst = getMemPtr(rdram, destination))
+                    {
+                        const long offset = static_cast<long>(block) * static_cast<long>(kSectorBytes);
+                        const size_t bytes = static_cast<size_t>(count) * kSectorBytes;
+                        if (std::fseek(file, offset, SEEK_SET) == 0 &&
+                            std::fread(dst, 1u, bytes, file) == bytes)
+                        {
+                            ok = true;
+                        }
+                    }
+                }
+            }
+
+            sectorLog("read", fd, block, count, ok);
+            setReturnS32(ctx, ok ? 1 : 0);
+        }
+
+        void sectorWrite(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const int32_t fd = static_cast<int32_t>(getRegU32(ctx, 4));
+            const uint32_t source = getRegU32(ctx, 5);
+            const int32_t block = static_cast<int32_t>(getRegU32(ctx, 6));
+            const int32_t count = static_cast<int32_t>(getRegU32(ctx, 7));
+
+            int32_t written = 0;
+            if (block >= 0 && count > 0 && count <= kMaxBlockCount)
+            {
+                if (std::FILE *file = sectorImage(fd & 1))
+                {
+                    if (const uint8_t *src = getConstMemPtr(rdram, source))
+                    {
+                        const long offset = static_cast<long>(block) * static_cast<long>(kSectorBytes);
+                        const size_t bytes = static_cast<size_t>(count) * kSectorBytes;
+                        if (std::fseek(file, offset, SEEK_SET) == 0 &&
+                            std::fwrite(src, 1u, bytes, file) == bytes &&
+                            std::fflush(file) == 0)
+                        {
+                            written = static_cast<int32_t>(bytes);
+                        }
+                    }
+                }
+            }
+
+            sectorLog("write", fd, block, count, written > 0);
+            setReturnS32(ctx, written);
+        }
+    }
+
+    // 临时探针：确认 libmc2 到底停在哪一层（定位完就删）。
+    namespace
+    {
+        using ProbeFunction = PS2Runtime::RecompiledFunction;
+        constexpr int kProbeCount = 9;
+
+        ProbeFunction g_probeOriginal[kProbeCount] = {};
+        const char *g_probeName[kProbeCount] = {};
+        std::atomic<uint32_t> g_probeCalls[kProbeCount];
+
+        void probeEnter(int index, R5900Context *ctx)
+        {
+            if (g_probeCalls[index].load() >= 8u)
+            {
+                return;
+            }
+            std::cerr << "[mc-probe] " << g_probeName[index]
+                      << " a0=0x" << std::hex << getRegU32(ctx, 4)
+                      << " a1=0x" << getRegU32(ctx, 5)
+                      << " a2=0x" << getRegU32(ctx, 6)
+                      << " a3=0x" << getRegU32(ctx, 7)
+                      << std::dec << std::endl;
+        }
+
+        void probeExit(int index, R5900Context *ctx)
+        {
+            if (g_probeCalls[index].fetch_add(1u) >= 8u)
+            {
+                return;
+            }
+            std::cerr << "[mc-probe] " << g_probeName[index]
+                      << " -> v0=" << static_cast<int32_t>(getRegU32(ctx, 2)) << std::endl;
+        }
+
+        // libmc2 用 GetConnection 判断卡是否可用：1=已连接，3=未连接。
+        // 宿主设备是文件，永远“已连接”。
+        void getConnectionHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            (void)rdram;
+            probeEnter(7, ctx);
+            setReturnS32(ctx, 1);
+            probeExit(7, ctx);
+        }
+
+#define PS2X_MC_PROBE_THUNK(N)                                                        \
+    void probeThunk##N(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)        \
+    {                                                                                 \
+        probeEnter(N, ctx);                                                           \
+        g_probeOriginal[N](rdram, ctx, runtime);                                      \
+        probeExit(N, ctx);                                                            \
+    }
+
+        PS2X_MC_PROBE_THUNK(0)
+        PS2X_MC_PROBE_THUNK(1)
+        PS2X_MC_PROBE_THUNK(2)
+        PS2X_MC_PROBE_THUNK(3)
+        PS2X_MC_PROBE_THUNK(4)
+        PS2X_MC_PROBE_THUNK(5)
+        PS2X_MC_PROBE_THUNK(6)
+        PS2X_MC_PROBE_THUNK(7)
+        PS2X_MC_PROBE_THUNK(8)
+
+#undef PS2X_MC_PROBE_THUNK
+
+        void installMemoryCardProbes(PS2Runtime &runtime)
+        {
+            struct Descriptor
+            {
+                uint32_t address;
+                const char *name;
+                ProbeFunction thunk;
+            };
+
+            const Descriptor descriptors[kProbeCount] = {
+                {0x00515458u, "sceMc2Sync2", probeThunk0},
+                {0x00515528u, "sceMc2Sync", probeThunk1},
+                {0x0051CF60u, "sceDbcGetModVersion", probeThunk2},
+                {0x0051D2A0u, "sceDbcGetIopDmabuff", probeThunk3},
+                {0x0051D300u, "sceDbcSetWorkAddr", probeThunk4},
+                {0x0051D370u, "CreateSocket", probeThunk5},
+                {0x0051D4A0u, "DeleteSocket", probeThunk6},
+                {0x0051D6D0u, "GetConnection", getConnectionHook},
+                {0x0051DF08u, "SendData3", probeThunk8},
+            };
+
+            for (int i = 0; i < kProbeCount; ++i)
+            {
+                const uint32_t address = descriptors[i].address;
+                if (address < g_ps2RecompiledFunctionTableBase)
+                {
+                    continue;
+                }
+                const uint32_t slot = (address - g_ps2RecompiledFunctionTableBase) >> 2u;
+                if (slot >= g_ps2RecompiledFunctionTableSlotCount)
+                {
+                    continue;
+                }
+
+                g_probeOriginal[i] = g_ps2RecompiledFunctionTable[slot];
+                g_probeName[i] = descriptors[i].name;
+                g_probeCalls[i].store(0u);
+                runtime.replaceFunction(address, descriptors[i].thunk);
+            }
+        }
+    }
+
+    void installMemoryCardSectorHooks(PS2Runtime &runtime)
+    {
+        runtime.replaceFunction(kSectorReadFunction, sectorRead);
+        runtime.replaceFunction(kSectorWriteFunction, sectorWrite);
+
+        installMemoryCardProbes(runtime);
     }
 }

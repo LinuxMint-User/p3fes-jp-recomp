@@ -11,6 +11,11 @@
 namespace ps2_stubs
 {
 
+    // 记忆卡的“扇区设备”层（路线 B / M0）：
+    // 把 libmc2 最底层的块读写（0x51B600 / 0x51B648）换成宿主文件，
+    // 上层的 FAT、目录、图标逻辑仍由游戏自带的 libmc2 执行。
+    void installMemoryCardSectorHooks(PS2Runtime &runtime);
+
     struct MemoryCardDebugOpenFile
     {
         int32_t fd = 0;

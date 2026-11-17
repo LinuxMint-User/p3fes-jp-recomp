@@ -829,6 +829,8 @@ ps2x::iop::DebugSnapshot PS2Runtime::iopDebugSnapshot() const
 
 uint32_t PS2Runtime::allocateIopMemory(uint32_t size, uint32_t alignment)
 {
+    // M0 第 1 步先保留 IOP 堆：游戏把这个地址当 IOP 地址传给 SIF 传输，
+    // 改成 EE 客堆会让后续 DMA 找不到缓冲（实测黑屏）。等 SIF 通路拆掉后再换。
     return m_iopSubsystem ? m_iopSubsystem->allocateMemory(size, alignment) : 0u;
 }
 

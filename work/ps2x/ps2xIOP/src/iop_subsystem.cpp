@@ -207,8 +207,27 @@ namespace ps2x::iop
         const auto route = m_impl->routes.find(request.sid);
         detail::IopService *hle = route != m_impl->routes.end() ? route->second : nullptr;
 
+        // 路线 B（M0 第 1 步）：已知 SID 的宿主服务优先直连。
+        // request 里的 send/receive 就是 EE 地址，宿主服务经 IopHost::writeGuest
+        // 直接写 EE 内存，不再需要 SIF 拷贝或 IOP 侧 server buffer。
+        if (hle)
+        {
+            static std::mutex s_routeMutex2;
+            static std::unordered_set<uint32_t> s_routeLogged2;
+            std::lock_guard<std::mutex> lock(s_routeMutex2);
+            if (s_routeLogged2.insert(request.sid).second)
+            {
+                std::cerr << "[sif:route] sid=0x" << std::hex << request.sid
+                          << " -> " << hle->name() << std::dec << std::endl;
+            }
+            RpcResult direct = hle->handleRpc(request);
+            if (direct.handled)
+            {
+                return direct;
+            }
+        }
+
         RpcResult emulated = m_impl->emulator.handleRpc(request);
-        if (emulated.handled || !hle)
         {
             // [PROBE] 每个 sid 首次收到请求时打印它的归属，用于确认记忆卡请求被谁接走。
             static std::mutex s_routeMutex;
@@ -222,19 +241,8 @@ namespace ps2x::iop
                                                : std::string_view("unhandled"))
                           << std::dec << std::endl;
             }
-            return emulated;
         }
-        {
-            static std::mutex s_routeMutex2;
-            static std::unordered_set<uint32_t> s_routeLogged2;
-            std::lock_guard<std::mutex> lock(s_routeMutex2);
-            if (s_routeLogged2.insert(request.sid).second)
-            {
-                std::cerr << "[sif:route] sid=0x" << std::hex << request.sid
-                          << " -> " << hle->name() << std::dec << std::endl;
-            }
-        }
-        return hle->handleRpc(request);
+        return emulated;
     }
 
     void IopSubsystem::onSifTransfer(const SifTransfer &transfer)

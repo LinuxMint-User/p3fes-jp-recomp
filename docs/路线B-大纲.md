@@ -155,10 +155,13 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
 
 ### M0 剩余工作清单（按依赖顺序，做完一项勾一项）
 
-- [ ] **1. EE 侧 RPC 直连宿主**
-      `sceSifBindRpc` / `sceSifCallRpc` 对已知 sid（`0x80001300` DBCMAN、`0x90000200` CRI_ADXI）直接调用宿主服务，
-      不再经过 SIF 传输、不再写 IOP 内存；`sceSifAllocIopHeap` 等辅助函数改为宿主内存分配。
-      验收：日志中不再出现 SIF 传输路径，调用结果与现在一致。
+- [x] **1. EE 侧 RPC 直连宿主**（2026-11-17 完成）
+      `IopSubsystem::handleRpc` 改为已知 SID 的宿主服务优先直连，不再先走 IOP 模拟器；
+      实测 `[sif:route] 0x80001300 -> dbcman`、`0x90000200 -> criadxi`，应答值与之前逐条一致，
+      游戏正常进标题/episode。
+      注：`sceSifAllocIopHeap` **暂不改**。试过改 EE 客堆分配，返回值从 IOP 地址 `0x120000`
+      变成 EE 地址 `0x10c49c0`，游戏后续 SIF 传输仍按 IOP 地址解释该缓冲，直接黑屏。
+      这一项要等 SIF 通路整体拆掉、DMA 不再按 IOP 地址取数时再做。
 - [ ] **2. 摘掉 ps2xIOP**
       从构建中移除 IOP 解释器、IRX 加载器、SIF/DMA 模拟、SPU2 模型（`iop_spu2.*`）。
       验收：`work/ps2x-build` 产物里不再包含 ps2xIOP，游戏仍能启动。

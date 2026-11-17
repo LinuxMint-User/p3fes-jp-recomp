@@ -1536,30 +1536,31 @@ namespace ps2_stubs
     }
 
     // ---------------------------------------------------------------------
-    // 扇区设备层（路线 B / M0）
+    // 记忆卡设备层（路线 B / M0）
     //
-    // libmc2 的调用链：游戏 → sceMc2* → _sceMcFat* → 0x51B600/0x51B648 → DBC → IOP
-    // 这里只替换最后两个块读写函数，让它们直接读写宿主上的 8MB 记忆卡镜像。
-    // 上层的 FAT、目录、图标全由游戏自带的 libmc2 处理，存档格式保持原样。
+    // 游戏自带的 libmc2 把 FAT/目录/文件系统都做在 EE 侧，只把“读页/写页/读数据/写数据”
+    // 这类命令交给 DBC 发出去。这里在 SendData3 处接住，直接落到宿主上的 8MB 卡镜像。
+    // 镜像：16384 页 × 528 字节（512 数据 + 16 ECC），命令里的地址按 512 字节逻辑空间算。
     // ---------------------------------------------------------------------
     namespace
     {
-        constexpr uint32_t kSectorBytes = 512u;
-        constexpr uint32_t kImageBytes = 8u * 1024u * 1024u;
-        constexpr uint32_t kSectorReadFunction = 0x0051B600u;
-        constexpr uint32_t kSectorWriteFunction = 0x0051B648u;
-        constexpr int32_t kMaxBlockCount = 0x1000;
+        constexpr uint32_t kMcPageBytes = 512u;
+        constexpr uint32_t kMcPageStride = 528u;
+        constexpr uint32_t kMcPageCount = 16384u;
+        constexpr uint32_t kMcReplyHeaderAddress = 0x009874C0u;
+        constexpr uint32_t kMcPageReplyAddress = 0x00987540u;
+        constexpr uint32_t kMcConsumedIdAddress = 0x007845A8u;
 
-        struct SectorImage
+        struct CardImage
         {
             std::FILE *file = nullptr;
             std::string path;
         };
 
-        SectorImage g_sectorImages[2];
-        std::atomic<uint32_t> g_sectorLogCount{0u};
+        CardImage g_cardImages[2];
+        std::atomic<uint32_t> g_cardLogCount{0u};
 
-        std::string sectorImagePath(int32_t port)
+        std::string cardImagePath(int32_t port)
         {
             if (const char *value = std::getenv(port == 0 ? "PS2X_MC0" : "PS2X_MC1");
                 value != nullptr && value[0] != '\0')
@@ -1583,16 +1584,16 @@ namespace ps2_stubs
             return directory + "mc1.ps2";
         }
 
-        std::FILE *sectorImage(int32_t port)
+        std::FILE *cardImage(int32_t port)
         {
             const int32_t index = port & 1;
-            SectorImage &image = g_sectorImages[index];
+            CardImage &image = g_cardImages[index];
             if (image.file != nullptr)
             {
                 return image.file;
             }
 
-            const std::string path = sectorImagePath(index);
+            const std::string path = cardImagePath(index);
             if (path.empty())
             {
                 return nullptr;
@@ -1601,94 +1602,85 @@ namespace ps2_stubs
             std::FILE *file = std::fopen(path.c_str(), "r+b");
             if (file == nullptr)
             {
-                file = std::fopen(path.c_str(), "w+b");
-                if (file != nullptr)
-                {
-                    std::vector<uint8_t> blank(kImageBytes, 0u);
-                    std::fwrite(blank.data(), 1u, blank.size(), file);
-                    std::fflush(file);
-                    std::cerr << "[mc-dev] created blank card image: " << path << std::endl;
-                }
-            }
-            if (file == nullptr)
-            {
                 std::cerr << "[mc-dev] cannot open card image: " << path << std::endl;
                 return nullptr;
             }
 
             image.file = file;
             image.path = path;
-            std::cerr << "[mc-dev] card port" << index << ": " << path << std::endl;
+            std::cerr << "[mc-dev] card " << index << ": " << path << std::endl;
             return file;
         }
 
-        void sectorLog(const char *op, int32_t fd, int32_t block, int32_t count, bool ok)
+        // offset/length 都是“512 字节一页”的逻辑地址，跨页时自动按 528 字节步长分片。
+        bool cardReadBytes(int32_t port, uint32_t offset, uint8_t *destination, uint32_t length)
         {
-            if (g_sectorLogCount.fetch_add(1u) >= 32u)
+            if (length == 0u)
             {
-                return;
+                return true;
             }
-            std::cerr << "[mc-dev] " << op << " fd=" << fd << " block=" << block
-                      << " count=" << count << " -> " << (ok ? "ok" : "fail") << std::endl;
+            std::FILE *file = cardImage(port);
+            if (file == nullptr || destination == nullptr)
+            {
+                return false;
+            }
+
+            while (length > 0u)
+            {
+                const uint32_t page = offset / kMcPageBytes;
+                const uint32_t inPage = offset % kMcPageBytes;
+                if (page >= kMcPageCount)
+                {
+                    return false;
+                }
+                const uint32_t chunk = std::min(length, kMcPageBytes - inPage);
+                const long fileOffset = static_cast<long>(page) * static_cast<long>(kMcPageStride) +
+                                        static_cast<long>(inPage);
+                if (std::fseek(file, fileOffset, SEEK_SET) != 0 ||
+                    std::fread(destination, 1u, chunk, file) != chunk)
+                {
+                    return false;
+                }
+                destination += chunk;
+                offset += chunk;
+                length -= chunk;
+            }
+            return true;
         }
 
-        void sectorRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        bool cardWriteBytes(int32_t port, uint32_t offset, const uint8_t *source, uint32_t length)
         {
-            const int32_t fd = static_cast<int32_t>(getRegU32(ctx, 4));
-            const uint32_t destination = getRegU32(ctx, 5);
-            const int32_t block = static_cast<int32_t>(getRegU32(ctx, 6));
-            const int32_t count = static_cast<int32_t>(getRegU32(ctx, 7));
-
-            bool ok = false;
-            if (block >= 0 && count > 0 && count <= kMaxBlockCount)
+            if (length == 0u)
             {
-                if (std::FILE *file = sectorImage(fd & 1))
-                {
-                    if (uint8_t *dst = getMemPtr(rdram, destination))
-                    {
-                        const long offset = static_cast<long>(block) * static_cast<long>(kSectorBytes);
-                        const size_t bytes = static_cast<size_t>(count) * kSectorBytes;
-                        if (std::fseek(file, offset, SEEK_SET) == 0 &&
-                            std::fread(dst, 1u, bytes, file) == bytes)
-                        {
-                            ok = true;
-                        }
-                    }
-                }
+                return true;
+            }
+            std::FILE *file = cardImage(port);
+            if (file == nullptr || source == nullptr)
+            {
+                return false;
             }
 
-            sectorLog("read", fd, block, count, ok);
-            setReturnS32(ctx, ok ? 1 : 0);
-        }
-
-        void sectorWrite(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
-        {
-            const int32_t fd = static_cast<int32_t>(getRegU32(ctx, 4));
-            const uint32_t source = getRegU32(ctx, 5);
-            const int32_t block = static_cast<int32_t>(getRegU32(ctx, 6));
-            const int32_t count = static_cast<int32_t>(getRegU32(ctx, 7));
-
-            int32_t written = 0;
-            if (block >= 0 && count > 0 && count <= kMaxBlockCount)
+            while (length > 0u)
             {
-                if (std::FILE *file = sectorImage(fd & 1))
+                const uint32_t page = offset / kMcPageBytes;
+                const uint32_t inPage = offset % kMcPageBytes;
+                if (page >= kMcPageCount)
                 {
-                    if (const uint8_t *src = getConstMemPtr(rdram, source))
-                    {
-                        const long offset = static_cast<long>(block) * static_cast<long>(kSectorBytes);
-                        const size_t bytes = static_cast<size_t>(count) * kSectorBytes;
-                        if (std::fseek(file, offset, SEEK_SET) == 0 &&
-                            std::fwrite(src, 1u, bytes, file) == bytes &&
-                            std::fflush(file) == 0)
-                        {
-                            written = static_cast<int32_t>(bytes);
-                        }
-                    }
+                    return false;
                 }
+                const uint32_t chunk = std::min(length, kMcPageBytes - inPage);
+                const long fileOffset = static_cast<long>(page) * static_cast<long>(kMcPageStride) +
+                                        static_cast<long>(inPage);
+                if (std::fseek(file, fileOffset, SEEK_SET) != 0 ||
+                    std::fwrite(source, 1u, chunk, file) != chunk)
+                {
+                    return false;
+                }
+                source += chunk;
+                offset += chunk;
+                length -= chunk;
             }
-
-            sectorLog("write", fd, block, count, written > 0);
-            setReturnS32(ctx, written);
+            return std::fflush(file) == 0;
         }
     }
 
@@ -1818,46 +1810,127 @@ namespace ps2_stubs
 
             probeEnter(8, ctx);
 
-            // 通用应答：0x51B910 按两槽 word0 的序号取新，序号必须递增且交替写槽。
-            // +8 是状态：0=无卡，2=卡变更，1=正常。
-            static uint32_t s_replyId = 0u;
+            uint32_t status = 1u;
+            uint32_t requestField0 = 0u;
+            uint32_t requestField4 = 0u;
+            bool haveRequest = false;
+            if (const uint8_t *request = getConstMemPtr(rdram, dataPtr); request != nullptr)
+            {
+                std::memcpy(&requestField0, request, sizeof(requestField0));
+                std::memcpy(&requestField4, request + 4u, sizeof(requestField4));
+                haveRequest = true;
+            }
 
+            // 游戏侧（libmc2）用到的设备命令，语义全部来自反编译的发送方：
+            //   0x01 读页：req+0=页号、req+4=页数，数据回填 0x987540
+            //   0x02 写页：req+0=页号、req+4=页数，数据来自 req+0x28
+            //   0x11 读数据：req+0=逻辑字节偏移、req+4=长度，数据回填 req+0x28
+            //   0x10 写数据：req+0=逻辑字节偏移、req+4=长度，数据来自 req+0x28
+            //   0x03 查几何；0x04 探卡；其余只回状态。
+            const int32_t port = static_cast<int32_t>(connection) & 1;
+            switch (command)
+            {
+            case 0x01u: // 读页
+            {
+                const uint32_t page = requestField0;
+                const uint32_t count = requestField4;
+                uint8_t *destination = getMemPtr(rdram, kMcPageReplyAddress);
+                if (!haveRequest || count > kMcPageCount || page > kMcPageCount - count ||
+                    !cardReadBytes(port, page * kMcPageBytes, destination, count * kMcPageBytes))
+                {
+                    status = 0u;
+                }
+                break;
+            }
+            case 0x02u: // 写页
+            {
+                const uint32_t page = requestField0;
+                const uint32_t count = requestField4;
+                uint32_t sourceAddress = 0u;
+                if (const uint8_t *request = getConstMemPtr(rdram, dataPtr))
+                {
+                    std::memcpy(&sourceAddress, request + 0x28u, sizeof(sourceAddress));
+                }
+                const uint8_t *source = getConstMemPtr(rdram, sourceAddress);
+                if (!haveRequest || count > kMcPageCount || page > kMcPageCount - count ||
+                    !cardWriteBytes(port, page * kMcPageBytes, source, count * kMcPageBytes))
+                {
+                    status = 0u;
+                }
+                break;
+            }
+            case 0x11u: // 读数据
+            case 0x10u: // 写数据
+            {
+                const uint32_t offset = requestField0;
+                const uint32_t length = requestField4;
+                uint32_t bufferAddress = 0u;
+                if (const uint8_t *request = getConstMemPtr(rdram, dataPtr))
+                {
+                    std::memcpy(&bufferAddress, request + 0x28u, sizeof(bufferAddress));
+                }
+                const uint32_t maxBytes = kMcPageCount * kMcPageBytes;
+                if (!haveRequest || length > maxBytes || offset > maxBytes - length)
+                {
+                    status = 0u;
+                    break;
+                }
+                if (command == 0x11u)
+                {
+                    if (!cardReadBytes(port, offset, getMemPtr(rdram, bufferAddress), length))
+                    {
+                        status = 0u;
+                    }
+                }
+                else
+                {
+                    if (!cardWriteBytes(port, offset, getConstMemPtr(rdram, bufferAddress), length))
+                    {
+                        status = 0u;
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+
+            // 应答头固定写 A 槽（0x9874C0），序号严格递增；B 槽（0x987540）留给页数据。
+            // +8 是状态：0=无卡/失败，1=正常。
+            static uint32_t s_replyId = 0u;
             uint32_t consumedId = 0u;
-            if (const uint8_t *source = getConstMemPtr(rdram, 0x007845A8u))
+            if (const uint8_t *source = getConstMemPtr(rdram, kMcConsumedIdAddress))
             {
                 std::memcpy(&consumedId, source, sizeof(consumedId));
             }
-
             ++s_replyId;
             if (s_replyId <= consumedId)
             {
                 s_replyId = consumedId + 1u;
             }
-
-            const uint32_t slot = (s_replyId & 1u) != 0u ? 0x00987540u : 0x009874C0u;
-            const uint32_t status = 1u;
-            if (uint8_t *destination = getMemPtr(rdram, slot))
+            if (uint8_t *header = getMemPtr(rdram, kMcReplyHeaderAddress))
             {
-                std::memcpy(destination, &s_replyId, sizeof(s_replyId));
+                std::memcpy(header, &s_replyId, sizeof(s_replyId));
                 const uint32_t zero = 0u;
-                std::memcpy(destination + 4u, &zero, sizeof(zero));
-                std::memcpy(destination + 8u, &status, sizeof(status));
+                std::memcpy(header + 4u, &zero, sizeof(zero));
+                std::memcpy(header + 8u, &status, sizeof(status));
 
-                // cmd=3 是“查卡几何”，它要求 +0xC=扇区大小、+0xE=每簇扇区、+0x10=总扇区。
+                // cmd=3 是“查卡几何”：+0xC=页大小、+0xE=每簇页数、+0x10=总页数。
                 if (command == 3u)
                 {
                     const uint16_t sectorSize = 512u;
                     const uint16_t sectorsPerCluster = 16u;
                     const uint32_t totalSectors = 16384u;
-                    std::memcpy(destination + 0x0Cu, &sectorSize, sizeof(sectorSize));
-                    std::memcpy(destination + 0x0Eu, &sectorsPerCluster, sizeof(sectorsPerCluster));
-                    std::memcpy(destination + 0x10u, &totalSectors, sizeof(totalSectors));
+                    std::memcpy(header + 0x0Cu, &sectorSize, sizeof(sectorSize));
+                    std::memcpy(header + 0x0Eu, &sectorsPerCluster, sizeof(sectorsPerCluster));
+                    std::memcpy(header + 0x10u, &totalSectors, sizeof(totalSectors));
                 }
             }
-            if (g_probeCalls[8].load() < 24u)
+            if (g_cardLogCount.fetch_add(1u) < 24u)
             {
-                std::cerr << "[mc-send] cmd=0x" << std::hex << command << " 序号 " << std::dec
-                          << s_replyId << " 槽 0x" << std::hex << slot << std::dec << std::endl;
+                std::cerr << "[mc-send] conn=" << connection << " cmd=0x" << std::hex << command
+                          << " a=0x" << requestField0 << " b=0x" << requestField4
+                          << " status=" << std::dec << status << std::endl;
             }
             g_probeCalls[8].fetch_add(1u);
             notifyDeviceCommandComplete(rdram, ctx, runtime);
@@ -1929,9 +2002,8 @@ namespace ps2_stubs
 
     void installMemoryCardSectorHooks(PS2Runtime &runtime)
     {
-        runtime.replaceFunction(kSectorReadFunction, sectorRead);
-        runtime.replaceFunction(kSectorWriteFunction, sectorWrite);
-
+        // 页/数据的读写都在 SendData3 里按设备命令处理，不再替换 0x51B600/0x51B648：
+        // 那两个包装函数的地址换算依赖运行时结构，交给游戏自己的代码算更可靠。
         installMemoryCardProbes(runtime);
     }
 }

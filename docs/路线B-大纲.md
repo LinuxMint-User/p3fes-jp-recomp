@@ -153,3 +153,23 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
 
 **尚未完成**：ps2xIOP 只是“跳过加载”，没有物理删除；调试探针（`[Audio*]`、`[ioprpc:sdr]`、`[spu2]` 等）仍在树里，收尾时清理。
 
+### M0 剩余工作清单（按依赖顺序，做完一项勾一项）
+
+- [ ] **1. EE 侧 RPC 直连宿主**
+      `sceSifBindRpc` / `sceSifCallRpc` 对已知 sid（`0x80001300` DBCMAN、`0x90000200` CRI_ADXI）直接调用宿主服务，
+      不再经过 SIF 传输、不再写 IOP 内存；`sceSifAllocIopHeap` 等辅助函数改为宿主内存分配。
+      验收：日志中不再出现 SIF 传输路径，调用结果与现在一致。
+- [ ] **2. 摘掉 ps2xIOP**
+      从构建中移除 IOP 解释器、IRX 加载器、SIF/DMA 模拟、SPU2 模型（`iop_spu2.*`）。
+      验收：`work/ps2x-build` 产物里不再包含 ps2xIOP，游戏仍能启动。
+- [ ] **3. 清理调试探针**
+      删除 `[Audio*]`、`[ioprpc:sdr*]`、`[sif:iopresult]`、`[spu2]`、`[dma]`、`[io:data]`、`[sndpost]` 等打印，
+      保留宿主逻辑（`criadxi`、音频桩、探针之外的代码）。
+- [ ] **4. 去掉 `PS2X_SKIP_IRX` / `PS2X_SKIP_AUDIO` 开关**
+      没有加载器后开关失去意义，`run_user.sh` 一并清理。
+- [ ] **5. 重新验收 M0**
+      不加载任何 IRX、产物无 IOP 模拟器，游戏仍能进标题 → episode 界面并切换焦点。
+
+**红线**：这 5 步里任何一步都不允许回到路线 A（修 IOP 解释器、让真实 IRX 跑对、补 SPU2/DMA/中断语义、对齐硬件时序）。
+若遇到必须碰 IOP 才能解决的问题，停下来记录并询问，不要自行展开。
+

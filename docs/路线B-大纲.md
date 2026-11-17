@@ -173,3 +173,23 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
 **红线**：这 5 步里任何一步都不允许回到路线 A（修 IOP 解释器、让真实 IRX 跑对、补 SPU2/DMA/中断语义、对齐硬件时序）。
 若遇到必须碰 IOP 才能解决的问题，停下来记录并询问，不要自行展开。
 
+## 11. M0 第 1 步设计：EE 侧 RPC 直连宿主（待实现）
+
+**现状链路**
+`sceSifCallRpc`（EE 桩）→ `PS2Runtime::handleIopRpc` → `IopSubsystem::handleRpc`
+→ 先尝试 IOP 内的 guest server（现已不存在）→ 回落到 `IopService`（criadxi / dbcman / mcserv）。
+问题：`IopService` 收到的 `GuestBuffer` 是 **IOP 地址**，EE 的发送数据要先经 SIF 拷进 IOP 的 server buffer，
+接收也要从 IOP 内存再拷回 EE；`sceSifAllocIopHeap` 还依赖 IOP 堆。
+
+**目标形态**
+EE 桩直接调用宿主服务，`GuestBuffer` 语义改为 **EE 地址**（`IopHost::readGuest/writeGuest` 本来就映射 EE 内存）。
+
+**落点（按改动量从小到大）**
+1. 给 `IopService` 增加直连入口（例如 `handleHostRpc(sid, fn, GuestBuffer eeSend, GuestBuffer eeRecv)`），
+   默认实现转发到现有 `handleRpc`，只有需要真实缓冲的服务覆写。
+2. `criadxi` 改用它（仅需写 4 字节应答）；`dbcman` 的版本查询同理；`mcserv` 在 M5 再做。
+3. EE 桩：`SifBindRpc` 对已知 sid 直接返回“已绑定”，`SifCallRpc` 走直连入口；`sceSifAllocIopHeap` 改宿主内存分配。
+4. 保留旧 IOP 路径作为临时 fallback（编译开关），直连验证通过后删除第 2 步的 ps2xIOP。
+
+**验收**：日志不再出现 SIF 传输/RPC 转发路径；`[criadxi]` 应答与现在一致；游戏正常进 episode 界面。
+

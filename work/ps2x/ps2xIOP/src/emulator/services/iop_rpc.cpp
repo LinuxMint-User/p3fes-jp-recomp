@@ -344,6 +344,90 @@ namespace ps2x::iop::detail
                                                                request.send.size,
                                                                0u,
                                                                server.gp);
+        if (request.sid == 0x80000701u)
+        {
+            // 探针：解码 EE 侧发来的命令包 [class, op, ...]，统计分布；
+            // 同时观察 SDRDRV 分发表、SKSOUND 处理器表与 tick 计数。
+            static std::mutex s_sdMutex;
+            static uint32_t s_sdCount = 0u;
+            static std::map<uint32_t, uint32_t> s_sdHist;
+            static std::map<uint32_t, uint32_t> s_paramHist;
+            uint32_t n = 0u;
+            uint32_t histSize = 0u;
+            const uint32_t physical = IopMemory::physicalAddress(server.buffer);
+            const uint32_t classId = (m_memory.read32(physical) >> 24u) & 0x7Fu;
+            const uint32_t opCode = m_memory.read32(physical + 4u) & 0xFFFFu;
+            const uint32_t paramByte = m_memory.read32(physical + 12u) & 0xFFu;
+            {
+                std::lock_guard<std::mutex> lock(s_sdMutex);
+                n = s_sdCount++;
+                ++s_sdHist[(classId << 16u) | opCode];
+                if (opCode == 2u)
+                    ++s_paramHist[paramByte];
+                histSize = static_cast<uint32_t>(s_sdHist.size());
+            }
+            {
+                // 处理器返回非 0（错误码）的命令单独记一笔。
+                const uint32_t drvResult = m_memory.read32(0x474e0u);
+                if (drvResult != 0u)
+                {
+                    static std::mutex s_errMutex;
+                    static uint32_t s_errCount = 0u;
+                    uint32_t errIndex = 0u;
+                    {
+                        std::lock_guard<std::mutex> lock(s_errMutex);
+                        errIndex = s_errCount++;
+                    }
+                    if (errIndex < 80u)
+                    {
+                        std::cerr << "[ioprpc:sdr:err] n=" << std::dec << errIndex
+                                  << " fn=0x" << std::hex << request.function
+                                  << " words=";
+                        for (uint32_t i = 0u; i < 6u; ++i)
+                            std::cerr << " " << m_memory.read32(physical + i * 4u);
+                        std::cerr << " result=0x" << drvResult << std::dec << std::endl;
+                    }
+                }
+            }
+            if (n < 10u || (n % 2000u) == 0u)
+            {
+                std::cerr << "[ioprpc:sdr] n=" << std::dec << n
+                          << " fn=0x" << std::hex << request.function
+                          << " words=";
+                for (uint32_t i = 0u; i < 6u; ++i)
+                {
+                    std::cerr << " " << m_memory.read32(physical + i * 4u);
+                }
+                std::cerr << " drvResult=0x" << m_memory.read32(0x474e0u)
+                          << " sdTable15=0x" << m_memory.read32(0x474f0u + 15u * 4u)
+                          << " skTable=";
+                for (uint32_t i = 0u; i < 8u; ++i)
+                {
+                    std::cerr << " " << m_memory.read32(0x5CA50u + i * 4u);
+                }
+                std::cerr << " tick=0x" << m_memory.read32(0x5CAF8u)
+                          << " active=0x" << m_memory.read32(0x5CA90u)
+                          << " init1738=0x" << m_memory.read32(0x5CA38u)
+                          << std::dec << " tickHits=" << g_sksoundTickHits
+                          << std::hex << " histN=" << histSize << std::dec << std::endl;
+                if ((n % 2000u) == 0u && n != 0u)
+                {
+                    std::lock_guard<std::mutex> lock(s_sdMutex);
+                    for (const auto &entry : s_sdHist)
+                    {
+                        std::cerr << "  hist class=0x" << std::hex << (entry.first >> 16u)
+                                  << " op=0x" << (entry.first & 0xFFFFu)
+                                  << std::dec << " x" << entry.second << std::endl;
+                    }
+                    for (const auto &entry : s_paramHist)
+                    {
+                        std::cerr << "  hist param=0x" << std::hex << entry.first
+                                  << std::dec << " x" << entry.second << std::endl;
+                    }
+                }
+            }
+        }
+
         if (request.sid == 0x90000200u || (request.sid >= 0x80001300u && request.sid <= 0x8000131Fu))
         {
             static std::mutex s_dispMutex;

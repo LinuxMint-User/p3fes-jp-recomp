@@ -28,6 +28,9 @@ namespace ps2x::iop
         [[nodiscard]] bool stopModule(int32_t moduleId, int32_t *result = nullptr);
         void runEeCycles(uint64_t eeCycles) noexcept;
 
+        // 取走 SPU2 已混好的立体声样本（交错 int16）。
+        [[nodiscard]] size_t drainAudio(int16_t *destination, size_t maxFrames);
+
         [[nodiscard]] RpcAbi selectRpcAbi(const RpcAbiRequest &request) const;
         [[nodiscard]] bool canBindRpc(uint32_t sid) const noexcept;
         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);

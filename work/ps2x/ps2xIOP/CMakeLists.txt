@@ -13,6 +13,7 @@ add_library(ps2_iop STATIC
     src/emulator/core/iop_kernel.cpp
     src/emulator/core/iop_memory.cpp
     src/emulator/devices/sio2.cpp
+    src/emulator/devices/iop_spu2.cpp
     src/emulator/services/iop_module_loader.cpp
     src/emulator/services/iop_rpc.cpp
     src/emulator/imports/iop_cdvd.cpp
@@ -26,6 +27,7 @@ add_library(ps2_iop STATIC
     src/emulator/imports/iop_sysmem.cpp
     src/emulator/imports/iop_timrman.cpp
     src/emulator/imports/iop_vblank.cpp
+    src/modules/criadxi.cpp
     src/modules/dbcman.cpp
     src/modules/libsd.cpp
     src/modules/mcserv.cpp

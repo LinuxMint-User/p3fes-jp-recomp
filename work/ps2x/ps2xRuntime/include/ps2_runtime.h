@@ -499,6 +499,12 @@ public:
     inline PS2Vfs &vfs() { return m_vfs; }
     inline const PS2Vfs &vfs() const { return m_vfs; }
 
+    // 供 HLE 桩（如 sceSdRemote）按 SifCallRpc 的路径把命令转发给 IOP。
+    [[nodiscard]] ps2x::iop::RpcResult forwardIopRpc(uint8_t *rdram, R5900Context *ctx, ps2x::iop::RpcRequest request)
+    {
+        return handleIopRpc(rdram, ctx, request);
+    }
+
 private:
     struct GuestHeapBlock
     {
@@ -525,6 +531,7 @@ private:
     [[nodiscard]] ps2x::iop::RpcResult handleIopRpc(uint8_t *rdram, R5900Context *ctx, ps2x::iop::RpcRequest request);
     void notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransfer &transfer);
     void advanceIopEeCycles(uint64_t eeCycles) noexcept;
+    void pumpSpuAudio();
     void resetIop();
 
     friend class PS2IopTransport;
@@ -536,6 +543,7 @@ private:
     GS m_gs;
     std::unique_ptr<PS2IopHostAdapter> m_iopHost;
     std::unique_ptr<ps2x::iop::IopSubsystem> m_iopSubsystem;
+    void *m_spuStreamState = nullptr;
     PS2AudioBackend m_audioBackend;
     PSPadBackend m_padBackend;
     PS2RomDevice m_romDevice;

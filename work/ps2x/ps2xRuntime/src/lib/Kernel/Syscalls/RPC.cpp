@@ -426,6 +426,27 @@ namespace ps2_syscalls
                                                << std::endl);
         }
 
+        // 音频取证：把每次 RPC 的发送内容前 48 字节打出来（音频 sid 只有 0x90000200）。
+        {
+            static std::atomic<uint32_t> s_rpcPayloadLog{0u};
+            if (s_rpcPayloadLog.fetch_add(1u, std::memory_order_relaxed) < 400u)
+            {
+                std::ostringstream payload;
+                const uint32_t dumpSize = std::min<uint32_t>(sendSizeRegisters, 48u);
+                for (uint32_t i = 0; i < dumpSize; ++i)
+                {
+                    const uint8_t *p = getConstMemPtr(rdram, sendBuf + i);
+                    const uint32_t b = p ? static_cast<uint32_t>(*p) : 0u;
+                    payload << std::hex << (b < 16u ? "0" : "") << b;
+                }
+                RUNTIME_LOG("[rpc:payload] sid=0x" << std::hex << sidHint
+                                                   << " rpc=0x" << rpcNum
+                                                   << " buf=0x" << sendBuf
+                                                   << std::dec << " n=" << sendSizeRegisters
+                                                   << " data=" << payload.str() << std::endl);
+            }
+        }
+
         ps2x::iop::RpcAbi selectedAbi = ps2x::iop::RpcAbi::RuntimeDefault;
         {
             ps2x::iop::RpcAbiRequest request{};

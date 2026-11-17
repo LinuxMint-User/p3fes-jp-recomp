@@ -1,9 +1,11 @@
 #pragma once
 
 #include "../devices/sio2.h"
+#include "../devices/iop_spu2.h"
 
 #include <cstddef>
 #include <functional>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -13,6 +15,11 @@
 
 namespace ps2x::iop::detail
 {
+    // 调试探针用：当前 IOP 指令地址与返回地址（由解释器每个基本块更新）。
+    extern uint32_t g_dbgIopPc;
+    extern uint32_t g_dbgIopRa;
+    extern std::atomic<uint32_t> g_sksoundTickHits;
+
     class IopMemory
     {
     public:
@@ -38,6 +45,7 @@ namespace ps2x::iop::detail
         {
             int irq = 0;
             uint64_t delayCycles = 0;
+            uint32_t chcrAddress = 0; // 非 0 表示完成时要把该 CHCR 的 start 位清掉
         };
 
         IopMemory();
@@ -71,7 +79,11 @@ namespace ps2x::iop::detail
         void setInterruptControl(uint32_t value) noexcept { m_interruptControl = value & 1u; }
 
         [[nodiscard]] std::optional<DmaStart> takeDmaStart() noexcept;
+        // DMA 传输真正完成时调用（对齐 PCSX2 psxDma4Interrupt：清 CHCR.start）。
+        void completeDma(uint32_t chcrAddress);
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
+        [[nodiscard]] IopSpu2 &spu2() noexcept { return m_spu2; }
+        [[nodiscard]] const IopSpu2 &spu2() const noexcept { return m_spu2; }
 
         // 两个插槽的记忆卡镜像（528 字节/页的原始镜像）。路径为空表示该槽不插卡。
         void openMemoryCards(const std::string &port0, const std::string &port1);
@@ -98,6 +110,7 @@ namespace ps2x::iop::detail
         uint32_t m_interruptControl = 1;
         std::optional<DmaStart> m_dmaStart;
         mutable Sio2Device m_sio2;
+        IopSpu2 m_spu2;
         std::function<void(int)> m_interruptSink;
     };
 }

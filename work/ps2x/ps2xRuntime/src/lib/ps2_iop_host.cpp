@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -171,6 +173,42 @@ bool PS2IopHostAdapter::writeGuest(uint32_t address, const void *source, size_t 
                 RUNTIME_LOG("[iop->ee] addr=0x" << std::hex << address
                                                 << " size=0x" << size << std::dec
                                                 << " n=" << n << std::endl);
+            }
+        }
+        // 音频取证探针（只读）：IOP 把每帧 0x880 字节音频数据写回 EE 时，前 24 包落盘，
+        // 和 SIF.cpp 里的 [audiodump] in 对照，确认这一包是输入还是输出、内容是什么格式。
+        if (size == 0x880u && address >= 0x7A0000u && address < 0x7C0000u)
+        {
+            if (const char *audioDump = std::getenv("PS2X_AUDIODUMP"); audioDump != nullptr && audioDump[0] != '\0' && audioDump[0] != '0')
+            {
+                static std::atomic<uint32_t> s_audioOutSeq{0u};
+                const uint32_t seq = s_audioOutSeq.fetch_add(1u);
+                char path[64];
+                std::snprintf(path, sizeof(path), "/tmp/ps2x_audio_out_%02u.bin", seq % 24u);
+                if (std::FILE *f = std::fopen(path, "wb"))
+                {
+                    std::fwrite(source, 1u, size, f);
+                    std::fclose(f);
+                }
+                if (seq < 2u || (seq % 100u) == 0u)
+                {
+                    const uint8_t *bytes = static_cast<const uint8_t *>(source);
+                    uint32_t nonzero = 0u;
+                    int32_t peak = 0;
+                    for (size_t b = 0; b < size; ++b)
+                    {
+                        if (bytes[b] != 0u)
+                            ++nonzero;
+                    }
+                    for (size_t b = 0; b + 1u < size; b += 2u)
+                    {
+                        const int32_t s = static_cast<int16_t>(bytes[b] | (bytes[b + 1u] << 8u));
+                        if (std::abs(s) > peak)
+                            peak = std::abs(s);
+                    }
+                    RUNTIME_LOG("[audiodump] out seq=" << seq << " addr=0x" << std::hex << address << std::dec
+                                                       << " nonzero=" << nonzero << " peak=" << peak << std::endl);
+                }
             }
         }
         ps2TraceGuestRangeWrite(rdram, address, static_cast<uint32_t>(size), "IopHost::writeGuest", nullptr);

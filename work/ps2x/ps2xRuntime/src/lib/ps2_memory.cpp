@@ -1357,6 +1357,23 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
             const uint32_t qwc = m_ioRegisters[channelBase + 0x20];
             m_dmaStartCount.fetch_add(1, std::memory_order_relaxed);
 
+            // 音频排查探针：SIF0/SIF1（EE<->IOP）通道当前没有数据搬运实现，
+            // 先确认游戏是否真的往这两个通道提交 DMA。
+            if (channelBase == 0x1000C000u || channelBase == 0x1000C400u)
+            {
+                static std::atomic<uint32_t> s_sifDmaStarts{0u};
+                const uint32_t sifN = s_sifDmaStarts.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (sifN <= 60u || (sifN % 2000u) == 0u)
+                {
+                    RUNTIME_LOG("[sifdma] n=" << std::dec << sifN
+                                              << " ch=" << (channelBase == 0x1000C000u ? 5 : 6)
+                                              << " chcr=0x" << std::hex << value
+                                              << " madr=0x" << m_ioRegisters[channelBase + 0x10u]
+                                              << " bcr=0x" << m_ioRegisters[channelBase + 0x20u]
+                                              << std::dec << std::endl);
+                }
+            }
+
             if (tryProcessScratchpadDma(channelBase, value))
             {
                 return true;

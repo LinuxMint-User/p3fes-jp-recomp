@@ -70,6 +70,13 @@ export PS2X_FRAME_DUMP=470,480,650,750
 # export PS2X_GS_SKIP_ADDITIVE=1
 # 行级并行光栅化暂不启用（0 = 关闭）；PSV 上最多 3 线程，先把单线程路径做快。
 export PS2X_GS_THREADS=0
+# 音频取证：把每帧 0x880 字节的 EE<->IOP 音频数据包前 24 包落盘
+# (/tmp/ps2x_audio_in_XX.bin / ps2x_audio_out_XX.bin)，判定它是 PCM 还是别的格式。
+export PS2X_AUDIODUMP=1
+# 受控实验（路线 B · M0）：不加载任何 IRX，音频/记忆卡等全部走宿主 HLE 服务。
+# 用来验证"摆脱 IOP 后游戏是否仍能正常进标题与菜单"。
+# 想恢复真实 IRX 链路时把下面这行注释掉即可。
+export PS2X_SKIP_IRX=1
 echo "[user] start $(date) watch=$PS2X_WATCH" | tee /tmp/run_user.log
 ../ps2x-build/ps2xRuntime/ps2EntryRunner SLPM_666.90 2>&1 | tee -a /tmp/run_user.log
 RUN_EXIT=${PIPESTATUS[0]}

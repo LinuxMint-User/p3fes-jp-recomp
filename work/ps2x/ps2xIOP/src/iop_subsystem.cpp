@@ -25,6 +25,7 @@ namespace ps2x::iop
             coreServices.emplace_back(detail::createMcservService(host));
             coreServices.emplace_back(detail::createDbcmanService(host));
             coreServices.emplace_back(detail::createLibSdService(host));
+            coreServices.emplace_back(detail::createCriAdxiService(host));
             refreshServiceModuleKeys();
             rebuildRoutes();
         }
@@ -169,6 +170,11 @@ namespace ps2x::iop
     void IopSubsystem::runEeCycles(uint64_t eeCycles) noexcept
     {
         m_impl->emulator.runEeCycles(eeCycles);
+    }
+
+    size_t IopSubsystem::drainAudio(int16_t *destination, size_t maxFrames)
+    {
+        return m_impl->emulator.drainAudio(destination, maxFrames);
     }
 
     RpcAbi IopSubsystem::selectRpcAbi(const RpcAbiRequest &request) const

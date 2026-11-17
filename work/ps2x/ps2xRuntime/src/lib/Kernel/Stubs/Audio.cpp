@@ -1,6 +1,12 @@
 #include "Common.h"
 #include "Audio.h"
 
+#include <array>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+#include <set>
+
 namespace ps2_stubs
 {
     namespace
@@ -69,6 +75,38 @@ namespace ps2_stubs
         resetAudioStubStateUnlocked();
     }
 
+    namespace
+    {
+        constexpr uint32_t kLibSdSid = 0x80000701u;
+        constexpr uint32_t kLibSdPacketSize = 0x40u;
+
+        // 直连命令（0x8010/0x8030/...）要把散在寄存器里的参数打包成驱动能读的
+        // 缓冲：IOP 侧 SDRDRV.IRX 的回调从 data+4 起取参数（lhu 4(a3) / lw 8(a3)），
+        // word0 保留给命令字，其余按 32 位参数原样排列。
+        uint32_t buildLibSdCommandBuffer(uint8_t *rdram, uint32_t stackPointer, uint32_t cmd,
+                                         uint32_t arg0, uint32_t arg1,
+                                         uint32_t arg2, uint32_t arg3)
+        {
+            if (!rdram)
+            {
+                return 0u;
+            }
+
+            // 借用调用者栈下方的空区做暂存，避免额外占用游戏堆。
+            const uint32_t buffer = (stackPointer - kLibSdPacketSize - 0x10u) & ~0xFu;
+            for (uint32_t offset = 0u; offset < kLibSdPacketSize; offset += 4u)
+            {
+                FAST_WRITE32(buffer + offset, 0u);
+            }
+            FAST_WRITE32(buffer, cmd);
+            FAST_WRITE32(buffer + 4u, arg0);
+            FAST_WRITE32(buffer + 8u, arg1);
+            FAST_WRITE32(buffer + 12u, arg2);
+            FAST_WRITE32(buffer + 16u, arg3);
+            return buffer;
+        }
+    }
+
     void sceSdCallBack(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         TODO_NAMED("sceSdCallBack", rdram, ctx, runtime);
@@ -76,8 +114,7 @@ namespace ps2_stubs
 
     void sceSdRemote(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        (void)runtime;
-
+        const uint32_t modeArg = getRegU32(ctx, 4);
         const uint32_t cmd = getRegU32(ctx, 5);
         const uint32_t cmdArg0 = getRegU32(ctx, 6);
         const uint32_t cmdArg1 = getRegU32(ctx, 7);
@@ -91,6 +128,143 @@ namespace ps2_stubs
         const uint32_t arg4 = (arg4Reg != 0u) ? arg4Reg : arg4Stk;
         const uint32_t arg5 = (arg5Reg != 0u) ? arg5Reg : arg5Stk;
         const uint32_t arg6 = (arg6Reg != 0u) ? arg6Reg : arg6Stk;
+        (void)arg4;
+        (void)arg5;
+        (void)arg6;
+
+        // 排查探针：确认游戏到底有没有走 EE 侧 libsd 远程调用。
+        {
+            static uint32_t s_cmdLogs = 0u;
+            const uint32_t n = ++s_cmdLogs;
+            if (n <= 40u || (n % 2000u) == 0u)
+            {
+                std::cerr << "[Audio] sceSdRemote n=" << n << " cmd=0x" << std::hex << cmd
+                          << " a2=0x" << cmdArg0 << " a3=0x" << cmdArg1
+                          << std::dec << std::endl;
+            }
+            // cmd 0x90F0 传入的是 EE 内存里的命令块指针，把前 0x40 字节打出来确认语义。
+            if (cmd == 0x90F0u)
+            {
+                static uint32_t s_dumpCount = 0u;
+                if (s_dumpCount < 4u && cmdArg0 >= 0x100000u && cmdArg0 < 0x2000000u)
+                {
+                    ++s_dumpCount;
+                    std::cerr << "[Audio] dump90f0 #" << s_dumpCount << " addr=0x" << std::hex << cmdArg0 << ":";
+                    for (uint32_t i = 0; i < 0x40u; i += 4u)
+                        std::cerr << " " << FAST_READ32(cmdArg0 + i);
+                    std::cerr << std::dec << std::endl;
+                }
+            }
+        }
+
+        // 真正的转发：EE 侧 libsdr 只负责打包，真正的驱动在 IOP 侧
+        // （SDRDRV.IRX 注册了 sid 0x80000701 的 RPC 服务）。这里走和
+        // SifCallRpc 相同的路径把命令送到 IOP，guest 的 RPC server 优先处理，
+        // 宿主 HLE 只作为兜底。
+        // 受控实验（PS2X_SKIP_AUDIO=1 或 PS2X_SKIP_IRX=1）：完全旁路 IOP 音频栈，只走宿主桩。
+        const bool bypassIopAudio = [] {
+            const char *audio = std::getenv("PS2X_SKIP_AUDIO");
+            const char *all = std::getenv("PS2X_SKIP_IRX");
+            return (audio != nullptr && audio[0] == '1') || (all != nullptr && all[0] == '1');
+        }();
+        if (runtime && !bypassIopAudio)
+        {
+            uint32_t sendAddress = 0u;
+            uint32_t sendSize = 0u;
+            if (cmd == 0x90F0u)
+            {
+                // 0x90F0：游戏已经把 [0, op, chan, args...] 打包好，原样透传。
+                sendAddress = cmdArg0;
+                sendSize = cmdArg1;
+            }
+            else
+            {
+                sendAddress = buildLibSdCommandBuffer(rdram, sp, cmd, cmdArg0, cmdArg1,
+                                                      arg4Stk, arg5Stk);
+                sendSize = kLibSdPacketSize;
+            }
+
+            if (sendAddress != 0u && sendSize != 0u)
+            {
+                ps2x::iop::RpcRequest request{};
+                request.sid = kLibSdSid;
+                request.function = cmd;
+                request.mode = modeArg;
+                request.send = {sendAddress, sendSize};
+                request.receive = {0u, 0u};
+                const ps2x::iop::RpcResult result = runtime->forwardIopRpc(rdram, ctx, request);
+
+                static std::atomic<uint32_t> s_forwardCount{0u};
+                const uint32_t index = s_forwardCount.fetch_add(1u);
+                {
+                    // 一次性统计：命令签名（cmd + 前 8 个参数）与调用点 RA。
+                    struct SignatureStat
+                    {
+                        uint32_t count = 0u;
+                        uint32_t firstRa = 0u;
+                    };
+                    static std::mutex s_sigMutex;
+                    static std::map<std::array<uint32_t, 9u>, SignatureStat> s_sig;
+                    static std::map<uint32_t, uint32_t> s_raCount;
+                    const uint32_t callerRa = getRegU32(ctx, 31);
+                    std::array<uint32_t, 9u> sig{};
+                    sig[0] = cmd;
+                    for (uint32_t i = 0u; i < 8u; ++i)
+                    {
+                        sig[1u + i] = (sendAddress != 0u) ? FAST_READ32(sendAddress + i * 4u) : 0u;
+                    }
+                    bool fresh = false;
+                    {
+                        std::lock_guard<std::mutex> lock(s_sigMutex);
+                        SignatureStat &stat = s_sig[sig];
+                        fresh = (stat.count == 0u);
+                        if (fresh)
+                            stat.firstRa = callerRa;
+                        ++stat.count;
+                        ++s_raCount[callerRa];
+                    }
+                    if (fresh)
+                    {
+                        std::cerr << "[Audio:sig] new ra=0x" << std::hex << callerRa
+                                  << " cmd=0x" << cmd << " words=";
+                        for (uint32_t i = 1u; i < 9u; ++i)
+                            std::cerr << " " << sig[i];
+                        std::cerr << std::dec << std::endl;
+                    }
+                    if (index != 0u && (index % 3000u) == 0u)
+                    {
+                        std::lock_guard<std::mutex> lock(s_sigMutex);
+                        for (const auto &entry : s_sig)
+                        {
+                            std::cerr << "[Audio:sig] cmd=0x" << std::hex << entry.first[0]
+                                      << " words=";
+                            for (uint32_t i = 1u; i < 9u; ++i)
+                                std::cerr << " " << entry.first[i];
+                            std::cerr << " ra=0x" << entry.second.firstRa
+                                      << std::dec << " x" << entry.second.count << std::endl;
+                        }
+                        for (const auto &entry : s_raCount)
+                        {
+                            std::cerr << "[Audio:ra] ra=0x" << std::hex << entry.first
+                                      << std::dec << " x" << entry.second << std::endl;
+                        }
+                    }
+                }
+                if (index < 16u || (index % 6000u) == 0u)
+                {
+                    std::cerr << "[Audio:forward] n=" << index << " cmd=0x" << std::hex << cmd
+                              << " mode=0x" << modeArg
+                              << " send=0x" << sendAddress << "/0x" << sendSize
+                              << " handled=" << (result.handled ? 1 : 0)
+                              << " words=";
+                    for (uint32_t i = 0u; i < 4u; ++i)
+                    {
+                        std::cerr << " " << FAST_READ32(sendAddress + i * 4u);
+                    }
+                    std::cerr << std::dec << std::endl;
+                }
+            }
+        }
 
         std::lock_guard<std::mutex> lock(g_audio_stub_mutex);
         g_audio_stub_state.initialized = true;
@@ -199,6 +373,7 @@ namespace ps2_stubs
         (void)rdram;
         (void)runtime;
 
+        std::cerr << "[Audio] sceSdRemoteInit called (host stub)" << std::endl;
         std::lock_guard<std::mutex> lock(g_audio_stub_mutex);
         resetAudioStubStateUnlocked();
         g_audio_stub_state.initialized = true;

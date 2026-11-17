@@ -766,9 +766,55 @@ void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransf
     m_iopSubsystem->onSifTransfer(transfer);
 }
 
+namespace
+{
+    struct SpuAudioStreamState
+    {
+        AudioStream stream{};
+        bool ready = false;
+    };
+}
+
+void PS2Runtime::pumpSpuAudio()
+{
+#if defined(PLATFORM_VITA)
+    return;
+#else
+    if (!m_iopSubsystem || !IsAudioDeviceReady())
+        return;
+    if (!m_spuStreamState)
+        m_spuStreamState = new SpuAudioStreamState();
+    auto *state = static_cast<SpuAudioStreamState *>(m_spuStreamState);
+    if (!state->ready)
+    {
+        state->stream = LoadAudioStream(48000, 16, 2);
+        if (state->stream.buffer == nullptr)
+            return;
+        PlayAudioStream(state->stream);
+        state->ready = true;
+        std::cerr << "[spu2] audio stream started: 48000Hz stereo" << std::endl;
+    }
+
+    constexpr size_t kChunkFrames = 512;
+    static int16_t buffer[kChunkFrames * 2];
+    while (IsAudioStreamProcessed(state->stream))
+    {
+        const size_t frames = m_iopSubsystem->drainAudio(buffer, kChunkFrames);
+        if (frames == 0)
+            break;
+        UpdateAudioStream(state->stream, buffer, static_cast<int>(frames));
+        if (frames < kChunkFrames)
+            break;
+    }
+#endif
+}
+
 void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
 {
+    if (!m_iopSubsystem)
+        return;
     m_iopSubsystem->runEeCycles(eeCycles);
+    pumpSpuAudio();
 }
 
 void PS2Runtime::resetIop()

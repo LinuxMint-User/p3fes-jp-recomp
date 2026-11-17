@@ -18,6 +18,7 @@
 #include "iop_emulator_const.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdlib>
 #include <iostream>
@@ -26,6 +27,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -169,7 +171,7 @@ namespace ps2x::iop::detail
             // SIO2 等设备抛出的中断走和 DMA 一样的派发路径：
             // 排进 pendingDmaInterrupts，稍后调用 guest 的 RegisterIntrHandler 处理函数。
             memory.setInterruptSink([this](int irq)
-                                    { pendingDmaInterrupts[irq] = totalCycles + 64u; });
+                                    { pendingDmaInterrupts[irq] = PendingDma{totalCycles + 64u, 0u}; });
         }
 
         uint8_t read8(uint32_t address) const
@@ -208,7 +210,12 @@ namespace ps2x::iop::detail
         void schedulePendingDma()
         {
             if (const auto dma = memory.takeDmaStart())
-                pendingDmaInterrupts[dma->irq] = totalCycles + dma->delayCycles;
+            {
+                // 同一个 IRQ 已有未完成传输时，不推迟它的完成时刻（硬件忙时不会重新计时）。
+                PendingDma &slot = pendingDmaInterrupts[dma->irq];
+                if (slot.deadline == 0u)
+                    slot = PendingDma{totalCycles + dma->delayCycles, dma->chcrAddress};
+            }
         }
 
         bool readRam(uint32_t address, void *destination, size_t size) const
@@ -298,6 +305,41 @@ namespace ps2x::iop::detail
 
         ImportDisposition dispatchImport(const IopImportCall &call, CpuState &cpu)
         {
+            // 音频取证：统计整轮各模块导入调用次数，并定期打印 IOP 线程快照（谁在 Ready 空转）。
+            {
+                static uint64_t s_importCount = 0u;
+                static std::map<std::string, uint64_t> s_importHist;
+                ++s_importCount;
+                const std::string key = call.library + ":" + std::to_string(call.ordinal);
+                ++s_importHist[key];
+                if ((s_importCount % 4000u) == 0u)
+                {
+                    std::vector<std::pair<uint64_t, std::string>> top;
+                    top.reserve(s_importHist.size());
+                    for (const auto &kv : s_importHist)
+                        top.emplace_back(kv.second, kv.first);
+                    std::sort(top.begin(), top.end(),
+                              [](const auto &a, const auto &b) { return a.first > b.first; });
+                    std::cerr << "[iopimp] total=" << s_importCount << " kinds=" << top.size() << std::endl;
+                    for (size_t i = 0; i < top.size() && i < 10u; ++i)
+                        std::cerr << "[iopimp]   " << top[i].second << " n=" << top[i].first << std::endl;
+                }
+                if ((s_importCount % 12000u) == 0u)
+                {
+                    std::cerr << "[iopthreads] total=" << s_importCount << std::endl;
+                    for (const auto &kv : kernel.threads())
+                    {
+                        const IopThread &t = kv.second;
+                        std::cerr << "[iopthreads]   id=" << t.id
+                                  << " state=" << static_cast<int>(t.state)
+                                  << " prio=" << std::dec << t.priority
+                                  << " pc=0x" << std::hex << t.cpu.pc
+                                  << " waitId=" << std::dec << t.waitId
+                                  << " starve=" << t.starveCount << std::endl;
+                    }
+                }
+            }
+
             const uint32_t a0 = cpu.gpr[4];
             // 记忆卡排查探针：cri_adxi 的线程 14 一直 Ready，把 sio2d/mc2man 的线程饿死。
             // 打出它在循环里调的导入调用，看哪个本该阻塞却直接返回了。
@@ -328,6 +370,21 @@ namespace ps2x::iop::detail
             {
                 cpu.gpr[2] = value;
             };
+
+            if (iequals(call.library, "libsd") && cpu.gpr[6] >= 0x100000u && cpu.gpr[6] < 0x2000000u)
+            {
+                // 音色库上传走 libsd 的 EE→SPU2 传输：a2 是 EE 侧缓冲区地址。
+                static uint32_t s_sdTransLog = 0u;
+                if (s_sdTransLog < 40u)
+                {
+                    ++s_sdTransLog;
+                    std::cerr << "[iopimp:libsd] ord=" << std::dec << call.ordinal
+                              << " a0=0x" << std::hex << cpu.gpr[4]
+                              << " a1=0x" << cpu.gpr[5]
+                              << " a2=0x" << cpu.gpr[6]
+                              << " a3=0x" << cpu.gpr[7] << std::dec << std::endl;
+                }
+            }
 
             if (iequals(call.library, "sysmem") && sysmem.dispatchImport(call.ordinal, cpu))
                 return ImportDisposition::Handled;
@@ -587,6 +644,10 @@ namespace ps2x::iop::detail
                     }
                     ++s_hotPcs[cpu.pc];
                 }
+                if (cpu.pc >= 0x5C1E0u && cpu.pc < 0x5C2E0u)
+                    ++g_sksoundTickHits;
+                g_dbgIopPc = cpu.pc;
+                g_dbgIopRa = cpu.gpr[31];
                 if (!step(cpu))
                     break;
                 if (!servicingDmaInterrupts && !pendingDmaInterrupts.empty())
@@ -671,21 +732,25 @@ namespace ps2x::iop::detail
 
             servicingDmaInterrupts = true;
 
-            std::vector<int> completed;
+            std::vector<std::pair<int, uint32_t>> completed;
             for (auto it = pendingDmaInterrupts.begin(); it != pendingDmaInterrupts.end();)
             {
-                if (it->second > totalCycles)
+                if (it->second.deadline > totalCycles)
                 {
                     ++it;
                     continue;
                 }
-                completed.push_back(it->first);
+                completed.emplace_back(it->first, it->second.chcrAddress);
                 it = pendingDmaInterrupts.erase(it);
             }
             try
             {
-                for (const int irq : completed)
+                for (const auto &[irq, chcrAddress] : completed)
+                {
+                    // 对齐 PCSX2 psxDma4Interrupt：先清 CHCR.start，再派发中断。
+                    memory.completeDma(chcrAddress);
                     (void)intrman.dispatchInterrupt(irq, *this);
+                }
             }
             catch (...)
             {
@@ -750,8 +815,8 @@ namespace ps2x::iop::detail
                     if (!next)
                     {
                         uint64_t nextWake = kernel.nextWakeCycle(target);
-                        for (const auto &[irq, completionCycle] : pendingDmaInterrupts)
-                            nextWake = std::min(nextWake, completionCycle);
+                        for (const auto &[irq, pending] : pendingDmaInterrupts)
+                            nextWake = std::min(nextWake, pending.deadline);
                         if (!pendingGuestCallbacks.empty())
                             nextWake = std::min(nextWake, pendingGuestCallbacks.begin()->first);
                         nextWake = timrman.nextEventCycle(nextWake);
@@ -807,6 +872,7 @@ namespace ps2x::iop::detail
                     write8(args + argumentSize, 0u);
                 }
             }
+            const size_t threadsBeforeStart = kernel.threadCount();
             const uint32_t startResult = callFunction(module.entry, argumentSize, args, 0u, 0u, module.gp);
             if (args)
                 freeAllocation(args);
@@ -821,11 +887,51 @@ namespace ps2x::iop::detail
                 << " base=0x" << modules[result.moduleId].base
                 << " start=" << std::dec << result.startResult;
             log(LogLevel::Info, out.str());
+
+            // 补一段 IOP 时间，模拟“加载模块要读盘”期间调度器仍在跑。
+            // 没有它，模块 start 里新建的线程会一直压到整批模块加载完才运行：
+            // SDRDRV 的 RPC 循环线程初始化时会清空 0x90F0 的 user command 分发表，
+            // 于是后加载的 SKSOUND 注册进来的处理器会被这次清空抹掉。
+            if (modules[result.moduleId].resident &&
+                kernel.threadCount() > threadsBeforeStart &&
+                activeCpu == nullptr)
+            {
+                runCycles(kModuleStartSettleCycles);
+            }
             return result;
         }
 
         ModuleLoadResult loadModule(std::string_view path, const void *arguments, uint32_t argumentSize)
         {
+            // 受控实验（路线 B · M0）：
+            //   PS2X_SKIP_AUDIO=1 → 只旁路 Sony 音频栈（SDRDRV/LIBSD/SK*）
+            //   PS2X_SKIP_IRX=1   → 旁路全部 IRX，验证"不加载任何 IRX 仍能进游戏"
+            {
+                const char *skipAllEnv = std::getenv("PS2X_SKIP_IRX");
+                const char *skipAudioEnv = std::getenv("PS2X_SKIP_AUDIO");
+                const bool skipAll = skipAllEnv != nullptr && skipAllEnv[0] == '1';
+                const bool skipAudio = skipAudioEnv != nullptr && skipAudioEnv[0] == '1';
+                if (skipAll || skipAudio)
+                {
+                    std::string name(path);
+                    const std::size_t slash = name.find_last_of("/\\");
+                    if (slash != std::string::npos)
+                        name = name.substr(slash + 1u);
+                    for (char &c : name)
+                        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    static const std::array<std::string_view, 6> kAudioModules{
+                        "sdrdrv", "libsd", "sksound", "sksesq", "skhsynth", "skmidi"};
+                    const std::string stem = name.substr(0u, name.find_last_of('.'));
+                    const bool audioModule =
+                        std::find(kAudioModules.begin(), kAudioModules.end(), stem) != kAudioModules.end();
+                    if (skipAll || audioModule)
+                    {
+                        static int32_t s_fakeId = 0x4000;
+                        std::cerr << "[iopskip] skip module " << name << std::endl;
+                        return {true, s_fakeId++, 0};
+                    }
+                }
+            }
             std::vector<uint8_t> image;
             if (!IopModuleLoader::readWholeHostFile(host, path, image))
             {
@@ -878,7 +984,12 @@ namespace ps2x::iop::detail
         IopImportRegistry imports;
         IopLoadcore loadcore;
         std::map<int, Module> modules;
-        std::map<int, uint64_t> pendingDmaInterrupts;
+        struct PendingDma
+        {
+            uint64_t deadline = 0;
+            uint32_t chcrAddress = 0;
+        };
+        std::map<int, PendingDma> pendingDmaInterrupts;
         std::multimap<uint64_t, ScheduledGuestCallback> pendingGuestCallbacks;
         uint32_t nextModuleId = 1;
         uint32_t moduleCursor = kModuleLoadBase;
@@ -929,6 +1040,12 @@ namespace ps2x::iop::detail
         m_impl->eeCycleCarry = total % 8u;
         if (iopCycles)
             m_impl->runCycles(iopCycles);
+        m_impl->memory.spu2().advance(iopCycles);
+    }
+
+    size_t IopEmulator::drainAudio(int16_t *destination, size_t maxFrames)
+    {
+        return m_impl->memory.spu2().drain(destination, maxFrames);
     }
 
     RpcResult IopEmulator::handleRpc(const RpcRequest &request)

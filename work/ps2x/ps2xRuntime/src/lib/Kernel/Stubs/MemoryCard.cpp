@@ -1736,6 +1736,135 @@ namespace ps2_stubs
             probeExit(7, ctx);
         }
 
+        // sceMc2Sync2：把待完成命令的编号与结果打出来。
+        void mc2Sync2Hook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t commandPtr = getRegU32(ctx, 5);
+            const uint32_t resultPtr = getRegU32(ctx, 6);
+
+            probeEnter(0, ctx);
+            g_probeOriginal[0](rdram, ctx, runtime);
+
+            int32_t pendingCommand = -1;
+            int32_t pendingResult = -1;
+            if (const uint8_t *source = getConstMemPtr(rdram, commandPtr))
+            {
+                std::memcpy(&pendingCommand, source, sizeof(pendingCommand));
+            }
+            if (const uint8_t *source = getConstMemPtr(rdram, resultPtr))
+            {
+                std::memcpy(&pendingResult, source, sizeof(pendingResult));
+            }
+            if (g_probeCalls[0].load() < 8u)
+            {
+                std::cerr << "[mc-sync] v0=" << static_cast<int32_t>(getRegU32(ctx, 2))
+                          << " cmd=" << pendingCommand << " result=" << pendingResult << std::endl;
+            }
+            probeExit(0, ctx);
+        }
+
+        // 设备命令完成后的“中断回调”：libmc2 的 0x51BA38 会 SignalSema(*(0x987400))。
+        // 宿主直接处理命令时，必须补上这一步，否则工作线程永远等不到完成信号。
+        void notifyDeviceCommandComplete(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            constexpr uint32_t kCallbackAddress = 0x0051BA38u;
+            const uint32_t slot = (kCallbackAddress - g_ps2RecompiledFunctionTableBase) >> 2u;
+            if (slot >= g_ps2RecompiledFunctionTableSlotCount)
+            {
+                return;
+            }
+            PS2Runtime::RecompiledFunction callback = g_ps2RecompiledFunctionTable[slot];
+            if (callback == nullptr)
+            {
+                return;
+            }
+
+            const R5900Context saved = *ctx;
+            callback(rdram, ctx, runtime);
+            *ctx = saved;
+        }
+
+        // SendData3 转储：看清每个子命令实际发了什么。
+        void sendData3Hook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t connection = getRegU32(ctx, 4);
+            const uint32_t command = getRegU32(ctx, 5);
+            const uint32_t lengthPtr = getRegU32(ctx, 6);
+            const uint32_t dataPtr = getRegU32(ctx, 7);
+
+            uint32_t length = 0u;
+            if (const uint8_t *lengthBytes = getConstMemPtr(rdram, lengthPtr))
+            {
+                std::memcpy(&length, lengthBytes, sizeof(length));
+            }
+
+            if (g_probeCalls[8].load() < 8u)
+            {
+                std::cerr << "[mc-send] conn=" << connection << " cmd=0x" << std::hex << command
+                          << " len=" << std::dec << length
+                          << " data@0x" << std::hex << dataPtr << std::dec;
+                if (const uint8_t *data = getConstMemPtr(rdram, dataPtr))
+                {
+                    const uint32_t dumpCount = std::min<uint32_t>(length, 64u);
+                    std::cerr << " bytes=";
+                    for (uint32_t i = 0; i < dumpCount; ++i)
+                    {
+                        std::cerr << std::hex << static_cast<unsigned>(data[i]) << ' ';
+                    }
+                    std::cerr << std::dec;
+                }
+                std::cerr << std::endl;
+            }
+
+            probeEnter(8, ctx);
+
+            // 通用应答：0x51B910 按两槽 word0 的序号取新，序号必须递增且交替写槽。
+            // +8 是状态：0=无卡，2=卡变更，1=正常。
+            static uint32_t s_replyId = 0u;
+
+            uint32_t consumedId = 0u;
+            if (const uint8_t *source = getConstMemPtr(rdram, 0x007845A8u))
+            {
+                std::memcpy(&consumedId, source, sizeof(consumedId));
+            }
+
+            ++s_replyId;
+            if (s_replyId <= consumedId)
+            {
+                s_replyId = consumedId + 1u;
+            }
+
+            const uint32_t slot = (s_replyId & 1u) != 0u ? 0x00987540u : 0x009874C0u;
+            const uint32_t status = 1u;
+            if (uint8_t *destination = getMemPtr(rdram, slot))
+            {
+                std::memcpy(destination, &s_replyId, sizeof(s_replyId));
+                const uint32_t zero = 0u;
+                std::memcpy(destination + 4u, &zero, sizeof(zero));
+                std::memcpy(destination + 8u, &status, sizeof(status));
+
+                // cmd=3 是“查卡几何”，它要求 +0xC=扇区大小、+0xE=每簇扇区、+0x10=总扇区。
+                if (command == 3u)
+                {
+                    const uint16_t sectorSize = 512u;
+                    const uint16_t sectorsPerCluster = 16u;
+                    const uint32_t totalSectors = 16384u;
+                    std::memcpy(destination + 0x0Cu, &sectorSize, sizeof(sectorSize));
+                    std::memcpy(destination + 0x0Eu, &sectorsPerCluster, sizeof(sectorsPerCluster));
+                    std::memcpy(destination + 0x10u, &totalSectors, sizeof(totalSectors));
+                }
+            }
+            if (g_probeCalls[8].load() < 24u)
+            {
+                std::cerr << "[mc-send] cmd=0x" << std::hex << command << " 序号 " << std::dec
+                          << s_replyId << " 槽 0x" << std::hex << slot << std::dec << std::endl;
+            }
+            g_probeCalls[8].fetch_add(1u);
+            notifyDeviceCommandComplete(rdram, ctx, runtime);
+            setReturnS32(ctx, 1);
+            return;
+        }
+
 #define PS2X_MC_PROBE_THUNK(N)                                                        \
     void probeThunk##N(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)        \
     {                                                                                 \
@@ -1766,7 +1895,7 @@ namespace ps2_stubs
             };
 
             const Descriptor descriptors[kProbeCount] = {
-                {0x00515458u, "sceMc2Sync2", probeThunk0},
+                {0x00515458u, "sceMc2Sync2", mc2Sync2Hook},
                 {0x00515528u, "sceMc2Sync", probeThunk1},
                 {0x0051CF60u, "sceDbcGetModVersion", probeThunk2},
                 {0x0051D2A0u, "sceDbcGetIopDmabuff", probeThunk3},
@@ -1774,7 +1903,7 @@ namespace ps2_stubs
                 {0x0051D370u, "CreateSocket", probeThunk5},
                 {0x0051D4A0u, "DeleteSocket", probeThunk6},
                 {0x0051D6D0u, "GetConnection", getConnectionHook},
-                {0x0051DF08u, "SendData3", probeThunk8},
+                {0x0051DF08u, "SendData3", sendData3Hook},
             };
 
             for (int i = 0; i < kProbeCount; ++i)

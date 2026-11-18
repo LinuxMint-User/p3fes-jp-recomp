@@ -971,8 +971,10 @@ void GsGlRenderer::submitVertices(const GlVertex *vertices, int count)
     rlEnableVertexAttribute(static_cast<unsigned int>(attrColor));
     rlEnableVertexAttribute(static_cast<unsigned int>(attrTexCoord));
     rlDrawVertexArray(0, count);
-    if (useVao)
-        glBindVertexArray(0);
+    // 必须用 raylib 的接口收尾：rlEnableVertexArray 带缓存判断，
+    // 我们裸绑 VAO 之后如果再用裸 glBindVertexArray(0) 解绑，
+    // rlgl 会以为它自己的 VAO 仍然绑着，后续窗口绘制全部被跳过（表现为整窗黑屏）。
+    rlEnableVertexArray(0);
 }
 
 void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)

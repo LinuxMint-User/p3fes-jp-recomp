@@ -315,6 +315,8 @@ struct GsGlRenderer
         int width = 0;
         int height = 0;
         uint64_t lastUse = 0u;
+        // [PROBE] 自上次 Present 以来是否有图元画进这个 target。
+        bool drewSincePresent = false;
     };
 
     struct TextureEntry
@@ -1230,6 +1232,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
 
     submitVertices(vertices, vertexCount);
     frameDrawn = true;
+    target->drewSincePresent = true;
 
     ++drawnPrimitives;
 
@@ -1541,11 +1544,41 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
     }
 
     ++presentDumps;
+    uint64_t sumR = 0u;
+    uint64_t sumG = 0u;
+    uint64_t sumB = 0u;
+    for (size_t i = 0u; i + 3u < cropped.size(); i += 4u)
+    {
+        sumR += cropped[i + 0u];
+        sumG += cropped[i + 1u];
+        sumB += cropped[i + 2u];
+    }
+    const uint64_t pixelCount = cropped.size() / 4u;
+    const bool targetDrew = target->drewSincePresent;
+    std::string targetList;
+    for (auto &entry : targets)
+    {
+        if (!entry.used)
+            continue;
+        targetList += " {fbp=" + std::to_string(entry.fbp) +
+                      ",fbw=" + std::to_string(entry.fbw) +
+                      ",psm=" + std::to_string(static_cast<int>(entry.psm)) +
+                      "," + std::to_string(entry.width) + "x" + std::to_string(entry.height) +
+                      ",drew=" + (entry.drewSincePresent ? "1" : "0") + "}";
+        entry.drewSincePresent = false;
+    }
+
     RUNTIME_LOG("[gpu:present] tick=" << pendingPresentTick
                                       << " fbp=" << pendingPresentFrame.fbp
                                       << " fbw=" << pendingPresentFrame.fbw
                                       << " size=" << width << "x" << height
                                       << " origin=" << x << "," << y
+                                      << " drew=" << (targetDrew ? 1 : 0)
+                                      << " incomplete=" << (pendingPresentIncomplete ? 1 : 0)
+                                      << " avg=" << (pixelCount != 0u ? sumR / pixelCount : 0u)
+                                      << "," << (pixelCount != 0u ? sumG / pixelCount : 0u)
+                                      << "," << (pixelCount != 0u ? sumB / pixelCount : 0u)
+                                      << " targets=" << targetList
                                       << " path=" << path << std::endl);
 }
 

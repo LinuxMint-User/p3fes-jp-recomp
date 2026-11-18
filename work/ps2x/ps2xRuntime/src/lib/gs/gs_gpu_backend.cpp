@@ -1417,9 +1417,15 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                         MemFree(dump);
                     }
                 }
+                GLint attachTex = 0;
+                GLint fboStatus = 0;
+                glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                                      GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &attachTex);
+                fboStatus = static_cast<GLint>(glCheckFramebufferStatus(GL_FRAMEBUFFER));
                 std::printf("[gpu:pix] tick=%llu px=(%d,%d) rgba=%u,%u,%u,%u sprite=%d tme=%d abe=%d tbp=0x%04x "
                             "v0=(%.0f,%.0f,%.2f|c%.3f,%.3f,%.3f,%.3f) v2=(%.0f,%.0f,%.2f|c%.3f,%.3f,%.3f,%.3f) "
-                            "atest=%.0f,%.0f,%.3f useDst=%.0f fbA=%.0f blend=%d useTexU=%.0f forceA=%.0f fbo=%d n=%d\n",
+                            "atest=%.0f,%.0f,%.3f useDst=%.0f fbA=%.0f blend=%d useTexU=%.0f forceA=%.0f fbo=%d n=%d "
+                            "tgt=fbp%u/fbw%u/psm%u/%dx%d tex=%u attach=%d status=0x%x\n",
                             (unsigned long long)batch.tick, traceX, traceY,
                             (unsigned)bytes[offset + 0u], (unsigned)bytes[offset + 1u],
                             (unsigned)bytes[offset + 2u], (unsigned)bytes[offset + 3u],
@@ -1428,7 +1434,10 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                             vtx[0].x, vtx[0].y, vtx[0].w, vtx[0].r, vtx[0].g, vtx[0].b, vtx[0].a,
                             vtx[2].x, vtx[2].y, vtx[2].w, vtx[2].r, vtx[2].g, vtx[2].b, vtx[2].a,
                             atest[0], atest[1], atest[2], useDstU, forceAlphaU,
-                            glIsEnabled(GL_BLEND), useTexU, forceU, pixFbo, vertexCount);
+                            glIsEnabled(GL_BLEND), useTexU, forceU, pixFbo, vertexCount,
+                            (unsigned)target->fbp, (unsigned)target->fbw, (unsigned)target->psm,
+                            target->width, target->height, target->textureId, attachTex,
+                            (unsigned)fboStatus);
                 std::fflush(stdout);
                 MemFree(pixels);
                 resyncFramebufferBinding();

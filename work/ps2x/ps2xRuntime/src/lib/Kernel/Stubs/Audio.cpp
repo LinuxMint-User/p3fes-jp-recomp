@@ -2,7 +2,6 @@
 #include "Audio.h"
 
 #include <array>
-#include <cstdlib>
 #include <mutex>
 
 namespace ps2_stubs
@@ -130,17 +129,9 @@ namespace ps2_stubs
         (void)arg5;
         (void)arg6;
 
-        // 真正的转发：EE 侧 libsdr 只负责打包，真正的驱动在 IOP 侧
-        // （SDRDRV.IRX 注册了 sid 0x80000701 的 RPC 服务）。这里走和
-        // SifCallRpc 相同的路径把命令送到 IOP，guest 的 RPC server 优先处理，
-        // 宿主 HLE 只作为兜底。
-        // 受控实验（PS2X_SKIP_AUDIO=1 或 PS2X_SKIP_IRX=1）：完全旁路 IOP 音频栈，只走宿主桩。
-        const bool bypassIopAudio = [] {
-            const char *audio = std::getenv("PS2X_SKIP_AUDIO");
-            const char *all = std::getenv("PS2X_SKIP_IRX");
-            return (audio != nullptr && audio[0] == '1') || (all != nullptr && all[0] == '1');
-        }();
-        if (runtime && !bypassIopAudio)
+        // 转发：EE 侧 libsdr 只负责打包，实际处理由宿主 libsd 服务接管
+        // （sid 0x80000701）。走和 SifCallRpc 相同的路径。
+        if (runtime)
         {
             uint32_t sendAddress = 0u;
             uint32_t sendSize = 0u;

@@ -99,7 +99,7 @@ namespace ps2x::iop
 
         // 路线 B：不存在物理 IRX 加载。能识别为已知模块就登记到名簿，
         // 让对应的宿主服务变为可绑定；未知模块也按"加载成功"处理，
-        // 与之前 PS2X_SKIP_IRX 的实测行为保持一致。
+        // 游戏只关心加载是否成功，不关心模块内容。
         ModuleLoadResult result = m_moduleManager.loadHle(path);
         if (result.moduleId <= 0)
         {

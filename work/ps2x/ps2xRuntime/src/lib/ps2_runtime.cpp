@@ -2938,6 +2938,8 @@ void PS2Runtime::run()
             const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
             DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
         }
+        // [PROBE] 左上角画一个红色方块：用来区分"raylib 整体画不出"与"纹理画不出"。
+        DrawRectangle(0, 0, 40, 40, RED);
         if (m_debugUiInitialized && m_debugUiDrawCallback)
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);

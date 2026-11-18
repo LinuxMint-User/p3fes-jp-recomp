@@ -7,13 +7,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <map>
 #include <mutex>
-#include <set>
 #include <vector>
 
 namespace ps2_stubs
@@ -325,20 +321,7 @@ namespace ps2_stubs
 
     void sceSifBindRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static int s_bindLog = 0;
-        const bool logIt = s_bindLog < 200;
-        if (logIt)
-            ++s_bindLog;
         ps2_syscalls::SifBindRpc(rdram, ctx, runtime);
-        if (logIt)
-        {
-            // 同时打印绑定结果：失败时 sid=0 且返回非 0，用于确认记忆卡服务是否连上。
-            RUNTIME_LOG("[sif:bind] client=0x" << std::hex << getRegU32(ctx, 4)
-                        << " sid=0x" << getRegU32(ctx, 5)
-                        << " serv=0x" << getRegU32(ctx, 6)
-                        << " ret=0x" << getRegU32(ctx, 2)
-                        << std::dec << std::endl);
-        }
     }
 
     void sceSifCheckStatRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -651,162 +634,13 @@ namespace ps2_stubs
 
     void sceSifSetDma(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        {
-            static std::atomic<uint32_t> s_dmaLog{0u};
-            if (s_dmaLog.fetch_add(1u) < 24u)
-            {
-                RUNTIME_LOG("[sif:dma] list=0x" << std::hex << getRegU32(ctx, 4)
-                                                 << " count=" << std::dec << getRegU32(ctx, 5)
-                                                 << " pc=0x" << std::hex << ctx->pc
-                                                 << " ra=0x" << getRegU32(ctx, 31)
-                                                 << std::dec << std::endl);
-            }
-        }
         const uint32_t dmatAddr = getRegU32(ctx, 4);
         const uint32_t count = getRegU32(ctx, 5);
 
-        {
-            // 统计所有 SIF DMA 描述符的 (size,dst) 组合——判断 EE 有没有往 IOP 送过音频数据块。
-            static std::atomic<uint32_t> s_callCount{0u};
-            static std::mutex s_sizeMutex;
-            static std::map<uint64_t, uint64_t> s_sizeHist;
-            const uint32_t call = s_callCount.fetch_add(1u) + 1u;
-            {
-                std::lock_guard<std::mutex> lock(s_sizeMutex);
-                for (uint32_t i = 0; i < count && i < 16u; ++i)
-                {
-                    uint32_t words[4]{};
-                    const uint8_t *entry = getConstMemPtr(rdram, dmatAddr + i * 16u);
-                    if (!entry)
-                        break;
-                    std::memcpy(words, entry, sizeof(words));
-                    const uint64_t key = (static_cast<uint64_t>(words[2]) << 32u) | (words[1] & 0xFFFFF0u);
-                    ++s_sizeHist[key];
-                    // 大块传输只可能是音频/资源数据：第一次见到就单独打一条。
-                    if (words[2] > 0x1000u)
-                    {
-                        static std::set<uint64_t> s_bigSeen;
-                        if (s_bigSeen.insert(key).second)
-                        {
-                            RUNTIME_LOG("[sif:big] size=0x" << std::hex << words[2]
-                                                            << " src=0x" << words[0]
-                                                            << " dst=0x" << words[1]
-                                                            << std::dec << std::endl);
-                        }
-                    }
-                }
-            }
-            if ((call % 500u) == 0u)
-            {
-                std::lock_guard<std::mutex> lock(s_sizeMutex);
-                RUNTIME_LOG("[sif:hist] calls=" << call << " kinds=" << s_sizeHist.size() << std::endl);
-                uint32_t shown = 0;
-                for (const auto &kv : s_sizeHist)
-                {
-                    if (shown++ >= 6u)
-                        break;
-                    RUNTIME_LOG("[sif:hist]   size=0x" << std::hex << (kv.first >> 32u)
-                                << " dst=0x" << (kv.first & 0xFFFFFFFFu)
-                                << std::dec << " n=" << kv.second << std::endl);
-                }
-            }
-        }
-
-        {
-            static std::atomic<uint32_t> s_descLog{0u};
-            if (s_descLog.fetch_add(1u) < 40u)
-            {
-                for (uint32_t i = 0; i < count && i < 8u; ++i)
-                {
-                    const uint32_t desc = dmatAddr + i * 16u;
-                    uint32_t words[4]{};
-                    const uint8_t *entry = getConstMemPtr(rdram, desc);
-                    if (!entry)
-                    {
-                        break;
-                    }
-                    std::memcpy(words, entry, sizeof(words));
-                    RUNTIME_LOG("[sif:desc] i=" << i
-                                                << " src=0x" << std::hex << words[0]
-                                                << " dst=0x" << words[1]
-                                                << " size=0x" << words[2]
-                                                << " attr=0x" << words[3]
-                                                << " pc=0x" << ctx->pc
-                                                << std::dec << std::endl);
-                }
-            }
-        }
-
-        // 音频取证探针（只读）：每帧都有一包 0x880 字节 EE->IOP 数据（0x7ad980 -> IOP 0x194e00），
-        // 同时 IOP 会把同长度数据写回同一个 EE 地址。先把前 24 包两个方向落盘，
-        // 用来判定它到底是 16bit PCM、SPU2 ADPCM 还是别的结构。
-        if (const char *audioDump = std::getenv("PS2X_AUDIODUMP"); audioDump != nullptr && audioDump[0] != '\0' && audioDump[0] != '0')
-        {
-            static std::atomic<uint32_t> s_audioInSeq{0u};
-            for (uint32_t i = 0; i < count && i < 8u; ++i)
-            {
-                const uint32_t desc = dmatAddr + i * 16u;
-                const uint8_t *entry = getConstMemPtr(rdram, desc);
-                if (!entry)
-                {
-                    break;
-                }
-                uint32_t words[4]{};
-                std::memcpy(words, entry, sizeof(words));
-                if (words[2] != 0x880u)
-                {
-                    continue;
-                }
-                const uint32_t seq = s_audioInSeq.fetch_add(1u);
-                std::vector<uint8_t> payload(0x880u);
-                for (uint32_t b = 0; b < 0x880u; ++b)
-                {
-                    const uint8_t *p = getConstMemPtr(rdram, words[0] + b);
-                    payload[b] = p ? *p : 0u;
-                }
-                // 环形覆盖：始终保留最近 24 包（跑到标题画面时就是标题画面的数据）。
-                char path[64];
-                std::snprintf(path, sizeof(path), "/tmp/ps2x_audio_in_%02u.bin", seq % 24u);
-                if (std::FILE *f = std::fopen(path, "wb"))
-                {
-                    std::fwrite(payload.data(), 1u, payload.size(), f);
-                    std::fclose(f);
-                }
-                if (seq < 2u || (seq % 100u) == 0u)
-                {
-                    uint32_t nonzero = 0u;
-                    uint32_t firstNz = 0xFFFFFFFFu;
-                    int32_t peak = 0;
-                    for (uint32_t b = 0; b < payload.size(); ++b)
-                    {
-                        if (payload[b] != 0u)
-                        {
-                            ++nonzero;
-                            if (firstNz == 0xFFFFFFFFu)
-                                firstNz = b;
-                        }
-                    }
-                    for (uint32_t b = 0; b + 1u < payload.size(); b += 2u)
-                    {
-                        const int32_t s = static_cast<int16_t>(payload[b] | (payload[b + 1u] << 8u));
-                        if (std::abs(s) > peak)
-                            peak = std::abs(s);
-                    }
-                    RUNTIME_LOG("[audiodump] in seq=" << seq
-                                                      << " src=0x" << std::hex << words[0]
-                                                      << " dst=0x" << words[1]
-                                                      << std::dec << " nonzero=" << nonzero
-                                                      << " firstNz=0x" << std::hex << firstNz
-                                                      << std::dec << " peak=" << peak << std::endl);
-                }
-            }
-        }
-
-        const uint32_t listAddr = getRegU32(ctx, 4);
         PS2_IF_AGRESSIVE_LOGS({
             std::cerr << "[sceSifSetDma:CALL] pc=0x" << std::hex << ctx->pc
                       << " ra=0x" << getRegU32(ctx, 31)
-                      << " list=0x" << listAddr
+                      << " list=0x" << dmatAddr
                       << " count=" << std::dec << count
                       << std::endl;
 

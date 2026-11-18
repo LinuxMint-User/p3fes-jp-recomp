@@ -183,9 +183,6 @@ namespace ps2x::iop::detail
 
             [[nodiscard]] RpcResult handleRpc(const RpcRequest &request) override
             {
-                std::cerr << "[mcserv] sid=0x" << std::hex << request.sid
-                          << " fn=0x" << request.function << std::dec
-                          << " send=" << request.send.size << std::endl;
                 RpcResult response{};
                 response.handled = true;
                 response.resultAddress = request.receive.address;

@@ -49,96 +49,6 @@ namespace ps2_syscalls
             }
         }
 
-        std::string formatRpcTraceBytes(const uint8_t *bytes, uint32_t count)
-        {
-            std::string out;
-            if (!bytes || count == 0u)
-            {
-                return out;
-            }
-
-            char item[4] = {};
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                std::snprintf(item, sizeof(item), "%02X", bytes[i]);
-                if (!out.empty())
-                {
-                    out.push_back(' ');
-                }
-                out += item;
-            }
-            return out;
-        }
-
-#ifndef PS2X_ENABLE_IOP_RPC_TRACE
-#define PS2X_ENABLE_IOP_RPC_TRACE 1
-#endif
-
-#if PS2X_ENABLE_IOP_RPC_TRACE
-        std::string loadedIopModuleTraceSummary()
-        {
-            std::lock_guard<std::mutex> lock(g_sif_module_mutex);
-            std::string out;
-            uint32_t count = 0u;
-            for (const auto &entry : g_sif_modules_by_id)
-            {
-                const SifModuleRecord &module = entry.second;
-                if (!module.loaded)
-                {
-                    continue;
-                }
-
-                if (!out.empty())
-                {
-                    out += "; ";
-                }
-                out += module.pathKey.empty() ? module.path : module.pathKey;
-                ++count;
-                if (count >= 6u)
-                {
-                    break;
-                }
-            }
-            return out;
-        }
-
-        void logUnhandledRpcTrace(const SifRpcDebugEvent &event)
-        {
-            static std::unordered_set<uint64_t> loggedSignatures;
-            if (std::strcmp(event.op ? event.op : "", "CallRpc") != 0)
-            {
-                return;
-            }
-
-            uint64_t signature = 1469598103934665603ull;
-            auto mixSignature = [&](uint32_t value)
-            {
-                signature ^= static_cast<uint64_t>(value);
-                signature *= 1099511628211ull;
-            };
-            mixSignature(event.sid);
-            mixSignature(event.rpcNum);
-            mixSignature(event.sendSize);
-            mixSignature(event.recvSize);
-            if (!loggedSignatures.insert(signature).second || loggedSignatures.size() > 128u)
-            {
-                return;
-            }
-
-            const std::string modules = loadedIopModuleTraceSummary();
-            std::cerr << "[IOP/RPC trace:unhandled]"
-                      << " sid=0x" << std::hex << event.sid
-                      << " rpc=0x" << event.rpcNum
-                      << " pc=0x" << event.pc
-                      << " ra=0x" << event.ra
-                      << " send=0x" << event.sendBuf << "/" << std::dec << event.sendSize
-                      << " recv=0x" << std::hex << event.recvBuf << "/" << std::dec << event.recvSize
-                      << " sendBytes=[" << formatRpcTraceBytes(event.sendPreview, event.sendPreviewSize) << "]"
-                      << " loadedModules=[" << modules << "]"
-                      << std::dec << std::endl;
-        }
-#endif
-
         bool signalRpcCompletionSema(PS2Runtime *runtime, uint32_t semaId)
         {
             if (!runtime || semaId == 0u || semaId > 0xFFFFu)
@@ -412,41 +322,6 @@ namespace ps2_syscalls
             }
         }
 
-        static std::atomic<uint32_t> s_callRpcLogCount{0u};
-        if (s_callRpcLogCount.fetch_add(1u, std::memory_order_relaxed) < 512u)
-        {
-            RUNTIME_LOG("[sif:callrpc] sid=0x" << std::hex << sidHint
-                                               << " rpc=0x" << rpcNum
-                                               << " mode=0x" << mode
-                                               << " pc=0x" << ctx->pc
-                                               << " ra=0x" << getRegU32(ctx, 31)
-                                               << std::dec
-                                               << " send=" << sendSizeRegisters << "/" << sendSizeStack
-                                               << " recvSize=" << receiveSizeRegisters << "/" << receiveSizeStack
-                                               << std::endl);
-        }
-
-        // 音频取证：把每次 RPC 的发送内容前 48 字节打出来（音频 sid 只有 0x90000200）。
-        {
-            static std::atomic<uint32_t> s_rpcPayloadLog{0u};
-            if (s_rpcPayloadLog.fetch_add(1u, std::memory_order_relaxed) < 400u)
-            {
-                std::ostringstream payload;
-                const uint32_t dumpSize = std::min<uint32_t>(sendSizeRegisters, 48u);
-                for (uint32_t i = 0; i < dumpSize; ++i)
-                {
-                    const uint8_t *p = getConstMemPtr(rdram, sendBuf + i);
-                    const uint32_t b = p ? static_cast<uint32_t>(*p) : 0u;
-                    payload << std::hex << (b < 16u ? "0" : "") << b;
-                }
-                RUNTIME_LOG("[rpc:payload] sid=0x" << std::hex << sidHint
-                                                   << " rpc=0x" << rpcNum
-                                                   << " buf=0x" << sendBuf
-                                                   << std::dec << " n=" << sendSizeRegisters
-                                                   << " data=" << payload.str() << std::endl);
-            }
-        }
-
         ps2x::iop::RpcAbi selectedAbi = ps2x::iop::RpcAbi::RuntimeDefault;
         {
             ps2x::iop::RpcAbiRequest request{};
@@ -580,46 +455,6 @@ namespace ps2_syscalls
 
             iopResult = PS2IopTransport::handleRpc(runtime, rdram, ctx, request);
 
-            static std::atomic<uint32_t> s_iopResultLogCount{0u};
-            if (sid == 0x90000200u &&
-                s_iopResultLogCount.fetch_add(1u, std::memory_order_relaxed) < 48u)
-            {
-                uint32_t sourceWords[4] = {};
-                uint32_t sourceWordCount = 0u;
-                if (iopResult.resultAddress != 0u)
-                {
-                    for (uint32_t i = 0u; i < 4u && i < receiveSize / 4u; ++i)
-                    {
-                        const uint8_t *ptr = getConstMemPtr(rdram, iopResult.resultAddress + i * 4u);
-                        if (!ptr)
-                        {
-                            break;
-                        }
-                        uint32_t value = 0u;
-                        std::memcpy(&value, ptr, sizeof(value));
-                        sourceWords[sourceWordCount++] = value;
-                    }
-                }
-                char wordText[64] = {};
-                int wordOffset = 0;
-                for (uint32_t i = 0u; i < sourceWordCount; ++i)
-                {
-                    wordOffset += std::snprintf(wordText + wordOffset,
-                                                sizeof(wordText) - static_cast<size_t>(wordOffset),
-                                                "%08x ",
-                                                sourceWords[i]);
-                }
-                RUNTIME_LOG("[sif:iopresult] rpc=0x" << std::hex << rpcNum
-                                                     << " send=0x" << sendSize
-                                                     << " recv=0x" << receiveSize
-                                                     << " handled=" << (iopResult.handled ? 1 : 0)
-                                                     << " resultAddr=0x" << iopResult.resultAddress
-                                                     << " words=" << wordText
-                                                     << std::dec
-                                                     << "signal=" << (iopResult.signalCompletion ? 1 : 0)
-                                                     << std::endl);
-            }
-
             if (iopResult.signalNowaitCompletion &&
                 (mode & kSifRpcModeNowait) != 0u)
             {
@@ -736,12 +571,6 @@ namespace ps2_syscalls
                 fillRpcDebugPreview(rdram, sendBuf, sendSize, event.sendPreview, event.sendPreviewSize);
                 fillRpcDebugPreview(rdram, receiveBuffer, receiveSize, event.recvPreview, event.recvPreviewSize);
                 event.result = 0;
-#if PS2X_ENABLE_IOP_RPC_TRACE
-                if ((event.flags & kSifRpcDebugFlagUnhandled) != 0u)
-                {
-                    logUnhandledRpcTrace(event);
-                }
-#endif
                 pushSifRpcDebugEvent(event);
             };
 

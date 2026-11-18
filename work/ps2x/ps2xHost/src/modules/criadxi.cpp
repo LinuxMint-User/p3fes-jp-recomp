@@ -3,8 +3,6 @@
 
 #include <array>
 #include <cstdint>
-#include <iostream>
-#include <map>
 #include <mutex>
 
 namespace ps2x::iop::detail
@@ -39,7 +37,6 @@ namespace ps2x::iop::detail
             void reset() override
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
-                m_callCounts.clear();
                 m_next400 = kFirst400;
                 m_next408 = kFirst408;
                 m_next422 = kFirst422;
@@ -60,10 +57,8 @@ namespace ps2x::iop::detail
 
                 uint32_t reply = 0u;
                 bool hasReply = request.receive.size >= sizeof(uint32_t);
-                uint32_t callIndex = 0u;
                 {
                     std::lock_guard<std::mutex> lock(m_mutex);
-                    callIndex = m_callCounts[request.function]++;
                     switch (request.function)
                     {
                     case 0x2u: // ADXI 初始化，返回服务句柄
@@ -91,14 +86,6 @@ namespace ps2x::iop::detail
                     const std::array<uint32_t, 1> words{reply};
                     (void)writeRpcWords(m_host, request.receive, words);
                 }
-                if (callIndex < 4u)
-                {
-                    std::cerr << "[criadxi] fn=0x" << std::hex << request.function
-                              << " send=0x" << request.send.size
-                              << " recv=0x" << request.receive.size
-                              << " reply=0x" << reply
-                              << std::dec << " n=" << callIndex << std::endl;
-                }
                 return result;
             }
 
@@ -111,7 +98,6 @@ namespace ps2x::iop::detail
 
             IopHost &m_host;
             std::mutex m_mutex;
-            std::map<uint32_t, uint32_t> m_callCounts;
             uint32_t m_next400 = kFirst400;
             uint32_t m_next408 = kFirst408;
             uint32_t m_next422 = kFirst422;

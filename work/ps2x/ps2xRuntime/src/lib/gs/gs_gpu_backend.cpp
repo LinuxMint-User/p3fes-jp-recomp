@@ -1246,10 +1246,15 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     const float fbSize[2] = {static_cast<float>(framebufferWidth),
                              static_cast<float>(framebufferHeight)};
     rlSetUniform(locFbSize, fbSize, RL_SHADER_UNIFORM_VEC2, 1);
-    // [PROBE] PS2X_GS_GPU_TESTCOLOR=1：让片元着色器直接输出常量色，
-    // 用于区分"光栅化管线坏了"与"着色器把颜色算没了"。
-    static const bool testColor = envFlag("PS2X_GS_GPU_TESTCOLOR");
-    const float forceColor[4] = {1.0f, 0.0f, 0.0f, testColor ? 1.0f : -1.0f};
+    // [PROBE] PS2X_GS_GPU_TESTCOLOR=1/2：让片元着色器直接输出常量色。
+    // 1 = 所有图元；2 = 只对无纹理图元（用于确认"大三角形"到底有没有光栅化）。
+    static const int testColorMode = []
+    {
+        const char *value = std::getenv("PS2X_GS_GPU_TESTCOLOR");
+        return (value != nullptr) ? std::atoi(value) : 0;
+    }();
+    const bool forceThisPrim = (testColorMode == 1) || (testColorMode == 2 && !useTexture);
+    const float forceColor[4] = {1.0f, 0.0f, 1.0f, forceThisPrim ? 1.0f : -1.0f};
     rlSetUniform(locForceColor, forceColor, RL_SHADER_UNIFORM_VEC4, 1);
 
     rlActiveTextureSlot(1);

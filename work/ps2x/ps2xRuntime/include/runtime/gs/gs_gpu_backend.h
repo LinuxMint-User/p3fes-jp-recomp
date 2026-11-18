@@ -5,22 +5,27 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
+#include <vector>
 
 class GSCpuBackend;
 struct GsGlRenderer;
 
-// VRAM 写入区域（图像上传 / 局部复制）。GPU 后端在下次绘制前把对应 target
-// 从 VRAM 重新上传这一段，避免 GL 侧目标帧缓冲与 VRAM 脱节。
-struct GsDirtyRegion
+// 一次 VRAM 写入（图像上传 / 局部复制）在 GL 目标纹理里对应的像素块。
+// 数据在游戏线程写 VRAM 的那一刻就解码成 RGBA8 随命令带走，
+// 渲染线程不再回读实时 VRAM——否则会读到下一帧写了一半的内容（半帧/撕裂）。
+struct GsRegionUpload
 {
-    uint32_t base = 0u; // BITBLTBUF.DBP（block）
-    uint32_t bw = 1u;   // BITBLTBUF.DBW
-    uint8_t psm = 0u;   // BITBLTBUF.DPSM
+    uint32_t fbp = 0u; // DBP >> 5（2048 字页面）
+    uint32_t fbw = 1u; // DBW
+    uint8_t psm = 0u;  // DPSM
     int x = 0;
     int y = 0;
     int w = 0;
     int h = 0;
-    bool all = false; // 脏区过多时退化为"所有 target 全量重传"
+    // 没有同名 target 时是否允许新建（仅帧缓冲格式 + 足够大的区域）。
+    bool createTarget = false;
+    std::vector<uint8_t> rgba; // w*h*4
 };
 
 // 直接上屏用的 GL 呈现视图：textureId 是渲染 target，[x,y,w,h] 为显示区域。
@@ -55,6 +60,7 @@ public:
         enum class Kind : uint8_t
         {
             Submit,
+            UploadRegion,
             LoadClut,
             ClearFramebuffer,
             Present,
@@ -66,6 +72,15 @@ public:
         GSTexClutReg texclut{};
         GSContext context{};
         uint32_t clearColor = 0u;
+        // Submit：本图元要采样的纹理在提交时的快照（游戏线程解码，渲染线程只上传）。
+        bool hasTexture = false;
+        uint64_t textureKey = 0u;
+        std::shared_ptr<const std::vector<uint8_t>> texturePixels;
+        uint32_t textureWidth = 0u;
+        uint32_t textureHeight = 0u;
+        bool textureLinear = false;
+        // UploadRegion：VRAM 写入的像素快照。
+        GsRegionUpload region{};
         // Present：GPU 成品帧 dump/上屏用（显示源帧 + 显示尺寸 + 读取原点 + vsync tick）。
         uint32_t presentFbp = 0u;
         GSFrameReg presentFrame{};
@@ -76,8 +91,9 @@ public:
         uint64_t presentTick = 0u;
         // 本帧有命令因队列溢出被丢弃：GL 帧不完整，不能上屏。
         bool presentIncomplete = false;
-        // 本帧之前累积的 VRAM 脏区，在消费命令时按顺序回灌到 GL target。
-        std::vector<GsDirtyRegion> dirty;
+        // Present：显示源区域在 Present 时刻的 VRAM 快照。
+        // 仅在 GL 侧没有该 target（说明这一帧完全没有 GL 绘制）时用来兜底建 target。
+        std::vector<uint8_t> presentSourcePixels;
         // 对拍用：CPU 权威成品帧，和 GPU 帧在同一时刻、同一命令里写出。
         std::vector<uint8_t> presentCpuPixels;
     };
@@ -121,9 +137,19 @@ public:
 
 private:
     void Enqueue(Command &&command);
-    std::vector<GsDirtyRegion> TakeDirtyRegions();
+    // 游戏线程：把一块刚写进 VRAM 的目标区域解码成 RGBA8 并入队。
+    void QueueRegionUpload(uint32_t dbp, uint32_t dbw, uint8_t dpsm,
+                           int x, int y, int w, int h, bool createTarget);
+    // Submit 时把 CPU 已解码好的纹理拷成一份不可变快照（按 slot+serial 复用）。
+    bool SnapshotTexture(const GSContext &context, const GSTex0Reg &tex0, const GSTexaReg &texa,
+                         int width, int height, uint64_t &keyOut,
+                         std::shared_ptr<const std::vector<uint8_t>> &pixelsOut,
+                         uint32_t &outWidth, uint32_t &outHeight);
 
     std::unique_ptr<GSCpuBackend> m_cpu;
+    // CPU 参考后端是否完整光栅化（对拍用）。默认关闭：光栅化只由 GL 执行，
+    // CPU 只保留 VRAM / 传输跟踪，供游戏回读。
+    bool m_cpuReference = false;
     uint8_t *m_vram = nullptr;
     uint32_t m_vramSize = 0u;
     // 只有在渲染线程（主线程）第一次执行命令时才创建，避免在无 GL 上下文时初始化。
@@ -137,8 +163,14 @@ private:
     bool m_frameDropped = false;
     // 队列溢出的次数（诊断用）。
     uint64_t m_droppedFrames = 0u;
-    std::mutex m_dirtyMutex;
-    std::vector<GsDirtyRegion> m_dirtyRegions;
+    // 队列里命令携带的像素数据总量（纹理/区域快照），用于避免渲染线程落后时内存无界增长。
+    uint64_t m_queuedBytes = 0u;
+    // 当前传输命令（游戏线程）。用于在传输完成时把目标区域快照入队。
+    GSTransferCommand m_transfer{};
+    bool m_transferActive = false;
+    // 纹理快照缓存（只在游戏线程访问）。命令持有 shared_ptr，淘汰不会悬空。
+    std::unordered_map<uint64_t, std::shared_ptr<const std::vector<uint8_t>>> m_textureSnapshots;
+    std::deque<uint64_t> m_textureSnapshotOrder;
 };
 
 // 按环境变量 PS2X_GS_BACKEND=cpu|gl|auto 选择后端（gpu 为 gl 的旧名，保留兼容）；

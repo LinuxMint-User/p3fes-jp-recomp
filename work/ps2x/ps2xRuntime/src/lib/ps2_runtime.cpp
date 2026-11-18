@@ -379,13 +379,9 @@ namespace
     }
 }
 
-static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
+static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight,
+                        bool uploadPixels)
 {
-    // [EXPERIMENT] GPU 后端：在主线程（持有 GL 上下文）消费游戏线程排队的 GS 命令。
-    // 必须在 latchHostPresentationFrame() 之前执行，否则 GPU 渲染会落后一帧。
-    // 未启用 PS2X_GS_BACKEND=gpu 时该调用立即返回 0，不产生任何开销。
-    ExecuteGsGpuPendingCommands();
-
     static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
     static bool s_hasLatchedInitialFrame = false;
     static uint32_t s_lastDisplayFbp = std::numeric_limits<uint32_t>::max();
@@ -408,6 +404,14 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
         s_hasLatchedInitialFrame = true;
     }
     else if (s_hasUploadedFrame)
+    {
+        outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
+        outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
+        return;
+    }
+
+    // 直接上屏时不需要 CPU 成品帧，只要保留 latch（推进呈现批次）。
+    if (!uploadPixels)
     {
         outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
         outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
@@ -2857,13 +2861,15 @@ void PS2Runtime::run()
                 }
             }
         });
+        // 渲染线程先消费本帧命令（必须在 latch 之前，否则 GPU 渲染会落后一帧），
+        // 之后再取 GL 成品视图；有 GL 帧时就不必再上传 CPU 成品帧。
+        ExecuteGsGpuPendingCommands();
+
         uint32_t presentWidth = FB_WIDTH;
         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
-        UploadFrame(frameTex, this, presentWidth, presentHeight);
-
-        // PS2X_GS_GPU_DISPLAY=1：GPU 后端有成品帧时直接画 GL 纹理（不读回像素）。
         GsGpuPresentView gpuView{};
         const bool hasGpuView = CopyGsGpuPresentedTexture(gpuView);
+        UploadFrame(frameTex, this, presentWidth, presentHeight, !hasGpuView);
         // 只在切换显示源时打一行：正常情况下整局只有少数几次（视频/标题等阶段边界），
         // 如果这里每帧都在 gl/cpu 之间来回，就是闪烁。
         static bool lastGpuSource = false;
@@ -2908,6 +2914,21 @@ void PS2Runtime::run()
                     Image shot = LoadImageFromTexture(gpuTexture);
                     if (shot.data != nullptr)
                     {
+                        // 上屏纹理必须是完全不透明（alpha=255），否则窗口合成会把画面
+                        // 变暗甚至整块吃掉。这里把 alpha 范围一并打出来，一次运行即可确认。
+                        int alphaMin = 255;
+                        int alphaMax = 0;
+                        if (shot.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+                        {
+                            const auto *px = static_cast<const unsigned char *>(shot.data);
+                            const size_t pixelTotal = static_cast<size_t>(shot.width) * static_cast<size_t>(shot.height);
+                            for (size_t i = 0u; i < pixelTotal; ++i)
+                            {
+                                const int a = px[i * 4u + 3u];
+                                alphaMin = std::min(alphaMin, a);
+                                alphaMax = std::max(alphaMax, a);
+                            }
+                        }
                         char shotPath[96];
                         std::snprintf(shotPath, sizeof(shotPath), "/tmp/ps2x_display_%d.png", displayDumpCount);
                         ExportImage(shot, shotPath);
@@ -2918,6 +2939,7 @@ void PS2Runtime::run()
                                                           << " " << gpuView.width << "x" << gpuView.height
                                                           << " dst=" << dstRect.x << "," << dstRect.y
                                                           << " " << dstRect.width << "x" << dstRect.height
+                                                          << " alpha=" << alphaMin << "," << alphaMax
                                                           << std::endl);
                         ++displayDumpCount;
                     }
@@ -2938,35 +2960,9 @@ void PS2Runtime::run()
             const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
             DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
         }
-        // [PROBE] 左上角画一个红色方块：用来区分"raylib 整体画不出"与"纹理画不出"。
-        DrawRectangle(0, 0, 40, 40, RED);
         if (m_debugUiInitialized && m_debugUiDrawCallback)
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);
-        }
-        // [PROBE] 抓"窗口自己"的最终画面（后台缓冲），这是用户真正看到的东西。
-        {
-            static int screenDumpCount = 0;
-            static int screenFrameCounter = 0;
-            ++screenFrameCounter;
-            if (screenDumpCount < 20 && (screenFrameCounter % 60) == 0)
-            {
-                Image shot = LoadImageFromScreen();
-                if (shot.data != nullptr)
-                {
-                    char shotPath[96];
-                    std::snprintf(shotPath, sizeof(shotPath), "/tmp/ps2x_screen_%d.png", screenDumpCount);
-                    ExportImage(shot, shotPath);
-                    UnloadImage(shot);
-                    RUNTIME_LOG("[gpu:screen] dump=" << shotPath
-                                                     << " gpu=" << (hasGpuView ? 1 : 0)
-                                                     << " tex=" << gpuView.textureId
-                                                     << " view=" << gpuView.width << "x" << gpuView.height
-                                                     << " dst=" << static_cast<int>(dstRect.width) << "x"
-                                                     << static_cast<int>(dstRect.height) << std::endl);
-                    ++screenDumpCount;
-                }
-            }
         }
         EndDrawing();
 

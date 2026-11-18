@@ -18,6 +18,8 @@
 #if !defined(PLATFORM_VITA)
 #include "raylib.h"
 #include "rlgl.h"
+// [PROBE] 直接读取真实 GL 状态（rlgl 有自己的缓存，出问题时不能只看它的判断）。
+#include "external/glad.h"
 #endif
 
 namespace
@@ -1255,6 +1257,40 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     frameDrawn = true;
     target->drewSincePresent = true;
     ++target->drawCount;
+
+    // [PROBE] PS2X_GS_GPU_GLSTATE=1：打印真实的 GL 状态，绕过 rlgl 的缓存判断。
+    {
+        static const bool stateProbe = envFlag("PS2X_GS_GPU_GLSTATE");
+        static int stateBudget = 8;
+        if (stateProbe && stateBudget > 0 && batch.tick >= 150u)
+        {
+            --stateBudget;
+            GLint fbo = -1;
+            GLint program = -1;
+            GLint viewport[4] = {0, 0, 0, 0};
+            GLint scissor[4] = {0, 0, 0, 0};
+            GLboolean mask[4] = {0, 0, 0, 0};
+            GLint attrEnabled[3] = {0, 0, 0};
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+            glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+            glGetIntegerv(GL_VIEWPORT, viewport);
+            glGetIntegerv(GL_SCISSOR_BOX, scissor);
+            glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+            glGetVertexAttribiv(static_cast<GLuint>(attrPosition), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[0]);
+            glGetVertexAttribiv(static_cast<GLuint>(attrColor), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[1]);
+            glGetVertexAttribiv(static_cast<GLuint>(attrTexCoord), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[2]);
+            std::printf("[gpu:state] tick=%llu expectFbo=%u fbo=%d prog=%d(sid=%u) vp=%d,%d,%d,%d scissor=%d,%d,%d,%d "
+                        "mask=%d%d%d%d blend=%d depth=%d attr=%d%d%d err=%u sprite=%d n=%d\n",
+                        (unsigned long long)batch.tick, target->fboId, (int)fbo, (int)program, shaderId,
+                        viewport[0], viewport[1], viewport[2], viewport[3],
+                        scissor[0], scissor[1], scissor[2], scissor[3],
+                        mask[0], mask[1], mask[2], mask[3],
+                        glIsEnabled(GL_BLEND), glIsEnabled(GL_DEPTH_TEST),
+                        attrEnabled[0], attrEnabled[1], attrEnabled[2],
+                        glGetError(), isSprite ? 1 : 0, vertexCount);
+            std::fflush(stdout);
+        }
+    }
 
     // [PROBE] PS2X_GS_GPU_PIXTRACE="tick,x,y"：图元提交后立刻读回该像素，
     // 区分"没画进去"和"画进去后被覆盖/混合成黑"。

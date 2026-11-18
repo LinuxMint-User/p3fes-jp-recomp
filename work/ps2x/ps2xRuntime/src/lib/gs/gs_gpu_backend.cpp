@@ -1091,10 +1091,12 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
         }
         std::printf("[gpu:prim] tick=%llu fbp=%u fbw=%u psm=%u n=%d sprite=%d "
                     "scissor=%u,%u-%u,%u ofx=%.0f ofy=%.0f "
-                    "tbp=0x%04x tbw=%u tw=%u th=%u tp=0x%02x tfx=%u tcc=%u "
+                    "tbp=0x%04x tbw=%u tw=%u th=%u tp=0x%02x tfx=%u tcc=%u tme=%d "
+                    "test=0x%llx fbmsk=0x%x "
                     "tex=%u/%dx%d abe=%u alpha=0x%llx fst=%d "
                     "pos=[%.1f,%.1f]-[%.1f,%.1f] uv=[%.3f,%.3f]-[%.3f,%.3f] "
-                    "v0=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u)\n",
+                    "v0=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
+                    "v1=(%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u)\n",
                     (unsigned long long)batch.tick, (unsigned)ctx.frame.fbp,
                     (unsigned)ctx.frame.fbw, (unsigned)ctx.frame.psm,
                     vertexCount, isSprite ? 1 : 0,
@@ -1104,6 +1106,8 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                     (unsigned)ctx.tex0.tbp0, (unsigned)ctx.tex0.tbw,
                     (unsigned)state.textureWidth, (unsigned)state.textureHeight,
                     (unsigned)ctx.tex0.psm, (unsigned)ctx.tex0.tfx, (unsigned)ctx.tex0.tcc,
+                    state.prim.tme ? 1 : 0,
+                    (unsigned long long)ctx.test, (unsigned)ctx.frame.fbmsk,
                     textureId, decodedW, decodedH,
                     (unsigned)state.prim.abe, (unsigned long long)ctx.alpha,
                     (int)state.prim.fst,
@@ -1111,7 +1115,11 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                     batch.vertices[0].x, batch.vertices[0].y, batch.vertices[0].z,
                     batch.vertices[0].s, batch.vertices[0].t, batch.vertices[0].q,
                     (unsigned)batch.vertices[0].r, (unsigned)batch.vertices[0].g,
-                    (unsigned)batch.vertices[0].b, (unsigned)batch.vertices[0].a);
+                    (unsigned)batch.vertices[0].b, (unsigned)batch.vertices[0].a,
+                    batch.vertices[1].x, batch.vertices[1].y,
+                    batch.vertices[1].s, batch.vertices[1].t, batch.vertices[1].q,
+                    (unsigned)batch.vertices[1].r, (unsigned)batch.vertices[1].g,
+                    (unsigned)batch.vertices[1].b, (unsigned)batch.vertices[1].a);
         std::fflush(stdout);
     }
 
@@ -1842,6 +1850,18 @@ bool GSGpuBackend::ClearFramebuffer(const GSContext &context, uint32_t rgba)
     command.context = context;
     command.clearColor = rgba;
     Enqueue(std::move(command));
+    static const bool s_logClear = envFlag("PS2X_GS_GPU_PRIMLOG");
+    if (s_logClear)
+    {
+        RUNTIME_LOG("[gpu:clear] fbp=" << context.frame.fbp
+                                       << " fbw=" << context.frame.fbw
+                                       << " psm=" << static_cast<unsigned>(context.frame.psm)
+                                       << " fbmsk=0x" << std::hex << context.frame.fbmsk << std::dec
+                                       << " rgba=0x" << std::hex << rgba << std::dec
+                                       << " scissor=" << context.scissor.x0 << "," << context.scissor.y0
+                                       << "-" << context.scissor.x1 << "," << context.scissor.y1
+                                       << std::endl);
+    }
     return m_cpu->ClearFramebuffer(context, rgba);
 }
 

@@ -1280,9 +1280,20 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
             glGetVertexAttribiv(static_cast<GLuint>(attrPosition), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[0]);
             glGetVertexAttribiv(static_cast<GLuint>(attrColor), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[1]);
             glGetVertexAttribiv(static_cast<GLuint>(attrTexCoord), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[2]);
+            // 读回真实 uniform 与 VBO 内容：判断"数据有没有真的进管线"。
+            GLfloat viewportUniform[2] = {0.0f, 0.0f};
+            GLfloat useTextureUniform = -1.0f;
+            GLfloat copyModeUniform = -1.0f;
+            glGetUniformfv(shaderId, locViewport, viewportUniform);
+            glGetUniformfv(shaderId, locUseTexture, &useTextureUniform);
+            glGetUniformfv(shaderId, locCopyMode, &copyModeUniform);
+            GlVertex vboReadback[3] = {};
+            glBindBuffer(GL_ARRAY_BUFFER, vboId);
+            glGetBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(sizeof(GlVertex) * 3u), vboReadback);
             glBindVertexArray(prevVao);
             std::printf("[gpu:state] tick=%llu expectFbo=%u fbo=%d prog=%d(sid=%u) vp=%d,%d,%d,%d scissor=%d,%d,%d,%d "
-                        "mask=%d%d%d%d blend=%d depth=%d attr=%d%d%d vao=%u/%d vbo=%d err=%u sprite=%d n=%d\n",
+                        "mask=%d%d%d%d blend=%d depth=%d attr=%d%d%d vao=%u/%d vbo=%d err=%u sprite=%d n=%d "
+                        "uViewport=%.6f,%.6f uUseTex=%.1f uCopy=%.1f v0=(%.1f,%.1f,%.1f c=%.3f,%.3f,%.3f,%.3f)\n",
                         (unsigned long long)batch.tick, target->fboId, (int)fbo, (int)program, shaderId,
                         viewport[0], viewport[1], viewport[2], viewport[3],
                         scissor[0], scissor[1], scissor[2], scissor[3],
@@ -1290,7 +1301,10 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                         glIsEnabled(GL_BLEND), glIsEnabled(GL_DEPTH_TEST),
                         attrEnabled[0], attrEnabled[1], attrEnabled[2],
                         vaoId, prevVao, boundVbo,
-                        glGetError(), isSprite ? 1 : 0, vertexCount);
+                        glGetError(), isSprite ? 1 : 0, vertexCount,
+                        viewportUniform[0], viewportUniform[1], useTextureUniform, copyModeUniform,
+                        vboReadback[0].x, vboReadback[0].y, vboReadback[0].w,
+                        vboReadback[0].r, vboReadback[0].g, vboReadback[0].b, vboReadback[0].a);
             std::fflush(stdout);
         }
     }

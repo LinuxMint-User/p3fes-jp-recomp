@@ -2897,6 +2897,32 @@ void PS2Runtime::run()
             gpuTexture.height = gpuView.textureHeight;
             gpuTexture.mipmaps = 1;
             gpuTexture.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+            // [PROBE] 每 30 帧把"即将上屏的那张纹理"读回落图，
+            // 用于确认窗口拿到的纹理内容与绘制参数是否与预期一致。
+            {
+                static int displayDumpCount = 0;
+                static int displayFrameCounter = 0;
+                ++displayFrameCounter;
+                if (displayDumpCount < 10 && (displayFrameCounter % 30) == 0)
+                {
+                    Image shot = LoadImageFromTexture(gpuTexture);
+                    if (shot.data != nullptr)
+                    {
+                        char shotPath[96];
+                        std::snprintf(shotPath, sizeof(shotPath), "/tmp/ps2x_display_%d.png", displayDumpCount);
+                        ExportImage(shot, shotPath);
+                        UnloadImage(shot);
+                        RUNTIME_LOG("[gpu:display] dump=" << shotPath
+                                                          << " tex=" << gpuView.textureId
+                                                          << " view=" << gpuView.x << "," << gpuView.y
+                                                          << " " << gpuView.width << "x" << gpuView.height
+                                                          << " dst=" << dstRect.x << "," << dstRect.y
+                                                          << " " << dstRect.width << "x" << dstRect.height
+                                                          << std::endl);
+                        ++displayDumpCount;
+                    }
+                }
+            }
             const Rectangle gpuSrcRect{
                 static_cast<float>(gpuView.x),
                 static_cast<float>(gpuView.y),

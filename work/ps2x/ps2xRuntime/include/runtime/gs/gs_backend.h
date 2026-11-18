@@ -5,10 +5,26 @@
 #include <cstdint>
 #include <vector>
 
+// 渲染后端能力清单。GS 前端口径一致，差异只在后端的实现程度，
+// 用于选择路径和记录对拍时的预期差异（M1 第 4 步）。
+struct GsBackendCapabilities
+{
+    const char *name = "cpu";
+    bool textured = true;        // 纹理采样（含调色板查表）
+    bool paletted = true;        // PSMT4/8 调色板纹理
+    bool blending = true;        // ALPHA 寄存器混合
+    bool alphaTest = true;       // TEST.ATST
+    bool fog = true;             // FOGCOL / 顶点 fog
+    bool depthTest = true;       // ZBUF 深度测试
+    bool directPresent = false;  // true: 渲染结果可直接上屏，无需宿主 readback
+};
+
 class GSRasterBackend
 {
 public:
     virtual ~GSRasterBackend() = default;
+
+    virtual GsBackendCapabilities Capabilities() const = 0;
 
     virtual void Initialize(uint8_t *vram, uint32_t vramSize) = 0;
     virtual void Reset() = 0;

@@ -12,6 +12,8 @@ class GSCpuBackend final : public GSRasterBackend
 public:
     GSCpuBackend();
 
+    GsBackendCapabilities Capabilities() const override;
+
     void Initialize(uint8_t *vram, uint32_t vramSize) override;
     void Reset() override;
 

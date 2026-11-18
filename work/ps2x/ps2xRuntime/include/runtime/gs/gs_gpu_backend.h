@@ -9,18 +9,20 @@
 class GSCpuBackend;
 struct GsGlRenderer;
 
-// [EXPERIMENT] GPU 光栅化后端。
+// [EXPERIMENT] GPU 光栅化后端。**原型，非成品，仅作行为参考**（见 docs/路线B-大纲.md §12 第 0 步）。
 //
 // 目标平台是 PSV 的 OpenGL ES 2.0（SGX543MP4+ / GXM），因此：
 //  - 本模块不允许出现任何 x86 专属指令或 intrinsics；
 //  - GL 调用只能由持有上下文的渲染线程发出，而 GS 前端跑在游戏线程，
 //    所以绘制命令先记录成队列，由渲染线程消费（后续阶段实现）。
 //
-// 当前阶段（2a）：命令队列 + 跨线程握手，像素仍由 CPU 后端产生并保持权威，
-// 因此 PS2X_GS_BACKEND=gpu 的输出与 cpu 完全一致。
+// 当前阶段（2a）：命令队列 + 跨线程握手，像素仍由 CPU 后端产生并保持权威。
+// present 只按 fbp 选 target、读回时机跨线程，这两点都是已知问题；
+// 不在原型上逐条修，M1 第 1/2 步重写 present 与 target 管理。
 class GSGpuBackend final : public GSRasterBackend
 {
 public:
+    GsBackendCapabilities Capabilities() const override;
     // 队列里的一条 GS 命令。阶段 2b 起由渲染线程翻译成 GL 调用。
     struct Command
     {
@@ -100,7 +102,8 @@ private:
     std::deque<Command> m_renderQueue;
 };
 
-// 按环境变量 PS2X_GS_BACKEND=gpu|cpu 选择后端，默认 cpu。
+// 按环境变量 PS2X_GS_BACKEND=cpu|gl|auto 选择后端（gpu 为 gl 的旧名，保留兼容）；
+// 默认 cpu；auto 在桌面选 gl、在 Vita 选 cpu。
 std::unique_ptr<GSRasterBackend> CreateGsRasterBackend();
 
 // 供主线程（持有 GL 上下文的渲染循环）调用；未启用 GPU 后端时返回 0。

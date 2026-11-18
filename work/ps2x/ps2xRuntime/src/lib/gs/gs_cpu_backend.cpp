@@ -1046,6 +1046,13 @@ namespace
     }
 }
 
+GsBackendCapabilities GSCpuBackend::Capabilities() const
+{
+    GsBackendCapabilities caps{};
+    caps.name = "cpu";
+    return caps;
+}
+
 GSCpuBackend::GSCpuBackend()
 {
     using namespace GSMem;

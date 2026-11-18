@@ -1380,6 +1380,15 @@ void GsGlRenderer::endCommands()
 
 #endif // !PLATFORM_VITA
 
+GsBackendCapabilities GSGpuBackend::Capabilities() const
+{
+    GsBackendCapabilities caps{};
+    caps.name = "gl";
+    // 原型没有深度附件，ZBUF 相关绘制被入口丢弃；其余能力与 CPU 后端同口径。
+    caps.depthTest = false;
+    return caps;
+}
+
 GSGpuBackend::GSGpuBackend()
     : m_cpu(std::make_unique<GSCpuBackend>())
 {
@@ -1613,9 +1622,27 @@ GSTransferSnapshot GSGpuBackend::GetTransferSnapshot() const
 std::unique_ptr<GSRasterBackend> CreateGsRasterBackend()
 {
     const char *value = std::getenv("PS2X_GS_BACKEND");
-    if (value != nullptr && std::strcmp(value, "gpu") == 0)
-        return std::make_unique<GSGpuBackend>();
-    return std::make_unique<GSCpuBackend>();
+    const std::string mode = (value != nullptr && value[0] != '\0') ? value : "cpu";
+
+    bool wantGl = false;
+    if (mode == "gl" || mode == "gpu")
+        wantGl = true;
+    else if (mode == "auto")
+#if defined(PLATFORM_VITA)
+        wantGl = false; // Vita 上 GL 路径只是冒烟目标，默认仍用软光栅
+#else
+        wantGl = true;
+#endif
+
+    std::unique_ptr<GSRasterBackend> backend =
+        wantGl ? std::unique_ptr<GSRasterBackend>(std::make_unique<GSGpuBackend>())
+               : std::unique_ptr<GSRasterBackend>(std::make_unique<GSCpuBackend>());
+
+    const GsBackendCapabilities caps = backend->Capabilities();
+    RUNTIME_LOG("[gs] backend=" << caps.name << " (PS2X_GS_BACKEND=" << mode << ")"
+                                << " depthTest=" << (caps.depthTest ? 1 : 0)
+                                << " directPresent=" << (caps.directPresent ? 1 : 0) << std::endl);
+    return backend;
 }
 
 uint32_t ExecuteGsGpuPendingCommands()

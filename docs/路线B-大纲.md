@@ -245,6 +245,15 @@ EE 桩直接调用宿主服务，`GuestBuffer` 语义改为 **EE 地址**（`Iop
 0. **摸清 GPU 后端现状**（最便宜，先做）：`PS2X_GS_BACKEND=gpu` 跑桌面，和 CPU 软光栅同帧对比。
    现在它只 readback 影子帧，能否上屏、是否与软光栅一致都未知。GL33 本身不对就先修 GL33，
    不同时改两件事。产出：GL33 与软光栅的差异清单。
+   **【已完成 2026-11-18】结论：这份 GPU 后端是路线 A 时期为调速临时写的原型，不是成品，仅作参考草稿。**
+   - 证据：`PS2X_GS_BACKEND=gpu` + `PS2X_GS_GPU_PRESENT=1` + `PS2X_GS_GPU_DISPLAY=1` 时，日志显示
+     `drawn=8792`，但落盘帧全黑或纯灰；同一时段 CPU 软光栅帧正常。
+   - 上屏闪烁的直接原因：`GPU_DISPLAY` 只用“非零字节”判断有效帧，纯灰的 clear 帧被当成有效帧。
+   - 三条候选根因（只读调查，未逐一验证）：
+     1. Present 的读回时机（跨线程/等到下一轮 pump 才取，而绘制当场读）；
+     2. Present 只按 `fbp` 选 target，绘制按 `(fbp, fbw, psm)` 选，存在孪生 target；
+     3. 显示源的 `fbp` 语义与 FRAME 的 `fbp` 未必一致。
+   - 决定：**不在原型上逐条修 bug**；M1 第 1、2 步重写 present 与 target 管理，原型只作行为参考。
 1. **抽 `GsRenderer` 小接口**：`init / present / uploadTexture(含脏块) / drawPrimitives / capabilities`；
    CPU 与 GL 实现先套壳接入，逻辑不改；选择方式 `PS2X_GS_BACKEND=cpu|gl|auto`。
 2. **ES2 兼容化**：双版本 shader；去掉手写 VAO 依赖；**Present 改直接上屏**（readback 降为可选调试 dump）；

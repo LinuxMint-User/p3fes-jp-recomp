@@ -283,9 +283,6 @@ struct GsGlRenderer
         int width = 0;
         int height = 0;
         uint64_t lastUse = 0u;
-        // 自上次 Present 以来是否被 GS 图元/clear 写过。
-        // 没写过的 target 不能作为显示源（例如 OP 视频：画面走 VRAM 传输，不经过 GS 图元）。
-        bool drawnSincePresent = false;
     };
 
     struct TextureEntry
@@ -375,6 +372,9 @@ struct GsGlRenderer
     uint32_t pendingPresentHeight = 0u;
     uint64_t pendingPresentTick = 0u;
     bool pendingPresentIncomplete = false;
+    // 自上次 Present 以来是否有 GS 图元/clear 落到某个 target 上。
+    // 没有的话，这一帧的显示内容只可能来自 VRAM（视频/传输），GL 影子不可用。
+    bool frameDrawn = false;
     uint64_t presentDumpInterval = 30u;
     uint64_t presentDumpLimit = 60u;
     uint64_t presentDumps = 0u;
@@ -568,7 +568,6 @@ GsGlRenderer::Target *GsGlRenderer::acquireTarget(const GSFrameReg &frame)
     slot->width = width;
     slot->height = height;
     slot->lastUse = ++clock;
-    slot->drawnSincePresent = false;
 
     slot->textureId = rlLoadTexture(nullptr, width, height, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
     if (slot->textureId == 0u)
@@ -1141,7 +1140,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     rlSetUniform(locTexture, &samplerUnit, RL_SHADER_UNIFORM_SAMPLER2D, 1);
 
     submitVertices(vertices, vertexCount);
-    target->drawnSincePresent = true;
+    frameDrawn = true;
 
     ++drawnPrimitives;
 
@@ -1201,7 +1200,7 @@ void GsGlRenderer::clearTarget(const GSContext &context, uint32_t rgba)
     rlClearScreenBuffers();
     rlColorMask(true, true, true, true);
     rlDisableScissorTest();
-    target->drawnSincePresent = true;
+    frameDrawn = true;
 }
 
 void GsGlRenderer::dumpTargets(uint64_t tick)
@@ -1374,7 +1373,7 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
     // 直接上屏：只记录纹理与区域，主线程绘制时直接采样这张 GL 纹理。
     if (displayPresent)
     {
-        if (target->drawnSincePresent && !pendingPresentIncomplete)
+        if (frameDrawn && !pendingPresentIncomplete)
         {
             presentedView.textureId = target->textureId;
             presentedView.textureWidth = target->width;
@@ -1387,12 +1386,12 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
         }
         else
         {
-            // 这一次显示的缓冲不是 GS 图元画出来的（OP 视频、DMA 传输等只改 VRAM）。
-            // GL 影子里没有对应内容，交回 CPU 帧，避免黑屏/闪烁。
+            // 这一帧的显示内容不是 GS 图元画出来的（OP 视频、DMA 传输），
+            // 或者命令被丢弃导致 GL 帧不完整：GL 影子不可信，交回 CPU 帧。
             presentedView = GsGpuPresentView{};
             hasPresentedView = false;
         }
-        target->drawnSincePresent = false;
+        frameDrawn = false;
     }
 
     const bool wantPng = dumpPresent && presentDumps < presentDumpLimit &&

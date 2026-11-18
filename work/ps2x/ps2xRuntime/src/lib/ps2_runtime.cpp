@@ -2864,6 +2864,14 @@ void PS2Runtime::run()
         // PS2X_GS_GPU_DISPLAY=1：GPU 后端有成品帧时直接画 GL 纹理（不读回像素）。
         GsGpuPresentView gpuView{};
         const bool hasGpuView = CopyGsGpuPresentedTexture(gpuView);
+        // 只在切换显示源时打一行：正常情况下整局只有少数几次（视频/标题等阶段边界），
+        // 如果这里每帧都在 gl/cpu 之间来回，就是闪烁。
+        static bool lastGpuSource = false;
+        if (hasGpuView != lastGpuSource)
+        {
+            lastGpuSource = hasGpuView;
+            RUNTIME_LOG("[gpu:display] source=" << (hasGpuView ? "gl" : "cpu") << std::endl);
+        }
 
         BeginDrawing();
         ClearBackground(BLACK);

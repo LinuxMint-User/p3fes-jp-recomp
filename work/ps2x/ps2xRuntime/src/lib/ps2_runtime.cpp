@@ -14,7 +14,8 @@
 #include "Kernel/Stubs/MemoryCard.h"
 #include "ps2_host_backend.h"
 #include "ps2_iop_host.h"
-#include "ps2x/iop/iop_subsystem.h"
+#include "host_services.h"
+#include "iop_heap.h"
 
 #include <iostream>
 #include <set>
@@ -628,7 +629,8 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
 PS2Runtime::PS2Runtime()
 {
     m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
-    m_iopSubsystem = std::make_unique<ps2x::iop::IopSubsystem>(*m_iopHost);
+    m_iopHeap = std::make_unique<ps2x::iop::IopHeap>();
+    m_hostServices = std::make_unique<ps2x::iop::HostServices>(*m_iopHost);
 
     m_eeScheduler = std::make_unique<EeScheduler>(*this);
 
@@ -677,7 +679,8 @@ PS2Runtime::~PS2Runtime()
     try
     {
         requestStop();
-        m_iopSubsystem.reset();
+        m_hostServices.reset();
+        m_iopHeap.reset();
         m_iopHost.reset();
 #if defined(PLATFORM_VITA)
         m_audioBackend.stopAll();
@@ -714,30 +717,34 @@ PS2Runtime::~PS2Runtime()
 
 ps2x::iop::ModuleLoadResult PS2Runtime::loadIopModule(std::string_view path, const void *arguments, uint32_t argumentSize)
 {
+    (void)arguments;
+    (void)argumentSize;
     auto scope = m_iopHost->enterCall(nullptr, m_memory.getRDRAM());
-    return m_iopSubsystem->loadModule(path, arguments, argumentSize);
+    return m_hostServices->loadModule(path);
 }
 
 ps2x::iop::ModuleLoadResult PS2Runtime::loadIopModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize)
 {
+    (void)arguments;
+    (void)argumentSize;
     auto scope = m_iopHost->enterCall(nullptr, m_memory.getRDRAM());
-    return m_iopSubsystem->loadModuleBuffer(guestAddress, arguments, argumentSize);
+    return m_hostServices->loadModuleBuffer(guestAddress);
 }
 
 bool PS2Runtime::stopIopModule(int32_t moduleId, int32_t *result)
 {
     auto scope = m_iopHost->enterCall(nullptr, m_memory.getRDRAM());
-    return m_iopSubsystem->stopModule(moduleId, result);
+    return m_hostServices->stopModule(moduleId, result);
 }
 
 ps2x::iop::RpcAbi PS2Runtime::selectIopRpcAbi(const ps2x::iop::RpcAbiRequest &request) const
 {
-    return m_iopSubsystem->selectRpcAbi(request);
+    return m_hostServices->selectRpcAbi(request);
 }
 
 bool PS2Runtime::canBindIopRpc(uint32_t sid) const noexcept
 {
-    return m_iopSubsystem->canBindRpc(sid);
+    return m_hostServices && m_hostServices->canBindRpc(sid);
 }
 
 ps2x::iop::RpcResult PS2Runtime::handleIopRpc(uint8_t *rdram, R5900Context *ctx, ps2x::iop::RpcRequest request)
@@ -757,106 +764,54 @@ ps2x::iop::RpcResult PS2Runtime::handleIopRpc(uint8_t *rdram, R5900Context *ctx,
     }
     auto scope = m_iopHost->enterCall(ctx, rdram);
     request.callToken = scope.token();
-    return m_iopSubsystem->handleRpc(request);
+    return m_hostServices->handleRpc(request);
 }
 
 void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransfer &transfer)
 {
     auto scope = m_iopHost->enterCall(nullptr, rdram);
-    m_iopSubsystem->onSifTransfer(transfer);
-}
-
-namespace
-{
-    struct SpuAudioStreamState
-    {
-        AudioStream stream{};
-        bool ready = false;
-    };
-}
-
-void PS2Runtime::pumpSpuAudio()
-{
-#if defined(PLATFORM_VITA)
-    return;
-#else
-    if (!m_iopSubsystem || !IsAudioDeviceReady())
-        return;
-    if (!m_spuStreamState)
-        m_spuStreamState = new SpuAudioStreamState();
-    auto *state = static_cast<SpuAudioStreamState *>(m_spuStreamState);
-    if (!state->ready)
-    {
-        state->stream = LoadAudioStream(48000, 16, 2);
-        if (state->stream.buffer == nullptr)
-            return;
-        PlayAudioStream(state->stream);
-        state->ready = true;
-        std::cerr << "[spu2] audio stream started: 48000Hz stereo" << std::endl;
-    }
-
-    constexpr size_t kChunkFrames = 512;
-    static int16_t buffer[kChunkFrames * 2];
-    while (IsAudioStreamProcessed(state->stream))
-    {
-        const size_t frames = m_iopSubsystem->drainAudio(buffer, kChunkFrames);
-        if (frames == 0)
-            break;
-        UpdateAudioStream(state->stream, buffer, static_cast<int>(frames));
-        if (frames < kChunkFrames)
-            break;
-    }
-#endif
-}
-
-void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
-{
-    if (!m_iopSubsystem)
-        return;
-    m_iopSubsystem->runEeCycles(eeCycles);
-    pumpSpuAudio();
+    m_hostServices->onSifTransfer(transfer);
 }
 
 void PS2Runtime::resetIop()
 {
-    m_iopSubsystem->reset();
+    m_hostServices->reset();
+    m_iopHeap->reset();
 }
 
 ps2x::iop::DebugSnapshot PS2Runtime::iopDebugSnapshot() const
 {
-    return m_iopSubsystem->debugSnapshot();
+    return m_hostServices->debugSnapshot();
 }
 
 uint32_t PS2Runtime::allocateIopMemory(uint32_t size, uint32_t alignment)
 {
-    // M0 第 1 步先保留 IOP 堆：游戏把这个地址当 IOP 地址传给 SIF 传输，
-    // 改成 EE 客堆会让后续 DMA 找不到缓冲（实测黑屏）。等 SIF 通路拆掉后再换。
-    return m_iopSubsystem ? m_iopSubsystem->allocateMemory(size, alignment) : 0u;
+    return m_iopHeap ? m_iopHeap->allocate(size, alignment) : 0u;
 }
 
 bool PS2Runtime::freeIopMemory(uint32_t address)
 {
-    return m_iopSubsystem && m_iopSubsystem->freeMemory(address);
+    return m_iopHeap && m_iopHeap->free(address);
 }
 
 bool PS2Runtime::readIopMemory(uint32_t address, void *destination, size_t size) const
 {
-    return m_iopSubsystem && m_iopSubsystem->readMemory(address, destination, size);
+    return m_iopHeap && m_iopHeap->read(address, destination, size);
 }
 
 bool PS2Runtime::writeIopMemory(uint32_t address, const void *source, size_t size)
 {
-    return m_iopSubsystem && m_iopSubsystem->writeMemory(address, source, size);
+    return m_iopHeap && m_iopHeap->write(address, source, size);
 }
 
 bool PS2Runtime::zeroIopMemory(uint32_t address, size_t size)
 {
-    return m_iopSubsystem && m_iopSubsystem->zeroMemory(address, size);
+    return m_iopHeap && m_iopHeap->zero(address, size);
 }
 
 bool PS2Runtime::isIopMemoryRange(uint32_t address, size_t size) const
 {
-    return m_iopSubsystem && m_iopSubsystem->isMemoryRange(address, size);
+    return m_iopHeap && m_iopHeap->isRange(address, size);
 }
 
 bool PS2Runtime::syncCoreSubsystems()
@@ -1215,7 +1170,8 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
         return false;
     }
 
-    m_iopSubsystem->reset();
+    m_hostServices->reset();
+    m_iopHeap->reset();
 
     ps2_game_overrides::applyMatching(*this,
                                       elfPath,

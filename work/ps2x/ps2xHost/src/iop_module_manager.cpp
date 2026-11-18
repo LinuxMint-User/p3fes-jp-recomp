@@ -8,8 +8,7 @@ namespace ps2x::iop::detail
 {
     IopModuleManager::IopModuleManager()
     {
-        // ROM modules that the no-BIOS HLE environment can legitimately provide. 
-        // Entries with RPC services become routable only after load.
+        // 已知的模块名。带 RPC 服务的模块加载后才会出现在路由表里。
         constexpr std::string_view modules[] = {
             "sysmem",
             "loadcore",
@@ -52,7 +51,9 @@ namespace ps2x::iop::detail
             "dbcm",
         };
         for (const std::string_view module : modules)
+        {
             m_builtinKeys.emplace(module);
+        }
     }
 
     void IopModuleManager::reset()
@@ -70,7 +71,9 @@ namespace ps2x::iop::detail
         {
             const std::string normalized = ps2PathLeafKey(key);
             if (!normalized.empty())
+            {
                 m_serviceKeys.emplace(normalized);
+            }
         }
     }
 
@@ -79,7 +82,25 @@ namespace ps2x::iop::detail
         ModuleLoadResult result{true, -1, -1};
         const std::string key = ps2PathLeafKey(path);
         if (key.empty() || (!m_builtinKeys.contains(key) && !m_serviceKeys.contains(key)))
+        {
             return result;
+        }
+        return loadKey(path);
+    }
+
+    ModuleLoadResult IopModuleManager::loadAccepted(std::string_view path)
+    {
+        return loadKey(path);
+    }
+
+    ModuleLoadResult IopModuleManager::loadKey(std::string_view path)
+    {
+        ModuleLoadResult result{true, -1, -1};
+        const std::string key = ps2PathLeafKey(path);
+        if (key.empty())
+        {
+            return result;
+        }
 
         const auto existing = m_hleIdsByKey.find(key);
         if (existing != m_hleIdsByKey.end())
@@ -93,9 +114,11 @@ namespace ps2x::iop::detail
         }
 
         if (m_nextHleId <= 0)
+        {
             return result;
+        }
         const int32_t id = m_nextHleId++;
-        m_records.emplace(id, Record{key, 1u, false});
+        m_records.emplace(id, Record{key, 1u});
         m_hleIdsByKey.emplace(key, id);
         addLoadedKey(key);
         result.moduleId = id;
@@ -103,22 +126,13 @@ namespace ps2x::iop::detail
         return result;
     }
 
-    void IopModuleManager::observePhysicalLoad(int32_t moduleId, std::string_view path)
-    {
-        if (moduleId <= 0)
-            return;
-        const std::string key = ps2PathLeafKey(path);
-        if (key.empty())
-            return;
-        m_records[moduleId] = Record{key, 1u, true};
-        addLoadedKey(key);
-    }
-
     bool IopModuleManager::stopHle(int32_t moduleId, int32_t *result)
     {
         const auto found = m_records.find(moduleId);
-        if (found == m_records.end() || found->second.physical)
+        if (found == m_records.end())
+        {
             return false;
+        }
 
         Record &record = found->second;
         removeLoadedKey(record.key);
@@ -132,28 +146,24 @@ namespace ps2x::iop::detail
             m_records.erase(found);
         }
         if (result)
+        {
             *result = 0;
+        }
         return true;
-    }
-
-    void IopModuleManager::observePhysicalStop(int32_t moduleId)
-    {
-        const auto found = m_records.find(moduleId);
-        if (found == m_records.end() || !found->second.physical)
-            return;
-        removeLoadedKey(found->second.key);
-        m_records.erase(found);
     }
 
     bool IopModuleManager::isLoaded(std::span<const std::string_view> aliases) const
     {
         if (aliases.empty())
+        {
             return true;
+        }
         return std::any_of(aliases.begin(), aliases.end(), [&](std::string_view alias)
                            {
                                const std::string key = ps2PathLeafKey(alias);
                                const auto found = m_loadedKeyReferences.find(key);
-                               return found != m_loadedKeyReferences.end() && found->second != 0u; });
+                               return found != m_loadedKeyReferences.end() && found->second != 0u;
+                           });
     }
 
     bool IopModuleManager::recognizes(std::string_view path) const
@@ -171,10 +181,16 @@ namespace ps2x::iop::detail
     {
         const auto found = m_loadedKeyReferences.find(std::string(key));
         if (found == m_loadedKeyReferences.end())
+        {
             return;
+        }
         if (found->second > 1u)
+        {
             --found->second;
+        }
         else
+        {
             m_loadedKeyReferences.erase(found);
+        }
     }
 }

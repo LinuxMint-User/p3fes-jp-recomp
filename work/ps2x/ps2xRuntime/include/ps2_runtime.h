@@ -37,7 +37,8 @@
 
 namespace ps2x::iop
 {
-    class IopSubsystem;
+    class HostServices;
+    class IopHeap;
 }
 
 class PS2IopHostAdapter;
@@ -530,8 +531,6 @@ private:
     [[nodiscard]] bool canBindIopRpc(uint32_t sid) const noexcept;
     [[nodiscard]] ps2x::iop::RpcResult handleIopRpc(uint8_t *rdram, R5900Context *ctx, ps2x::iop::RpcRequest request);
     void notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransfer &transfer);
-    void advanceIopEeCycles(uint64_t eeCycles) noexcept;
-    void pumpSpuAudio();
     void resetIop();
 
     friend class PS2IopTransport;
@@ -542,8 +541,8 @@ private:
     GifArbiter m_gifArbiter;
     GS m_gs;
     std::unique_ptr<PS2IopHostAdapter> m_iopHost;
-    std::unique_ptr<ps2x::iop::IopSubsystem> m_iopSubsystem;
-    void *m_spuStreamState = nullptr;
+    std::unique_ptr<ps2x::iop::HostServices> m_hostServices;
+    std::unique_ptr<ps2x::iop::IopHeap> m_iopHeap;
     PS2AudioBackend m_audioBackend;
     PSPadBackend m_padBackend;
     PS2RomDevice m_romDevice;

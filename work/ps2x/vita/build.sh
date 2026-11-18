@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the PS2 runtime (ps2xIOP + ps2xRuntime + eboot.bin/vpk) for PS Vita.
+# Builds the PS2 runtime (ps2xHost + ps2xRuntime + eboot.bin/vpk) for PS Vita.
 #
 # Usage:
 #   ./vita/build.sh [boot_elf_path_on_vita]

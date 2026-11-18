@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ps2_runtime.h"
-#include "ps2x/iop/iop_subsystem.h"
 
 #include <utility>
 

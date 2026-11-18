@@ -12,6 +12,7 @@
 
 namespace ps2x::iop::detail
 {
+    // 只维护"哪些模块名已经加载"的名簿，不加载任何 IRX 内容。
     class IopModuleManager
     {
     public:
@@ -21,9 +22,9 @@ namespace ps2x::iop::detail
         void setServiceModuleKeys(std::vector<std::string> keys);
 
         [[nodiscard]] ModuleLoadResult loadHle(std::string_view path);
-        void observePhysicalLoad(int32_t moduleId, std::string_view path);
+        // 路线 B：没有物理模块可加载，未识别的模块名也登记为已加载。
+        [[nodiscard]] ModuleLoadResult loadAccepted(std::string_view path);
         [[nodiscard]] bool stopHle(int32_t moduleId, int32_t *result);
-        void observePhysicalStop(int32_t moduleId);
 
         [[nodiscard]] bool isLoaded(std::span<const std::string_view> aliases) const;
         [[nodiscard]] bool recognizes(std::string_view path) const;
@@ -33,9 +34,9 @@ namespace ps2x::iop::detail
         {
             std::string key;
             uint32_t references = 0u;
-            bool physical = false;
         };
 
+        [[nodiscard]] ModuleLoadResult loadKey(std::string_view path);
         void addLoadedKey(std::string_view key);
         void removeLoadedKey(std::string_view key);
 

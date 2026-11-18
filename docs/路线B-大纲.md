@@ -162,9 +162,19 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
       注：`sceSifAllocIopHeap` **暂不改**。试过改 EE 客堆分配，返回值从 IOP 地址 `0x120000`
       变成 EE 地址 `0x10c49c0`，游戏后续 SIF 传输仍按 IOP 地址解释该缓冲，直接黑屏。
       这一项要等 SIF 通路整体拆掉、DMA 不再按 IOP 地址取数时再做。
-- [ ] **2. 摘掉 ps2xIOP**
+- [x] **2. 摘掉 ps2xIOP**（2026-11-18 完成）
       从构建中移除 IOP 解释器、IRX 加载器、SIF/DMA 模拟、SPU2 模型（`iop_spu2.*`）。
       验收：`work/ps2x-build` 产物里不再包含 ps2xIOP，游戏仍能启动。
+      **做法**：新建 `work/ps2x/ps2xHost`（`ps2_host`），只保留 RPC 契约头、模块名簿、
+      宿主服务（criadxi/dbcman/libsd/mcserv）和 `IopHeap`（2MB IOP 地址空间镜像 + 堆分配，
+      不执行指令）。运行时改用 `HostServices` + `IopHeap`，删掉 IOP 周期推进和 SPU2 混音输出；
+      `ps2xIOP` 目录整体删除。恢复方式：`git checkout <M0 第 1 步提交> -- work/ps2x/ps2xIOP`。
+      **实测**：`build.ninja` 中 ps2xIOP 引用为 0；产物无 `spu2`/`iop_emulator` 符号；
+      `[sif:route] 0x80001300 -> dbcman`、`0x90000200 -> criadxi`，criadxi 应答与之前一致；
+      `[sif:alloc-iop-heap]` 恢复 64 对齐地址；游戏正常进标题 → episode 界面。
+      **最终选择的地址方案**：不把 IOP 堆搬到 EE 内存，而是保留一块独立的 2MB IOP 地址镜像
+      （`IopHeap`）。这样 `sceSifAllocIopHeap` 与 `sceSifSetDma` 的现有语义完全不变，
+      SIF 通路留到后续单独拆。此前"划进 EE 内存"的设想已验证会导致黑屏，不再采用。
 - [ ] **3. 清理调试探针**
       删除 `[Audio*]`、`[ioprpc:sdr*]`、`[sif:iopresult]`、`[spu2]`、`[dma]`、`[io:data]`、`[sndpost]` 等打印，
       保留宿主逻辑（`criadxi`、音频桩、探针之外的代码）。
@@ -176,7 +186,7 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
 **红线**：这 5 步里任何一步都不允许回到路线 A（修 IOP 解释器、让真实 IRX 跑对、补 SPU2/DMA/中断语义、对齐硬件时序）。
 若遇到必须碰 IOP 才能解决的问题，停下来记录并询问，不要自行展开。
 
-## 11. M0 第 1 步设计：EE 侧 RPC 直连宿主（待实现）
+## 11. M0 第 1 步设计：EE 侧 RPC 直连宿主（已实现，2026-11-17）
 
 **现状链路**
 `sceSifCallRpc`（EE 桩）→ `PS2Runtime::handleIopRpc` → `IopSubsystem::handleRpc`
@@ -195,4 +205,9 @@ EE 桩直接调用宿主服务，`GuestBuffer` 语义改为 **EE 地址**（`Iop
 4. 保留旧 IOP 路径作为临时 fallback（编译开关），直连验证通过后删除第 2 步的 ps2xIOP。
 
 **验收**：日志不再出现 SIF 传输/RPC 转发路径；`[criadxi]` 应答与现在一致；游戏正常进 episode 界面。
+
+**实现结果**：没有新增 `handleHostRpc`；`RpcRequest` 里的 `send/receive` 本来就是 EE 地址，
+所以只把 `IopSubsystem::handleRpc`（现 `HostServices::handleRpc`）改成宿主服务优先、
+找不到才回退模拟器。`sceSifAllocIopHeap` 单独改 EE 客堆会导致黑屏，最终维持独立的
+2MB IOP 地址镜像（见 §10 第 2 步）。
 

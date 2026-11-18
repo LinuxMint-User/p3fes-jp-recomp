@@ -420,6 +420,11 @@ struct GsGlRenderer
 
     bool init();
     Target *acquireTarget(const GSFrameReg &frame);
+    // raylib 的 rlLoadFramebuffer / rlFramebufferAttach / rlFramebufferComplete / rlUnloadFramebuffer
+    // 与 rlReadTexturePixels 内部直接调用 glBindFramebuffer，不会更新 rlgl 的 currentFbo 缓存。
+    // 之后 rlEnableFramebuffer 会被缓存判成"已绑定"而跳过，所有绘制就落到了默认帧缓冲上。
+    // 每次这些调用之后必须回到 0，强制让缓存与真实绑定对齐。
+    void resyncFramebufferBinding();
     unsigned int acquireTexture(const GSCpuBackend::GpuTextureView &view, bool linear);
     bool ensureScratch(Target &target);
     bool copyTargetRegion(Target &target, int x, int y, int width, int height);
@@ -544,6 +549,12 @@ bool GsGlRenderer::init()
     return true;
 }
 
+void GsGlRenderer::resyncFramebufferBinding()
+{
+    rlEnableFramebuffer(0);
+    currentTargetId = 0u;
+}
+
 GsGlRenderer::Target *GsGlRenderer::acquireTarget(const GSFrameReg &frame)
 {
     if (frame.fbw == 0u)
@@ -591,7 +602,7 @@ GsGlRenderer::Target *GsGlRenderer::acquireTarget(const GSFrameReg &frame)
             rlUnloadTexture(slot->scratchTextureId);
         slot->scratchFboId = 0u;
         slot->scratchTextureId = 0u;
-        currentTargetId = 0u;
+        resyncFramebufferBinding();
     }
 
     const int width = std::min(std::max<int>(static_cast<int>(frame.fbw) * 64, 64), 1024);
@@ -639,6 +650,7 @@ GsGlRenderer::Target *GsGlRenderer::acquireTarget(const GSFrameReg &frame)
     }
 
     // 首次使用：把 VRAM 里已有的帧缓冲内容搬进 GL 目标。
+    resyncFramebufferBinding();
     decodeFrameFromVram(vram, vramSize, frame, 0, 0, width, height, uploadScratch);
     rlUpdateTexture(slot->textureId, 0, 0, width, height,
                     RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, uploadScratch.data());
@@ -731,6 +743,7 @@ bool GsGlRenderer::ensureScratch(Target &target)
         target.scratchTextureId = 0u;
         return false;
     }
+    resyncFramebufferBinding();
     return true;
 }
 
@@ -1294,6 +1307,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                             (unsigned)ctx.tex0.tbp0);
                 std::fflush(stdout);
                 MemFree(pixels);
+                resyncFramebufferBinding();
                 --budget;
             }
         }
@@ -1383,6 +1397,7 @@ void GsGlRenderer::dumpTargets(uint64_t tick)
                                  ".png";
         ExportImage(image, path.c_str());
         MemFree(pixels);
+        resyncFramebufferBinding();
         RUNTIME_LOG("[gpu:dump] tick=" << tick
                                        << " fbp=" << target.fbp
                                        << " path=" << path
@@ -1410,6 +1425,7 @@ void GsGlRenderer::dumpTargets(uint64_t tick)
                                      std::to_string(entry.width) + "x" + std::to_string(entry.height) + ".png";
             ExportImage(image, path.c_str());
             MemFree(pixels);
+            resyncFramebufferBinding();
             RUNTIME_LOG("[gpu:texdump] tick=" << tick
                                               << " idx=" << texDumpWritten
                                               << " size=" << entry.width << "x" << entry.height
@@ -1561,6 +1577,8 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
                                        RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     if (pixels == nullptr)
         return;
+    // 读回内部直接绑过 FBO，必须让 rlgl 缓存与真实绑定回到 0。
+    resyncFramebufferBinding();
 
     std::vector<uint8_t> cropped(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
     const auto *src = static_cast<const uint8_t *>(pixels);

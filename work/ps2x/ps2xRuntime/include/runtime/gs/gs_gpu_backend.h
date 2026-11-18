@@ -9,6 +9,32 @@
 class GSCpuBackend;
 struct GsGlRenderer;
 
+// VRAM 写入区域（图像上传 / 局部复制）。GPU 后端在下次绘制前把对应 target
+// 从 VRAM 重新上传这一段，避免 GL 侧目标帧缓冲与 VRAM 脱节。
+struct GsDirtyRegion
+{
+    uint32_t base = 0u; // BITBLTBUF.DBP（block）
+    uint32_t bw = 1u;   // BITBLTBUF.DBW
+    uint8_t psm = 0u;   // BITBLTBUF.DPSM
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    bool all = false; // 脏区过多时退化为"所有 target 全量重传"
+};
+
+// 直接上屏用的 GL 呈现视图：textureId 是渲染 target，[x,y,w,h] 为显示区域。
+struct GsGpuPresentView
+{
+    unsigned int textureId = 0u;
+    int textureWidth = 0;
+    int textureHeight = 0;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+};
+
 // [EXPERIMENT] GPU 光栅化后端。**原型，非成品，仅作行为参考**（见 docs/路线B-大纲.md §12 第 0 步）。
 //
 // 目标平台是 PSV 的 OpenGL ES 2.0（SGX543MP4+ / GXM），因此：
@@ -40,11 +66,16 @@ public:
         GSTexClutReg texclut{};
         GSContext context{};
         uint32_t clearColor = 0u;
-        // Present：GPU 成品帧 dump 用（fbp + 显示尺寸 + vsync tick）。
+        // Present：GPU 成品帧 dump/上屏用（显示源帧 + 显示尺寸 + 读取原点 + vsync tick）。
         uint32_t presentFbp = 0u;
+        GSFrameReg presentFrame{};
+        uint32_t presentOriginX = 0u;
+        uint32_t presentOriginY = 0u;
         uint32_t presentWidth = 0u;
         uint32_t presentHeight = 0u;
         uint64_t presentTick = 0u;
+        // 本帧之前累积的 VRAM 脏区，在消费命令时按顺序回灌到 GL target。
+        std::vector<GsDirtyRegion> dirty;
         // 对拍用：CPU 权威成品帧，和 GPU 帧在同一时刻、同一命令里写出。
         std::vector<uint8_t> presentCpuPixels;
     };
@@ -81,14 +112,14 @@ public:
     // 阶段 2a 只做搬运与计数，阶段 2b 在这里翻译成 GL 调用。
     uint32_t ExecutePendingCommands();
 
-    // 渲染线程（主线程）调用：取走最近一次 Present 的 GPU 成品帧。
-    // 仅在 PS2X_GS_GPU_DISPLAY=1 时有数据；用于把窗口画面换成 GPU 渲染结果。
-    bool TakePresentedFrame(std::vector<uint8_t> &outPixels, uint32_t &width, uint32_t &height);
+    // 渲染线程（主线程）调用：取走最近一次 Present 的 GL 呈现视图（直接上屏用）。
+    bool TakePresentedTexture(GsGpuPresentView &out);
 
     uint64_t executedCommandCount() const { return m_executedCommands; }
 
 private:
     void Enqueue(Command &&command);
+    std::vector<GsDirtyRegion> TakeDirtyRegions();
 
     std::unique_ptr<GSCpuBackend> m_cpu;
     uint8_t *m_vram = nullptr;
@@ -100,6 +131,8 @@ private:
     std::mutex m_queueMutex;
     std::deque<Command> m_queue;
     std::deque<Command> m_renderQueue;
+    std::mutex m_dirtyMutex;
+    std::vector<GsDirtyRegion> m_dirtyRegions;
 };
 
 // 按环境变量 PS2X_GS_BACKEND=cpu|gl|auto 选择后端（gpu 为 gl 的旧名，保留兼容）；
@@ -109,5 +142,5 @@ std::unique_ptr<GSRasterBackend> CreateGsRasterBackend();
 // 供主线程（持有 GL 上下文的渲染循环）调用；未启用 GPU 后端时返回 0。
 uint32_t ExecuteGsGpuPendingCommands();
 
-// 供主线程调用：若开启 PS2X_GS_GPU_DISPLAY 且已有成品帧，替换掉窗口要显示的像素。
-bool CopyGsGpuPresentedFrame(std::vector<uint8_t> &outPixels, uint32_t &width, uint32_t &height);
+// 供主线程调用：若开启 PS2X_GS_GPU_DISPLAY 且已有成品帧，返回直接上屏的 GL 纹理视图。
+bool CopyGsGpuPresentedTexture(GsGpuPresentView &out);

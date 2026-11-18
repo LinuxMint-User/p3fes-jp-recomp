@@ -4763,6 +4763,9 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
                 applyFieldPresentation(result.pixels, result.width, result.height, oddField);
             result.displayFbp = displayFrame1.fbp;
             result.sourceFbp = selected1.fbp;
+            result.sourceFrame = selected1;
+            result.sourceOriginX = origin1.x;
+            result.sourceOriginY = origin1.y;
             return result;
         }
     }
@@ -4779,5 +4782,8 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
     normalizePresentationAlpha(result.pixels, result.width, result.height);
     result.displayFbp = displayFrame.fbp;
     result.sourceFbp = selected.fbp;
+    result.sourceFrame = selected;
+    result.sourceOriginX = result.usedPreferred ? 0u : origin.x;
+    result.sourceOriginY = result.usedPreferred ? 0u : origin.y;
     return result;
 }

@@ -299,6 +299,11 @@ struct PresentationFrame
     uint32_t displayFbp = 0;
     uint32_t sourceFbp = 0;
     bool usedPreferred = false;
+    // 实际取样的帧缓冲（含 fbw/psm）和显示读取原点。
+    // GPU 后端用它精确匹配渲染 target，避免"只按 fbp 选"命中孪生 target。
+    GSFrameReg sourceFrame{};
+    uint32_t sourceOriginX = 0;
+    uint32_t sourceOriginY = 0;
 
     explicit operator bool() const
     {

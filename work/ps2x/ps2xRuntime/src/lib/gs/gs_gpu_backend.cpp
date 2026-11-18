@@ -62,7 +62,8 @@ namespace
 
     // 同一份 shader 源码同时面向桌面 GL 3.3 与 GLES2：
     // 通过这几个宏切换 in/out、texture/texture2D 等写法。
-    const char *kShaderPreamble =
+    // 版本在 init() 里按 rlGetVersion() 选择（raylib 的 API 在编译期已定，这里只是不写死源码）。
+    const char *kShaderPreambleGl33 =
         "#version 330\n"
         "#define GS_ATTR in\n"
         "#define GS_VARY_OUT out\n"
@@ -70,6 +71,16 @@ namespace
         "#define GS_FRAG_DECL out vec4 fragColor;\n"
         "#define GS_FRAG fragColor\n"
         "#define GS_TEX texture\n";
+
+    const char *kShaderPreambleEs2 =
+        "#version 100\n"
+        "precision highp float;\n"
+        "#define GS_ATTR attribute\n"
+        "#define GS_VARY_OUT varying\n"
+        "#define GS_VARY_IN varying\n"
+        "#define GS_FRAG_DECL\n"
+        "#define GS_FRAG gl_FragColor\n"
+        "#define GS_TEX texture2D\n";
 
     const char *kVertexBody = R"(
 GS_ATTR vec3 aPosition;
@@ -199,9 +210,12 @@ void main()
 )";
 
     // 从 VRAM 解出一块帧缓冲区域（RGBA8，行优先，y 增大方向与 GS 一致）。
+    // originX/originY 是区域内第一个像素在帧缓冲里的坐标（TRXPOS/显示读取原点）。
     void decodeFrameFromVram(const uint8_t *vram,
                              uint32_t vramSize,
                              const GSFrameReg &frame,
+                             int originX,
+                             int originY,
                              int width,
                              int height,
                              std::vector<uint8_t> &out)
@@ -221,7 +235,7 @@ void main()
                 uint8_t *dst = out.data() + (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 4u;
                 if (is16)
                 {
-                    const uint32_t offset = GSPSMCT16::addrPSMCT16(baseBlock, bw, static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+                    const uint32_t offset = GSPSMCT16::addrPSMCT16(baseBlock, bw, static_cast<uint32_t>(originX + x), static_cast<uint32_t>(originY + y));
                     if (offset + 2u > vramSize)
                         continue;
                     uint16_t value = 0u;
@@ -236,7 +250,7 @@ void main()
                 }
                 else
                 {
-                    const uint32_t offset = GSPSMCT32::addrPSMCT32(baseBlock, bw, static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+                    const uint32_t offset = GSPSMCT32::addrPSMCT32(baseBlock, bw, static_cast<uint32_t>(originX + x), static_cast<uint32_t>(originY + y));
                     if (offset + 4u > vramSize)
                         continue;
                     uint32_t value = 0u;
@@ -347,12 +361,13 @@ struct GsGlRenderer
     bool dumpPresent = false;
     // PS2X_GS_GPU_DISPLAY=1：把窗口呈现的帧替换成 GPU 渲染结果（游戏逻辑仍由 CPU 驱动）。
     bool displayPresent = false;
-    std::vector<uint8_t> presentedPixels;
-    uint32_t presentedWidth = 0u;
-    uint32_t presentedHeight = 0u;
-    bool hasPresentedFrame = false;
+    // 直接上屏：呈现 target 的纹理与显示区域，不读回像素。
+    GsGpuPresentView presentedView{};
+    bool hasPresentedView = false;
     bool hasPendingPresent = false;
-    uint32_t pendingPresentFbp = 0u;
+    GSFrameReg pendingPresentFrame{};
+    uint32_t pendingPresentOriginX = 0u;
+    uint32_t pendingPresentOriginY = 0u;
     uint32_t pendingPresentWidth = 0u;
     uint32_t pendingPresentHeight = 0u;
     uint64_t pendingPresentTick = 0u;
@@ -373,9 +388,11 @@ struct GsGlRenderer
     void clearTarget(const GSContext &context, uint32_t rgba);
     void flushTick();
     void dumpTargets(uint64_t tick);
-    void storePresent(uint32_t fbp, uint32_t width, uint32_t height, uint64_t tick);
+    void syncDirtyRegions(const std::vector<GsDirtyRegion> &regions);
+    void storePresent(const GSFrameReg &frame, uint32_t originX, uint32_t originY,
+                      uint32_t width, uint32_t height, uint64_t tick);
     void dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels);
-    bool takePresentedFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height);
+    bool takePresentedTexture(GsGpuPresentView &out);
     void endCommands();
 };
 
@@ -406,8 +423,11 @@ bool GsGlRenderer::init()
     if (const char *value = std::getenv("PS2X_GS_GPU_TEXDUMP"))
         texDumpRemaining = std::atoi(value);
 
-    const std::string vertexSource = std::string(kShaderPreamble) + kVertexBody;
-    const std::string fragmentSource = std::string(kShaderPreamble) + kFragmentBody;
+    const std::string preamble =
+        (rlGetVersion() == RL_OPENGL_ES_20 || rlGetVersion() == RL_OPENGL_ES_30) ? kShaderPreambleEs2
+                                                                                : kShaderPreambleGl33;
+    const std::string vertexSource = preamble + kVertexBody;
+    const std::string fragmentSource = preamble + kFragmentBody;
     shaderId = rlLoadShaderCode(vertexSource.c_str(), fragmentSource.c_str());
     if (shaderId == 0u)
     {
@@ -571,7 +591,7 @@ GsGlRenderer::Target *GsGlRenderer::acquireTarget(const GSFrameReg &frame)
     }
 
     // 首次使用：把 VRAM 里已有的帧缓冲内容搬进 GL 目标。
-    decodeFrameFromVram(vram, vramSize, frame, width, height, uploadScratch);
+    decodeFrameFromVram(vram, vramSize, frame, 0, 0, width, height, uploadScratch);
     rlUpdateTexture(slot->textureId, 0, 0, width, height,
                     RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, uploadScratch.data());
     ++targetUploads;
@@ -1232,12 +1252,68 @@ void GsGlRenderer::dumpTargets(uint64_t tick)
     ++dumpedTicks;
 }
 
-void GsGlRenderer::storePresent(uint32_t fbp, uint32_t width, uint32_t height, uint64_t tick)
+// 把 VRAM 的新内容回灌到同名 target。
+// 传输命令在游戏线程立即写 VRAM，GL 侧的 target 是它的影子，
+// 不重传就会出现"纹理/背景更新了、GL 画面没变"。
+void GsGlRenderer::syncDirtyRegions(const std::vector<GsDirtyRegion> &regions)
+{
+    if (vram == nullptr || regions.empty())
+        return;
+
+    for (const GsDirtyRegion &region : regions)
+    {
+        for (Target &target : targets)
+        {
+            if (!target.used)
+                continue;
+            if (!region.all &&
+                ((target.fbp << 5u) != region.base ||
+                 target.fbw != std::max<uint32_t>(region.bw, 1u) ||
+                 target.psm != region.psm))
+            {
+                continue;
+            }
+
+            int x = region.all ? 0 : region.x;
+            int y = region.all ? 0 : region.y;
+            int w = region.all ? target.width : region.w;
+            int h = region.all ? target.height : region.h;
+            if (x < 0)
+            {
+                w += x;
+                x = 0;
+            }
+            if (y < 0)
+            {
+                h += y;
+                y = 0;
+            }
+            w = std::min(w, target.width - x);
+            h = std::min(h, target.height - y);
+            if (w <= 0 || h <= 0)
+                continue;
+
+            GSFrameReg frame{};
+            frame.fbp = target.fbp;
+            frame.fbw = target.fbw;
+            frame.psm = target.psm;
+            decodeFrameFromVram(vram, vramSize, frame, x, y, w, h, uploadScratch);
+            rlUpdateTexture(target.textureId, x, y, w, h,
+                            RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, uploadScratch.data());
+            ++targetUploads;
+        }
+    }
+}
+
+void GsGlRenderer::storePresent(const GSFrameReg &frame, uint32_t originX, uint32_t originY,
+                                uint32_t width, uint32_t height, uint64_t tick)
 {
     if ((!dumpPresent && !displayPresent) || width == 0u || height == 0u)
         return;
     hasPendingPresent = true;
-    pendingPresentFbp = fbp;
+    pendingPresentFrame = frame;
+    pendingPresentOriginX = originX;
+    pendingPresentOriginY = originY;
     pendingPresentWidth = width;
     pendingPresentHeight = height;
     pendingPresentTick = tick;
@@ -1250,16 +1326,13 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
     if (!hasPendingPresent)
         return;
     hasPendingPresent = false;
-    const bool wantPng = dumpPresent && presentDumps < presentDumpLimit &&
-                         pendingPresentTick != 0u &&
-                         (pendingPresentTick % presentDumpInterval) == 0u;
-    if (!wantPng && !displayPresent)
-        return;
 
+    // 精确匹配 (fbp, fbw, psm)：只按 fbp 选会命中孪生 target（同 fbp 不同 fbw/psm）。
     Target *target = nullptr;
     for (auto &entry : targets)
     {
-        if (entry.used && entry.fbp == pendingPresentFbp)
+        if (entry.used && entry.fbp == pendingPresentFrame.fbp &&
+            entry.fbw == pendingPresentFrame.fbw && entry.psm == pendingPresentFrame.psm)
         {
             target = &entry;
             break;
@@ -1268,42 +1341,57 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
     if (target == nullptr)
     {
         RUNTIME_LOG("[gpu:present] tick=" << pendingPresentTick
-                                          << " fbp=" << pendingPresentFbp
+                                          << " fbp=" << pendingPresentFrame.fbp
+                                          << " fbw=" << pendingPresentFrame.fbw
+                                          << " psm=" << static_cast<uint32_t>(pendingPresentFrame.psm)
                                           << " no target" << std::endl);
         return;
     }
+
+    const int x = std::min<int>(static_cast<int>(pendingPresentOriginX), target->width);
+    const int y = std::min<int>(static_cast<int>(pendingPresentOriginY), target->height);
+    const int width = std::min<int>(static_cast<int>(pendingPresentWidth), target->width - x);
+    const int height = std::min<int>(static_cast<int>(pendingPresentHeight), target->height - y);
+    if (width <= 0 || height <= 0)
+        return;
+
+    // 直接上屏：只记录纹理与区域，主线程绘制时直接采样这张 GL 纹理。
+    if (displayPresent)
+    {
+        presentedView.textureId = target->textureId;
+        presentedView.textureWidth = target->width;
+        presentedView.textureHeight = target->height;
+        presentedView.x = x;
+        presentedView.y = y;
+        presentedView.width = width;
+        presentedView.height = height;
+        hasPresentedView = true;
+    }
+
+    const bool wantPng = dumpPresent && presentDumps < presentDumpLimit &&
+                         pendingPresentTick != 0u &&
+                         (pendingPresentTick % presentDumpInterval) == 0u;
+    if (!wantPng)
+        return;
 
     void *pixels = rlReadTexturePixels(target->textureId, target->width, target->height,
                                        RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     if (pixels == nullptr)
         return;
 
-    const int width = std::min<int>(static_cast<int>(pendingPresentWidth), target->width);
-    const int height = std::min<int>(static_cast<int>(pendingPresentHeight), target->height);
     std::vector<uint8_t> cropped(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
     const auto *src = static_cast<const uint8_t *>(pixels);
-    for (int y = 0; y < height; ++y)
+    for (int row = 0; row < height; ++row)
     {
-        std::memcpy(cropped.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u,
-                    src + static_cast<size_t>(y) * static_cast<size_t>(target->width) * 4u,
+        std::memcpy(cropped.data() + static_cast<size_t>(row) * static_cast<size_t>(width) * 4u,
+                    src + static_cast<size_t>(y + row) * static_cast<size_t>(target->width) * 4u +
+                        static_cast<size_t>(x) * 4u,
                     static_cast<size_t>(width) * 4u);
     }
     MemFree(pixels);
 
-    // 显示模式：保存这一帧给主线程上传到窗口（每帧都要，不受 PNG 限频影响）。
-    if (displayPresent)
-    {
-        presentedPixels.swap(cropped);
-        presentedWidth = static_cast<uint32_t>(width);
-        presentedHeight = static_cast<uint32_t>(height);
-        hasPresentedFrame = true;
-    }
-
-    if (!wantPng)
-        return;
-
     Image image{};
-    image.data = displayPresent ? presentedPixels.data() : cropped.data();
+    image.data = cropped.data();
     image.width = width;
     image.height = height;
     image.mipmaps = 1;
@@ -1318,12 +1406,12 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
         std::vector<uint8_t> cpuCropped(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 0u);
         const size_t cpuStride = static_cast<size_t>(kPresentStride) * 4u;
         const size_t available = cpuPixels->size();
-        for (int y = 0; y < height; ++y)
+        for (int row = 0; row < height; ++row)
         {
-            const size_t srcOffset = static_cast<size_t>(y) * cpuStride;
+            const size_t srcOffset = static_cast<size_t>(row) * cpuStride;
             if (srcOffset + static_cast<size_t>(width) * 4u > available)
                 break;
-            std::memcpy(cpuCropped.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u,
+            std::memcpy(cpuCropped.data() + static_cast<size_t>(row) * static_cast<size_t>(width) * 4u,
                         cpuPixels->data() + srcOffset,
                         static_cast<size_t>(width) * 4u);
         }
@@ -1339,20 +1427,20 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
 
     ++presentDumps;
     RUNTIME_LOG("[gpu:present] tick=" << pendingPresentTick
-                                      << " fbp=" << pendingPresentFbp
+                                      << " fbp=" << pendingPresentFrame.fbp
+                                      << " fbw=" << pendingPresentFrame.fbw
                                       << " size=" << width << "x" << height
+                                      << " origin=" << x << "," << y
                                       << " path=" << path << std::endl);
 }
 
-bool GsGlRenderer::takePresentedFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height)
+bool GsGlRenderer::takePresentedTexture(GsGpuPresentView &out)
 {
-    if (!hasPresentedFrame)
+    if (!hasPresentedView)
         return false;
-    hasPresentedFrame = false;
-    out.swap(presentedPixels);
-    width = presentedWidth;
-    height = presentedHeight;
-    return !out.empty();
+    hasPresentedView = false;
+    out = presentedView;
+    return out.textureId != 0u && out.width > 0 && out.height > 0;
 }
 
 void GsGlRenderer::flushTick()
@@ -1422,8 +1510,17 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
     Command command;
     command.kind = Command::Kind::Submit;
     command.batch = batch;
+    command.dirty = TakeDirtyRegions();
     Enqueue(std::move(command));
     m_cpu->Submit(batch);
+}
+
+std::vector<GsDirtyRegion> GSGpuBackend::TakeDirtyRegions()
+{
+    std::lock_guard<std::mutex> lock(m_dirtyMutex);
+    std::vector<GsDirtyRegion> out;
+    out.swap(m_dirtyRegions);
+    return out;
 }
 
 void GSGpuBackend::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
@@ -1470,6 +1567,9 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
     {
         for (auto &command : m_renderQueue)
         {
+            if (!command.dirty.empty())
+                m_gl->syncDirtyRegions(command.dirty);
+
             switch (command.kind)
             {
             case Command::Kind::Submit:
@@ -1490,7 +1590,8 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
             case Command::Kind::Present:
                 // 必须当场 dump：一次 ExecutePendingCommands 可能吞掉好几个 tick 的命令，
                 // 放到循环结束后再读，FBO 已经推进到更晚的画面了。
-                m_gl->storePresent(command.presentFbp, command.presentWidth,
+                m_gl->storePresent(command.presentFrame, command.presentOriginX,
+                                   command.presentOriginY, command.presentWidth,
                                    command.presentHeight, command.presentTick);
                 m_gl->endCommands();
                 m_gl->dumpPresentedFrame(&command.presentCpuPixels);
@@ -1529,17 +1630,44 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
     return count;
 }
 
-bool GSGpuBackend::TakePresentedFrame(std::vector<uint8_t> &outPixels, uint32_t &width, uint32_t &height)
+bool GSGpuBackend::TakePresentedTexture(GsGpuPresentView &out)
 {
 #if !defined(PLATFORM_VITA)
     if (m_gl != nullptr)
-        return m_gl->takePresentedFrame(outPixels, width, height);
+        return m_gl->takePresentedTexture(out);
 #endif
     return false;
 }
 
 void GSGpuBackend::BeginTransfer(const GSTransferCommand &command)
 {
+    // 记录目标区域，供 GPU 侧在绘制前从 VRAM 回灌。
+    // direction 0=host→local，2=local→local；1（local→host）不写 VRAM。
+    if (m_vram != nullptr && (command.direction == 0u || command.direction == 2u) &&
+        command.trxreg.rrw != 0u && command.trxreg.rrh != 0u)
+    {
+        GsDirtyRegion region{};
+        region.base = command.bitbltbuf.dbp;
+        region.bw = command.bitbltbuf.dbw;
+        region.psm = command.bitbltbuf.dpsm;
+        region.x = command.trxpos.dsax;
+        region.y = command.trxpos.dsay;
+        region.w = command.trxreg.rrw;
+        region.h = command.trxreg.rrh;
+
+        std::lock_guard<std::mutex> lock(m_dirtyMutex);
+        if (m_dirtyRegions.size() < 64u)
+        {
+            m_dirtyRegions.push_back(region);
+        }
+        else if (m_dirtyRegions.back().all == false)
+        {
+            // 脏区溢出：下一次绘制前把所有 target 全量重传。
+            GsDirtyRegion all{};
+            all.all = true;
+            m_dirtyRegions.push_back(all);
+        }
+    }
     m_cpu->BeginTransfer(command);
 }
 
@@ -1574,9 +1702,13 @@ PresentationFrame GSGpuBackend::Present(const GSPresentationRequest &request)
         Command command;
         command.kind = Command::Kind::Present;
         command.presentFbp = frame.sourceFbp;
+        command.presentFrame = frame.sourceFrame;
+        command.presentOriginX = frame.sourceOriginX;
+        command.presentOriginY = frame.sourceOriginY;
         command.presentWidth = frame.width;
         command.presentHeight = frame.height;
         command.presentTick = request.vsyncTick;
+        command.dirty = TakeDirtyRegions();
         if (s_dumpPresent)
             command.presentCpuPixels = frame.pixels;
         Enqueue(std::move(command));
@@ -1651,8 +1783,8 @@ uint32_t ExecuteGsGpuPendingCommands()
     return (backend != nullptr) ? backend->ExecutePendingCommands() : 0u;
 }
 
-bool CopyGsGpuPresentedFrame(std::vector<uint8_t> &outPixels, uint32_t &width, uint32_t &height)
+bool CopyGsGpuPresentedTexture(GsGpuPresentView &out)
 {
     GSGpuBackend *backend = g_activeGpuBackend.load(std::memory_order_acquire);
-    return (backend != nullptr) ? backend->TakePresentedFrame(outPixels, width, height) : false;
+    return (backend != nullptr) ? backend->TakePresentedTexture(out) : false;
 }

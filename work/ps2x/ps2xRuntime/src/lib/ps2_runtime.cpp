@@ -16,6 +16,8 @@
 #include "ps2_iop_host.h"
 #include "host_services.h"
 #include "iop_heap.h"
+#include "raylib.h"
+#include "rlgl.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -434,51 +436,6 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
         s_lastHeight = outHeight;
         s_hasUploadedFrame = true;
         return;
-    }
-
-    // [EXPERIMENT] PS2X_GS_GPU_DISPLAY=1：窗口改为显示 GPU 渲染的成品帧。
-    // 游戏逻辑仍然由 CPU 后端驱动，GPU 画面不对也不会影响运行。
-    {
-        static const bool s_gpuDisplay = []()
-        {
-            const char *value = std::getenv("PS2X_GS_GPU_DISPLAY");
-            return value != nullptr && value[0] != '\0' && value[0] != '0';
-        }();
-        if (s_gpuDisplay)
-        {
-            uint32_t gpuWidth = 0u;
-            uint32_t gpuHeight = 0u;
-            std::vector<uint8_t> gpuPixels;
-            if (CopyGsGpuPresentedFrame(gpuPixels, gpuWidth, gpuHeight) &&
-                gpuWidth != 0u && gpuHeight != 0u)
-            {
-                // 诊断：CPU 权威帧 vs GPU 帧的非零字节数，判断黑屏到底来自哪一侧。
-                auto nonzeroBytes = [](const std::vector<uint8_t> &pixels, uint32_t w, uint32_t h)
-                {
-                    const size_t count = std::min<size_t>(pixels.size(), static_cast<size_t>(w) * h * 4u);
-                    size_t n = 0u;
-                    for (size_t i = 0; i < count; ++i)
-                        n += (pixels[i] != 0u) ? 1u : 0u;
-                    return n;
-                };
-                const size_t cpuNonzero = nonzeroBytes(s_scratch, width, height);
-                const size_t gpuNonzero = nonzeroBytes(gpuPixels, gpuWidth, gpuHeight);
-                if ((currentTick % 30u) == 0u)
-                {
-                    std::cout << "[gpu:display] tick=" << currentTick
-                              << " cpuNonzero=" << cpuNonzero
-                              << " gpuNonzero=" << gpuNonzero
-                              << " size=" << gpuWidth << "x" << gpuHeight << std::endl;
-                }
-                // GPU 帧全黑而 CPU 有内容时不要黑屏，先继续显示 CPU 画面。
-                if (gpuNonzero != 0u || cpuNonzero == 0u)
-                {
-                    s_scratch.swap(gpuPixels);
-                    width = gpuWidth;
-                    height = gpuHeight;
-                }
-            }
-        }
     }
 
     // 诊断：按 tick 导出真正上屏的 RGBA 帧（/tmp/ps2x_frame_<tick>.rgba），
@@ -2904,22 +2861,49 @@ void PS2Runtime::run()
         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
         UploadFrame(frameTex, this, presentWidth, presentHeight);
 
+        // PS2X_GS_GPU_DISPLAY=1：GPU 后端有成品帧时直接画 GL 纹理（不读回像素）。
+        GsGpuPresentView gpuView{};
+        const bool hasGpuView = CopyGsGpuPresentedTexture(gpuView);
+
         BeginDrawing();
         ClearBackground(BLACK);
-        const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
-        const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
+        const float srcWidth = static_cast<float>(
+            std::max<uint32_t>(1u, hasGpuView ? static_cast<uint32_t>(gpuView.width) : presentWidth));
+        const float srcHeight = static_cast<float>(
+            std::max<uint32_t>(1u, hasGpuView ? static_cast<uint32_t>(gpuView.height) : presentHeight));
         const float screenWidth = static_cast<float>(GetScreenWidth());
         const float screenHeight = static_cast<float>(GetScreenHeight());
         const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
         const float dstWidth = srcWidth * scale;
         const float dstHeight = srcHeight * scale;
-        const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
         const Rectangle dstRect{
             (screenWidth - dstWidth) * 0.5f,
             (screenHeight - dstHeight) * 0.5f,
             dstWidth,
             dstHeight};
-        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+        if (hasGpuView)
+        {
+            Texture2D gpuTexture{};
+            gpuTexture.id = gpuView.textureId;
+            gpuTexture.width = gpuView.textureWidth;
+            gpuTexture.height = gpuView.textureHeight;
+            gpuTexture.mipmaps = 1;
+            gpuTexture.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+            const Rectangle gpuSrcRect{
+                static_cast<float>(gpuView.x),
+                static_cast<float>(gpuView.y),
+                srcWidth,
+                srcHeight};
+            // 显示缓冲是不透明的：CPU 路径会把 alpha 归一成 255，这里直接关混合。
+            rlDisableColorBlend();
+            DrawTexturePro(gpuTexture, gpuSrcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+            rlEnableColorBlend();
+        }
+        else
+        {
+            const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+            DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+        }
         if (m_debugUiInitialized && m_debugUiDrawCallback)
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);

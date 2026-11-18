@@ -409,6 +409,12 @@ struct GsGlRenderer
     // 直接上屏：呈现 target 的纹理与显示区域，不读回像素。
     GsGpuPresentView presentedView{};
     bool hasPresentedView = false;
+    // 上屏双缓冲（见 publishToDisplay）。
+    unsigned int displayTextureIds[2] = {0u, 0u};
+    unsigned int displayFboIds[2] = {0u, 0u};
+    int displaySlot = 0;
+    int displayTexWidth = 0;
+    int displayTexHeight = 0;
     bool hasPendingPresent = false;
     GSFrameReg pendingPresentFrame{};
     uint32_t pendingPresentOriginX = 0u;
@@ -441,6 +447,10 @@ struct GsGlRenderer
     unsigned int acquireTexture(const GSCpuBackend::GpuTextureView &view, bool linear);
     bool ensureScratch(Target &target);
     bool copyTargetRegion(Target &target, int x, int y, int width, int height);
+    // 上屏用的双缓冲：主线程合成分辨率时必须拿到一张"不会再被写入"的纹理，
+    // 否则窗口采样到正在渲染中的 target，就会出现沿对角线撕裂式闪烁。
+    bool ensureDisplayTargets(int width, int height);
+    bool publishToDisplay(Target &target, int x, int y, int width, int height);
     void submitVertices(const GlVertex *vertices, int count);
     void drawPrimitive(const GSPrimitiveBatch &batch);
     void clearTarget(const GSContext &context, uint32_t rgba);
@@ -827,6 +837,122 @@ bool GsGlRenderer::copyTargetRegion(Target &target, int x, int y, int width, int
     setCorner(quad[4], w, h, u1, v1);
     setCorner(quad[5], 0.0f, h, u0, v1);
     submitVertices(quad, 6);
+    return true;
+}
+
+bool GsGlRenderer::ensureDisplayTargets(int width, int height)
+{
+    if (width <= 0 || height <= 0)
+        return false;
+    if (displayTextureIds[0] != 0u && displayTexWidth == width && displayTexHeight == height)
+        return true;
+    for (int i = 0; i < 2; ++i)
+    {
+        if (displayFboIds[i] != 0u)
+        {
+            rlUnloadFramebuffer(displayFboIds[i]);
+            displayFboIds[i] = 0u;
+        }
+        if (displayTextureIds[i] != 0u)
+        {
+            rlUnloadTexture(displayTextureIds[i]);
+            displayTextureIds[i] = 0u;
+        }
+        displayTextureIds[i] = rlLoadTexture(nullptr, width, height,
+                                             RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+        if (displayTextureIds[i] == 0u)
+            return false;
+        rlTextureParameters(displayTextureIds[i], RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
+        rlTextureParameters(displayTextureIds[i], RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
+        rlTextureParameters(displayTextureIds[i], RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
+        rlTextureParameters(displayTextureIds[i], RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
+        displayFboIds[i] = rlLoadFramebuffer();
+        if (displayFboIds[i] == 0u)
+            return false;
+        rlFramebufferAttach(displayFboIds[i], displayTextureIds[i],
+                            RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+        if (!rlFramebufferComplete(displayFboIds[i]))
+            return false;
+    }
+    resyncFramebufferBinding();
+    displayTexWidth = width;
+    displayTexHeight = height;
+    displaySlot = 0;
+    return true;
+}
+
+// 把 target 的显示区域拷进一张独立的显示纹理，并把它交给主线程。
+// 双缓冲 + 每次 Present 换一张，保证窗口读到的纹理不会再被渲染写入。
+bool GsGlRenderer::publishToDisplay(Target &target, int x, int y, int width, int height)
+{
+    if (!ensureDisplayTargets(width, height))
+        return false;
+
+    const int slot = displaySlot;
+    bindFramebuffer(displayFboIds[slot]);
+    rlViewport(0, 0, width, height);
+    rlDisableScissorTest();
+    rlColorMask(true, true, true, true);
+    rlDisableColorBlend();
+
+    rlDisableShader();
+    rlEnableShader(shaderId);
+    const float vp[2] = {1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height)};
+    rlSetUniform(locViewport, vp, RL_SHADER_UNIFORM_VEC2, 1);
+    const float on = 1.0f;
+    const float off = 0.0f;
+    rlSetUniform(locCopyMode, &on, RL_SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(locUseTexture, &on, RL_SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(locUseDst, &off, RL_SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(locPabe, &off, RL_SHADER_UNIFORM_FLOAT, 1);
+    const float noForce[4] = {0.0f, 0.0f, 0.0f, -1.0f};
+    rlSetUniform(locForceColor, noForce, RL_SHADER_UNIFORM_VEC4, 1);
+    const int samplerUnit = 0;
+    rlSetUniform(locTexture, &samplerUnit, RL_SHADER_UNIFORM_SAMPLER2D, 1);
+    rlActiveTextureSlot(0);
+    rlEnableTexture(target.textureId);
+
+    const float fw = static_cast<float>(target.width);
+    const float fh = static_cast<float>(target.height);
+    const float w = static_cast<float>(width);
+    const float h = static_cast<float>(height);
+    const float u0 = static_cast<float>(x) / fw;
+    const float v0 = static_cast<float>(y) / fh;
+    const float u1 = static_cast<float>(x + width) / fw;
+    const float v1 = static_cast<float>(y + height) / fh;
+    GlVertex quad[6];
+    auto setCorner = [](GlVertex &vertex, float px, float py, float u, float v)
+    {
+        vertex = GlVertex{};
+        vertex.x = px;
+        vertex.y = py;
+        vertex.w = 1.0f;
+        vertex.r = 1.0f;
+        vertex.g = 1.0f;
+        vertex.b = 1.0f;
+        vertex.a = 1.0f;
+        vertex.u = u;
+        vertex.v = v;
+    };
+    setCorner(quad[0], 0.0f, 0.0f, u0, v0);
+    setCorner(quad[1], w, 0.0f, u1, v0);
+    setCorner(quad[2], w, h, u1, v1);
+    setCorner(quad[3], 0.0f, 0.0f, u0, v0);
+    setCorner(quad[4], w, h, u1, v1);
+    setCorner(quad[5], 0.0f, h, u0, v1);
+    submitVertices(quad, 6);
+
+    presentedView.textureId = displayTextureIds[slot];
+    presentedView.textureWidth = width;
+    presentedView.textureHeight = height;
+    presentedView.x = 0;
+    presentedView.y = 0;
+    presentedView.width = width;
+    presentedView.height = height;
+    hasPresentedView = true;
+    displaySlot ^= 1;
+
+    bindFramebuffer(0u);
     return true;
 }
 
@@ -1678,14 +1804,13 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
     {
         if (frameDrawn && !pendingPresentIncomplete)
         {
-            presentedView.textureId = target->textureId;
-            presentedView.textureWidth = target->width;
-            presentedView.textureHeight = target->height;
-            presentedView.x = x;
-            presentedView.y = y;
-            presentedView.width = width;
-            presentedView.height = height;
-            hasPresentedView = true;
+            // 拷到独立的双缓冲显示纹理再交给主线程：
+            // 直接给 target 纹理会和正在渲染的下一帧抢同一张纹理（对角线撕裂式闪烁）。
+            if (!publishToDisplay(*target, x, y, width, height))
+            {
+                presentedView = GsGpuPresentView{};
+                hasPresentedView = false;
+            }
         }
         else
         {

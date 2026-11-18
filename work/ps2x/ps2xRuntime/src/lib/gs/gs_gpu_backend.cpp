@@ -540,7 +540,15 @@ GsGlRenderer::Target *GsGlRenderer::acquireTarget(const GSFrameReg &frame)
         if (slot->fboId != 0u)
             rlUnloadFramebuffer(slot->fboId);
         if (slot->textureId != 0u)
+        {
+            // 正在上屏的纹理被回收时必须立刻失效，否则窗口会引用已删除的 GL 纹理。
+            if (slot->textureId == presentedView.textureId)
+            {
+                presentedView = GsGpuPresentView{};
+                hasPresentedView = false;
+            }
             rlUnloadTexture(slot->textureId);
+        }
         if (slot->scratchFboId != 0u)
             rlUnloadFramebuffer(slot->scratchFboId);
         if (slot->scratchTextureId != 0u)
@@ -1457,7 +1465,9 @@ bool GsGlRenderer::takePresentedTexture(GsGpuPresentView &out)
 {
     if (!hasPresentedView)
         return false;
-    hasPresentedView = false;
+    // 粘滞：窗口 60fps 重绘、游戏 Present 可能更慢。若每次取走就失效，
+    // 没等到新 Present 的窗口帧就会退回 CPU 帧，形成 CPU/GL 交替闪烁。
+    // 这里保留上一张有效 GL 画面，直到新的 Present 覆盖或明确判定不可信。
     out = presentedView;
     return out.textureId != 0u && out.width > 0 && out.height > 0;
 }

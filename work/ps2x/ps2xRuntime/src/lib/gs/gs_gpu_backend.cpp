@@ -42,6 +42,38 @@ namespace
     constexpr int kMaxTargets = 8;
     constexpr int kMaxTextures = 96;
     constexpr int kMaxFrameHeight = 512;
+
+    // [PROBE] PS2X_GS_GPU_PRIMLOG="210,420"：逐图元打印这些 tick 的绘制参数（最多 600 行）。
+    bool shouldPrimLogTick(uint64_t tick)
+    {
+        static const std::vector<uint64_t> ticks = []
+        {
+            std::vector<uint64_t> result;
+            const char *value = std::getenv("PS2X_GS_GPU_PRIMLOG");
+            if (value == nullptr || value[0] == '\0')
+                return result;
+            const std::string spec = value;
+            size_t start = 0u;
+            while (start < spec.size())
+            {
+                const size_t comma = spec.find(',', start);
+                const std::string item = spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                if (!item.empty())
+                    result.push_back(std::strtoull(item.c_str(), nullptr, 0));
+                if (comma == std::string::npos)
+                    break;
+                start = comma + 1u;
+            }
+            return result;
+        }();
+        static uint64_t budget = 600u;
+        if (budget == 0u || ticks.empty())
+            return false;
+        if (std::find(ticks.begin(), ticks.end(), tick) == ticks.end())
+            return false;
+        --budget;
+        return true;
+    }
     // CPU 成品帧（GSCpuBackend::Present）固定按 640 像素行宽输出。
     constexpr int kPresentStride = 640;
 
@@ -857,6 +889,8 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     const int framebufferHeight = target->height;
 
     unsigned int textureId = rlGetTextureIdDefault();
+    int decodedW = 0;
+    int decodedH = 0;
     float useTexture = 0.0f;
     float wrapMode = 0.0f;
     float wrapMinU = 0.0f;
@@ -874,6 +908,8 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
             return;
         }
         textureId = acquireTexture(view, state.linearFilter);
+        decodedW = view.width;
+        decodedH = view.height;
         if (textureId == 0u)
         {
             ++skippedTexture;
@@ -933,6 +969,10 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     int vertexCount = 0;
     const float ofx = static_cast<float>(ctx.xyoffset.ofx >> 4);
     const float ofy = static_cast<float>(ctx.xyoffset.ofy >> 4);
+
+    // [PROBE] PS2X_GS_GPU_PRIMLOG=210,420：逐图元打印指定 tick 的绘制参数。
+    // 用来离线判断"为什么这一帧的 GL 结果是黑的"。
+    const bool primLog = shouldPrimLogTick(batch.tick);
 
     if (isSprite)
     {
@@ -1032,6 +1072,47 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
             if (useTexture > 0.5f)
                 texCoordFor(position, out.u, out.v);
         }
+    }
+
+    if (primLog)
+    {
+        float minX = 1.0e9f, minY = 1.0e9f, maxX = -1.0e9f, maxY = -1.0e9f;
+        float minU = 1.0e9f, minV = 1.0e9f, maxU = -1.0e9f, maxV = -1.0e9f;
+        for (int i = 0; i < vertexCount; ++i)
+        {
+            minX = std::min(minX, vertices[i].x);
+            minY = std::min(minY, vertices[i].y);
+            maxX = std::max(maxX, vertices[i].x);
+            maxY = std::max(maxY, vertices[i].y);
+            minU = std::min(minU, vertices[i].u);
+            minV = std::min(minV, vertices[i].v);
+            maxU = std::max(maxU, vertices[i].u);
+            maxV = std::max(maxV, vertices[i].v);
+        }
+        std::printf("[gpu:prim] tick=%llu fbp=%u fbw=%u psm=%u n=%d sprite=%d "
+                    "scissor=%u,%u-%u,%u ofx=%.0f ofy=%.0f "
+                    "tbp=0x%04x tbw=%u tw=%u th=%u tp=0x%02x tfx=%u tcc=%u "
+                    "tex=%u/%dx%d abe=%u alpha=0x%llx fst=%d "
+                    "pos=[%.1f,%.1f]-[%.1f,%.1f] uv=[%.3f,%.3f]-[%.3f,%.3f] "
+                    "v0=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u)\n",
+                    (unsigned long long)batch.tick, (unsigned)ctx.frame.fbp,
+                    (unsigned)ctx.frame.fbw, (unsigned)ctx.frame.psm,
+                    vertexCount, isSprite ? 1 : 0,
+                    (unsigned)ctx.scissor.x0, (unsigned)ctx.scissor.y0,
+                    (unsigned)ctx.scissor.x1, (unsigned)ctx.scissor.y1,
+                    ofx, ofy,
+                    (unsigned)ctx.tex0.tbp0, (unsigned)ctx.tex0.tbw,
+                    (unsigned)state.textureWidth, (unsigned)state.textureHeight,
+                    (unsigned)ctx.tex0.psm, (unsigned)ctx.tex0.tfx, (unsigned)ctx.tex0.tcc,
+                    textureId, decodedW, decodedH,
+                    (unsigned)state.prim.abe, (unsigned long long)ctx.alpha,
+                    (int)state.prim.fst,
+                    minX, minY, maxX, maxY, minU, minV, maxU, maxV,
+                    batch.vertices[0].x, batch.vertices[0].y, batch.vertices[0].z,
+                    batch.vertices[0].s, batch.vertices[0].t, batch.vertices[0].q,
+                    (unsigned)batch.vertices[0].r, (unsigned)batch.vertices[0].g,
+                    (unsigned)batch.vertices[0].b, (unsigned)batch.vertices[0].a);
+        std::fflush(stdout);
     }
 
     // ---- 提交 GL ----

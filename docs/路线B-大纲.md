@@ -258,6 +258,16 @@ EE 桩直接调用宿主服务，`GuestBuffer` 语义改为 **EE 地址**（`Iop
    CPU 与 GL 实现先套壳接入，逻辑不改；选择方式 `PS2X_GS_BACKEND=cpu|gl|auto`。
 2. **ES2 兼容化**：双版本 shader；去掉手写 VAO 依赖；**Present 改直接上屏**（readback 降为可选调试 dump）；
    检查 `mediump` 精度（坐标/颜色用 `highp`），调色板查表用纹理而非大数组循环。
+   **【进行中 2026-11-18】已完成：shader 双版本、dirty 区回灌、Present 精确匹配 + 直接上屏。**
+   实测（`PS2X_GS_BACKEND=gl PS2X_GS_GPU_DISPLAY=1 PS2X_GS_GPU_PRESENT=1`）：
+   - 开头 190 tick 无 target（还没有图元创建 target），自动回落 CPU 帧；之后 GPU 帧时白时黑，即用户看到的闪烁。
+   - 同 tick 对拍：tick 450 CPU 是蓝底汉化说明、GPU 纯白；570 CPU 有内容、GPU 纯黑；630/660 两边都黑
+     （该黑屏是游戏卡在 OP 之后，CPU 帧也黑，与 GPU 无关）。
+   - `[gpu:gl] drawn=52616`，所有 `skip*` 为 0 → 图元都提交了，问题在纹理/绘制层。
+   - `PS2X_GS_GPU_TEXDUMP=20`：60 张 GL 纹理全是 1024x512、彼此几乎相同，且与 CPU 显示帧逐像素 97% 一致
+     → GPU 侧采样的“纹理”实际就是显示缓冲，纹理来源/键（TBP/TBW/TW/TH 或解码缓存）不可信。
+   - 结论：原型的光栅化本身不可用，不能逐条修；第 2 步剩余工作改为**重写 GL 纹理与 target 层**
+     （GL 自己按 VRAM 版本管理纹理，不复用 CPU 的 DecodedTexture 缓存），再用同 tick 对拍收敛。
 3. **桌面 ES2 构建**：独立构建目录，raylib 用源码 `GRAPHICS_API_OPENGL_ES2`。
    最大风险是 Linux 上 ES2 窗口创建（EGL/GLFW），卡住就停下来记录。
 4. **三方对齐与验收**：CPU / GL33 / ES2 同帧截图，差异列清单逐项收敛；

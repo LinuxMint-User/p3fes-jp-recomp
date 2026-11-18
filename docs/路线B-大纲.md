@@ -124,18 +124,21 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
 2. **真实耗时 / 速率依赖**：音频采样与包络、VSync 与逻辑帧、DMA / CD 吞吐、线程优先级饥饿等。这类只能用逻辑时间与节流去对齐趋势，不追求周期级复刻。
 
 **工程规则**：任何“把真机阻塞操作换成宿主瞬时完成”的路径，都必须在原本会阻塞的位置主动推进调度或时间。具体实现见
-`work/ps2x/ps2xIOP/src/emulator/iop_emulator.cpp` 的 `loadImage()`：模块加载成功后若其 start 新建了线程，补 `kModuleStartSettleCycles = 200'000` 个 IOP 周期再返回。
+`work/ps2x/ps2xIOP/src/emulator/iop_emulator.cpp` 的 `loadImage()`（该模块已在 M0 删除，
+恢复方式见 §10 第 2 步）：模块加载成功后若其 start 新建了线程，补 `kModuleStartSettleCycles = 200'000` 个 IOP 周期再返回。
 
 **后续还会遇到同样问题的地方**：CD 流式读取、ADX / SFD 解码、纹理上传、视频播放。做这些模块时先问一句“真机在这里会阻塞多久、期间谁会跑”，再决定宿主快路径要在哪里让出。
 
-## 10. M0 验收条件实测通过，但工程收尾未完成（2026-11-17）
+## 10. M0：去 IOP 完成（2026-11-18）
 
-**状态：M0 进行中，未完成。** 里程碑内容是“删掉 ps2xIOP”，目前只做到“不加载 IRX、IOP 空转”，
-解释器/传输/SPU2 模型仍随产物编译并运行。下表与结论只证明验收条件达成，不代表 M0 关闭。
+**状态：M0 已完成。** 产物不含 IOP 解释器/IRX 加载器/SIF-DMA 模拟/SPU2 模型，
+所有 SIF RPC 由宿主服务应答，游戏正常进标题 → episode 界面并切换焦点。
 
-**做法**：`run_user.sh` 里 `export PS2X_SKIP_IRX=1`，所有 `sceSifLoadModule` 都直接返回成功但不加载；
-`sceSdRemote` 不再转发到 IOP，只走宿主桩。
-新增宿主服务 `criadxi`（[criadxi.cpp](../work/ps2x/ps2xIOP/src/modules/criadxi.cpp)）接管 sid `0x90000200`。
+下文的“跳过 IRX”是 2026-11-17 的中间形态，仅作历史记录；当时解释器/传输/SPU2 模型
+仍随产物编译并运行，所以那一轮不能算 M0 关闭。
+
+**历史做法（2026-11-17）**：`run_user.sh` 里 `export PS2X_SKIP_IRX=1`，所有 `sceSifLoadModule`
+都直接返回成功但不加载；`sceSdRemote` 不转发到 IOP。该开关已在第 4 步删除。
 
 **结果**：15 个 IRX 全部跳过，`DTX_Create` / `SJX_Init` 零报错，游戏正常进标题 → episode 界面并切换焦点，
 和加载真实 IRX 时无可感知差异（音频除外，M0 不要求声音）。
@@ -151,9 +154,12 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
 | `0x403/0x409/0x40a` | 无返回 | void |
 | `0x40c` | `0` | |
 
-**尚未完成**：ps2xIOP 只是“跳过加载”，没有物理删除；调试探针（`[Audio*]`、`[ioprpc:sdr]`、`[spu2]` 等）仍在树里，收尾时清理。
+**现行做法（2026-11-18）**：无 IRX，无环境开关。`sceSifLoadModule` 只登记模块名；
+SIF RPC 按 SID 直接路由到宿主服务（`dbcman` / `libsd` / `criadxi` / `mcserv`）；
+`sceSifAllocIopHeap` 从独立 2MB `IopHeap` 镜像分配。调试探针已清理，
+只保留 `[sif:route]`（每个 SID 一条）与 `[sif:alloc-iop-heap]` 作为常规证据。
 
-### M0 剩余工作清单（按依赖顺序，做完一项勾一项）
+### M0 收尾工作清单（5 项全部完成，2026-11-18）
 
 - [x] **1. EE 侧 RPC 直连宿主**（2026-11-17 完成）
       `IopSubsystem::handleRpc` 改为已知 SID 的宿主服务优先直连，不再先走 IOP 模拟器；
@@ -175,13 +181,21 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
       **最终选择的地址方案**：不把 IOP 堆搬到 EE 内存，而是保留一块独立的 2MB IOP 地址镜像
       （`IopHeap`）。这样 `sceSifAllocIopHeap` 与 `sceSifSetDma` 的现有语义完全不变，
       SIF 通路留到后续单独拆。此前"划进 EE 内存"的设想已验证会导致黑屏，不再采用。
-- [ ] **3. 清理调试探针**
-      删除 `[Audio*]`、`[ioprpc:sdr*]`、`[sif:iopresult]`、`[spu2]`、`[dma]`、`[io:data]`、`[sndpost]` 等打印，
-      保留宿主逻辑（`criadxi`、音频桩、探针之外的代码）。
-- [ ] **4. 去掉 `PS2X_SKIP_IRX` / `PS2X_SKIP_AUDIO` 开关**
-      没有加载器后开关失去意义，`run_user.sh` 一并清理。
-- [ ] **5. 重新验收 M0**
-      不加载任何 IRX、产物无 IOP 模拟器，游戏仍能进标题 → episode 界面并切换焦点。
+- [x] **3. 清理调试探针**（2026-11-18 完成）
+      删除 `[Audio*]`、`[audiodump]`、`[sif:hist]`、`[sif:desc]`、`[sif:big]`、`[sif:dma]`、
+      `[sif:callrpc]`、`[rpc:payload]`、`[sif:iopresult]`、`[rpc-sample]`、`[sif:bind]`、
+      `[iop->ee]`、`[criadxi]`、`[mcserv]` 以及它们附属的统计表/签名表/AUDIODUMP 落盘逻辑；
+      同时删掉只服务于这些打印的 `PS2X_ENABLE_IOP_RPC_TRACE` 选项。行为不变（提交 7a97df7、673c8b2）。
+      保留 `[sif:route]`（每个 SID 首次出现一条）与 `[sif:alloc-iop-heap]`（每次分配一条）作为常规证据。
+- [x] **4. 去掉 `PS2X_SKIP_IRX` / `PS2X_SKIP_AUDIO` 开关**（2026-11-18 完成）
+      `run_user.sh` 删除 `PS2X_SKIP_IRX`、`PS2X_AUDIODUMP`；`Audio.cpp` 删除旁路判断，
+      libsd 命令固定转发到宿主 libsd 服务（提交 71253f5）。
+- [x] **5. 重新验收 M0**（2026-11-18 完成）
+      **实测**（日志 `/tmp/run_user.log`，13:06:22 → 13:08:15，`exit 0`）：
+      `[sif:route]` 三条全部命中（`0x80001300 -> dbcman`、`0x80000701 -> libsd`、`0x90000200 -> criadxi`）；
+      IOP 堆 4 次分配全部 64 对齐（`0x120000` / `0x1208d0` / `0x161910` / `0x1621e0`）；
+      `[Audio]` / `[rpc-sample]` / `[sif:hist]` 等探针为 0 行；无 panic，正常关闭窗口。
+      游戏进标题 → episode 界面并可切换焦点，与第 2 步前无可感知差异。
 
 **红线**：这 5 步里任何一步都不允许回到路线 A（修 IOP 解释器、让真实 IRX 跑对、补 SPU2/DMA/中断语义、对齐硬件时序）。
 若遇到必须碰 IOP 才能解决的问题，停下来记录并询问，不要自行展开。

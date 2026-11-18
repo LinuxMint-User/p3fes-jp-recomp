@@ -1243,6 +1243,62 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     target->drewSincePresent = true;
     ++target->drawCount;
 
+    // [PROBE] PS2X_GS_GPU_PIXTRACE="tick,x,y"：图元提交后立刻读回该像素，
+    // 区分"没画进去"和"画进去后被覆盖/混合成黑"。
+    {
+        static const char *spec = std::getenv("PS2X_GS_GPU_PIXTRACE");
+        static const bool enabled = (spec != nullptr && spec[0] != '\0');
+        static const uint64_t traceTick = enabled ? std::strtoull(spec, nullptr, 0) : 0u;
+        static int traceX = 0;
+        static int traceY = 0;
+        static bool parsed = false;
+        static int budget = 16;
+        if (enabled && !parsed)
+        {
+            parsed = true;
+            const char *comma1 = std::strchr(spec, ',');
+            const char *comma2 = (comma1 != nullptr) ? std::strchr(comma1 + 1, ',') : nullptr;
+            if (comma1 != nullptr && comma2 != nullptr)
+            {
+                traceX = std::atoi(comma1 + 1);
+                traceY = std::atoi(comma2 + 1);
+            }
+        }
+        float tMinX = vertices[0].x;
+        float tMaxX = tMinX;
+        float tMinY = vertices[0].y;
+        float tMaxY = tMinY;
+        for (int i = 1; i < vertexCount; ++i)
+        {
+            tMinX = std::min(tMinX, vertices[i].x);
+            tMaxX = std::max(tMaxX, vertices[i].x);
+            tMinY = std::min(tMinY, vertices[i].y);
+            tMaxY = std::max(tMaxY, vertices[i].y);
+        }
+        if (enabled && budget > 0 && batch.tick == traceTick &&
+            (float)traceX >= tMinX && (float)traceX <= tMaxX &&
+            (float)traceY >= tMinY && (float)traceY <= tMaxY)
+        {
+            void *pixels = rlReadTexturePixels(target->textureId, target->width, target->height,
+                                               RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+            if (pixels != nullptr)
+            {
+                const auto *bytes = static_cast<const uint8_t *>(pixels);
+                const size_t offset = (static_cast<size_t>(traceY) * static_cast<size_t>(target->width) +
+                                       static_cast<size_t>(traceX)) * 4u;
+                std::printf("[gpu:pix] tick=%llu px=(%d,%d) rgba=%u,%u,%u,%u sprite=%d tme=%d abe=%d tbp=0x%04x\n",
+                            (unsigned long long)batch.tick, traceX, traceY,
+                            (unsigned)bytes[offset + 0u], (unsigned)bytes[offset + 1u],
+                            (unsigned)bytes[offset + 2u], (unsigned)bytes[offset + 3u],
+                            isSprite ? 1 : 0, state.prim.tme ? 1 : 0, state.prim.abe ? 1 : 0,
+                            (unsigned)ctx.tex0.tbp0);
+                std::fflush(stdout);
+                MemFree(pixels);
+                --budget;
+            }
+        }
+    }
+
     ++drawnPrimitives;
 
     if (verbose)

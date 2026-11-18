@@ -2947,7 +2947,7 @@ void PS2Runtime::run()
             static int screenDumpCount = 0;
             static int screenFrameCounter = 0;
             ++screenFrameCounter;
-            if (screenDumpCount < 12 && (screenFrameCounter % 25) == 0)
+            if (screenDumpCount < 20 && (screenFrameCounter % 60) == 0)
             {
                 Image shot = LoadImageFromScreen();
                 if (shot.data != nullptr)

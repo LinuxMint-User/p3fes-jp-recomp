@@ -2942,6 +2942,30 @@ void PS2Runtime::run()
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);
         }
+        // [PROBE] 抓"窗口自己"的最终画面（后台缓冲），这是用户真正看到的东西。
+        {
+            static int screenDumpCount = 0;
+            static int screenFrameCounter = 0;
+            ++screenFrameCounter;
+            if (screenDumpCount < 12 && (screenFrameCounter % 25) == 0)
+            {
+                Image shot = LoadImageFromScreen();
+                if (shot.data != nullptr)
+                {
+                    char shotPath[96];
+                    std::snprintf(shotPath, sizeof(shotPath), "/tmp/ps2x_screen_%d.png", screenDumpCount);
+                    ExportImage(shot, shotPath);
+                    UnloadImage(shot);
+                    RUNTIME_LOG("[gpu:screen] dump=" << shotPath
+                                                     << " gpu=" << (hasGpuView ? 1 : 0)
+                                                     << " tex=" << gpuView.textureId
+                                                     << " view=" << gpuView.width << "x" << gpuView.height
+                                                     << " dst=" << static_cast<int>(dstRect.width) << "x"
+                                                     << static_cast<int>(dstRect.height) << std::endl);
+                    ++screenDumpCount;
+                }
+            }
+        }
         EndDrawing();
 
         if (WindowShouldClose())

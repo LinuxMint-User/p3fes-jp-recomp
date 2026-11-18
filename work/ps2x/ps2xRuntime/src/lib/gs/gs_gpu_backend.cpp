@@ -900,20 +900,20 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     const float texWidth = static_cast<float>(std::max<uint16_t>(state.textureWidth, 1u));
     const float texHeight = static_cast<float>(std::max<uint16_t>(state.textureHeight, 1u));
 
-    auto texCoordFor = [&](const GSVertex &vertex, float &u, float &v, float &w)
+    auto texCoordFor = [&](const GSVertex &vertex, float &u, float &v)
     {
         if (state.prim.fst)
         {
             u = static_cast<float>(vertex.u >> 4) / texWidth;
             v = static_cast<float>(vertex.v >> 4) / texHeight;
-            w = 1.0f;
         }
         else
         {
+            // STQ：GS 的纹理坐标是 S/Q、T/Q（与 CPU 光栅化一致）。
+            // 曾经把 s/t 原样送进 shader，等于只采样纹理左上角 1/q 的区域。
             const float q = (std::fabs(vertex.q) > 1.0e-8f) ? std::fabs(vertex.q) : 1.0f;
-            u = vertex.s;
-            v = vertex.t;
-            w = q;
+            u = vertex.s / q;
+            v = vertex.t / q;
         }
     };
 
@@ -1018,7 +1018,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
             out.u = 0.0f;
             out.v = 0.0f;
             if (useTexture > 0.5f)
-                texCoordFor(position, out.u, out.v, out.w);
+                texCoordFor(position, out.u, out.v);
         }
     }
 

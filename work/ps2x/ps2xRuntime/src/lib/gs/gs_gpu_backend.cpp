@@ -317,6 +317,8 @@ struct GsGlRenderer
         uint64_t lastUse = 0u;
         // [PROBE] 自上次 Present 以来是否有图元画进这个 target。
         bool drewSincePresent = false;
+        // [PROBE] 累计画进这个 target 的图元数。
+        uint64_t drawCount = 0u;
     };
 
     struct TextureEntry
@@ -870,7 +872,9 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
 
     // GS 语义混合：(A - B) * C >> 7 + D。所有 ALPHA 组合都能在 shader 里表达，
     // 目标色由渲染线程先复制到 scratch 纹理，因此不再需要固定功能混合。
-    const bool blendEnable = state.prim.abe;
+    // [EXPERIMENT] PS2X_GS_GPU_NOBLEND=1：强制关闭混合，用来区分"没画"和"混合算成黑的"。
+    static const bool s_forceNoBlend = envFlag("PS2X_GS_GPU_NOBLEND");
+    const bool blendEnable = state.prim.abe && !s_forceNoBlend;
     const uint64_t alphaReg = ctx.alpha;
     const uint32_t asel = static_cast<uint32_t>(alphaReg & 3u);
     const uint32_t bsel = static_cast<uint32_t>((alphaReg >> 2u) & 3u);
@@ -1095,10 +1099,11 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                     "scissor=%u,%u-%u,%u ofx=%.0f ofy=%.0f "
                     "tbp=0x%04x tbw=%u tw=%u th=%u tp=0x%02x tfx=%u tcc=%u tme=%d "
                     "test=0x%llx fbmsk=0x%x "
-                    "tex=%u/%dx%d abe=%u alpha=0x%llx fst=%d "
+                    "tex=%u/%dx%d abe=%u alpha=0x%llx fst=%d iip=%d "
                     "pos=[%.1f,%.1f]-[%.1f,%.1f] uv=[%.3f,%.3f]-[%.3f,%.3f] "
                     "v0=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
-                    "v1=(%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u)\n",
+                    "v1=(%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
+                    "v2=(%.1f,%.1f rgba=%u,%u,%u,%u)\n",
                     (unsigned long long)batch.tick, (unsigned)ctx.frame.fbp,
                     (unsigned)ctx.frame.fbw, (unsigned)ctx.frame.psm,
                     vertexCount, isSprite ? 1 : 0,
@@ -1112,7 +1117,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                     (unsigned long long)ctx.test, (unsigned)ctx.frame.fbmsk,
                     textureId, decodedW, decodedH,
                     (unsigned)state.prim.abe, (unsigned long long)ctx.alpha,
-                    (int)state.prim.fst,
+                    (int)state.prim.fst, (int)state.prim.iip,
                     minX, minY, maxX, maxY, minU, minV, maxU, maxV,
                     batch.vertices[0].x, batch.vertices[0].y, batch.vertices[0].z,
                     batch.vertices[0].s, batch.vertices[0].t, batch.vertices[0].q,
@@ -1121,7 +1126,10 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                     batch.vertices[1].x, batch.vertices[1].y,
                     batch.vertices[1].s, batch.vertices[1].t, batch.vertices[1].q,
                     (unsigned)batch.vertices[1].r, (unsigned)batch.vertices[1].g,
-                    (unsigned)batch.vertices[1].b, (unsigned)batch.vertices[1].a);
+                    (unsigned)batch.vertices[1].b, (unsigned)batch.vertices[1].a,
+                    batch.vertices[2].x, batch.vertices[2].y,
+                    (unsigned)batch.vertices[2].r, (unsigned)batch.vertices[2].g,
+                    (unsigned)batch.vertices[2].b, (unsigned)batch.vertices[2].a);
         std::fflush(stdout);
     }
 
@@ -1233,6 +1241,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     submitVertices(vertices, vertexCount);
     frameDrawn = true;
     target->drewSincePresent = true;
+    ++target->drawCount;
 
     ++drawnPrimitives;
 
@@ -1564,7 +1573,8 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
                       ",fbw=" + std::to_string(entry.fbw) +
                       ",psm=" + std::to_string(static_cast<int>(entry.psm)) +
                       "," + std::to_string(entry.width) + "x" + std::to_string(entry.height) +
-                      ",drew=" + (entry.drewSincePresent ? "1" : "0") + "}";
+                      ",drew=" + (entry.drewSincePresent ? "1" : "0") +
+                      ",n=" + std::to_string(entry.drawCount) + "}";
         entry.drewSincePresent = false;
     }
 

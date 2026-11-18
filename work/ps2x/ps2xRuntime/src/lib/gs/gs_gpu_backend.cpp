@@ -1822,8 +1822,9 @@ void GsGlRenderer::endCommands()
     rlColorMask(true, true, true, true);
     rlActiveTextureSlot(0);
     rlDisableTexture();
-    rlDisableFramebuffer();
-    currentTargetId = 0u;
+    // 必须无条件解绑：rlDisableFramebuffer 走 rlgl 缓存，缓存一旦失真就会把
+    // 主线程的窗口绘制也画进这张 target（并形成自采样），表现为"窗口看不到内容"。
+    bindFramebuffer(0u);
     rlViewport(0, 0, rlGetFramebufferWidth(), rlGetFramebufferHeight());
     rlDisableScissorTest();
     rlDisableColorBlend();

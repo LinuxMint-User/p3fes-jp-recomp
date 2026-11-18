@@ -815,25 +815,21 @@ bool GsGlRenderer::copyTargetRegion(Target &target, int x, int y, int width, int
 
 void GsGlRenderer::submitVertices(const GlVertex *vertices, int count)
 {
+    const auto stride = static_cast<int>(sizeof(GlVertex));
     rlUpdateVertexBuffer(vboId, vertices, count * static_cast<int>(sizeof(GlVertex)), 0);
+    // 不用 rlEnableVertexArray/rlDisableVertexArray：rlgl 对 VAO 也做了缓存，
+    // 一旦缓存与真实绑定不同步，这里就会在错误的 VAO 上绘制（没有任何 GL 错误，但画不出东西）。
     if (useVao)
-    {
-        rlEnableVertexArray(vaoId);
-    }
-    else
-    {
-        const auto stride = static_cast<int>(sizeof(GlVertex));
-        rlEnableVertexBuffer(vboId);
-        rlSetVertexAttribute(static_cast<unsigned int>(attrPosition), 3, RL_FLOAT, false, stride, 0);
-        rlSetVertexAttribute(static_cast<unsigned int>(attrColor), 4, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, r)));
-        rlSetVertexAttribute(static_cast<unsigned int>(attrTexCoord), 3, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, u)));
-        rlEnableVertexAttribute(static_cast<unsigned int>(attrPosition));
-        rlEnableVertexAttribute(static_cast<unsigned int>(attrColor));
-        rlEnableVertexAttribute(static_cast<unsigned int>(attrTexCoord));
-    }
+        glBindVertexArray(vaoId);
+    rlSetVertexAttribute(static_cast<unsigned int>(attrPosition), 3, RL_FLOAT, false, stride, 0);
+    rlSetVertexAttribute(static_cast<unsigned int>(attrColor), 4, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, r)));
+    rlSetVertexAttribute(static_cast<unsigned int>(attrTexCoord), 3, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, u)));
+    rlEnableVertexAttribute(static_cast<unsigned int>(attrPosition));
+    rlEnableVertexAttribute(static_cast<unsigned int>(attrColor));
+    rlEnableVertexAttribute(static_cast<unsigned int>(attrTexCoord));
     rlDrawVertexArray(0, count);
     if (useVao)
-        rlDisableVertexArray();
+        glBindVertexArray(0);
 }
 
 void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
@@ -1271,6 +1267,11 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
             GLint scissor[4] = {0, 0, 0, 0};
             GLboolean mask[4] = {0, 0, 0, 0};
             GLint attrEnabled[3] = {0, 0, 0};
+            GLint boundVbo = 0;
+            GLint prevVao = 0;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
+            glBindVertexArray(useVao ? vaoId : 0u);
+            glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &boundVbo);
             glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
             glGetIntegerv(GL_CURRENT_PROGRAM, &program);
             glGetIntegerv(GL_VIEWPORT, viewport);
@@ -1279,14 +1280,16 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
             glGetVertexAttribiv(static_cast<GLuint>(attrPosition), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[0]);
             glGetVertexAttribiv(static_cast<GLuint>(attrColor), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[1]);
             glGetVertexAttribiv(static_cast<GLuint>(attrTexCoord), GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled[2]);
+            glBindVertexArray(prevVao);
             std::printf("[gpu:state] tick=%llu expectFbo=%u fbo=%d prog=%d(sid=%u) vp=%d,%d,%d,%d scissor=%d,%d,%d,%d "
-                        "mask=%d%d%d%d blend=%d depth=%d attr=%d%d%d err=%u sprite=%d n=%d\n",
+                        "mask=%d%d%d%d blend=%d depth=%d attr=%d%d%d vao=%u/%d vbo=%d err=%u sprite=%d n=%d\n",
                         (unsigned long long)batch.tick, target->fboId, (int)fbo, (int)program, shaderId,
                         viewport[0], viewport[1], viewport[2], viewport[3],
                         scissor[0], scissor[1], scissor[2], scissor[3],
                         mask[0], mask[1], mask[2], mask[3],
                         glIsEnabled(GL_BLEND), glIsEnabled(GL_DEPTH_TEST),
                         attrEnabled[0], attrEnabled[1], attrEnabled[2],
+                        vaoId, prevVao, boundVbo,
                         glGetError(), isSprite ? 1 : 0, vertexCount);
             std::fflush(stdout);
         }

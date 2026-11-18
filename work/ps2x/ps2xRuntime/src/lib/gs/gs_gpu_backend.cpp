@@ -283,6 +283,9 @@ struct GsGlRenderer
         int width = 0;
         int height = 0;
         uint64_t lastUse = 0u;
+        // 自上次 Present 以来是否被 GS 图元/clear 写过。
+        // 没写过的 target 不能作为显示源（例如 OP 视频：画面走 VRAM 传输，不经过 GS 图元）。
+        bool drawnSincePresent = false;
     };
 
     struct TextureEntry
@@ -371,6 +374,7 @@ struct GsGlRenderer
     uint32_t pendingPresentWidth = 0u;
     uint32_t pendingPresentHeight = 0u;
     uint64_t pendingPresentTick = 0u;
+    bool pendingPresentIncomplete = false;
     uint64_t presentDumpInterval = 30u;
     uint64_t presentDumpLimit = 60u;
     uint64_t presentDumps = 0u;
@@ -390,7 +394,7 @@ struct GsGlRenderer
     void dumpTargets(uint64_t tick);
     void syncDirtyRegions(const std::vector<GsDirtyRegion> &regions);
     void storePresent(const GSFrameReg &frame, uint32_t originX, uint32_t originY,
-                      uint32_t width, uint32_t height, uint64_t tick);
+                      uint32_t width, uint32_t height, uint64_t tick, bool incomplete);
     void dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels);
     bool takePresentedTexture(GsGpuPresentView &out);
     void endCommands();
@@ -556,6 +560,7 @@ GsGlRenderer::Target *GsGlRenderer::acquireTarget(const GSFrameReg &frame)
     slot->width = width;
     slot->height = height;
     slot->lastUse = ++clock;
+    slot->drawnSincePresent = false;
 
     slot->textureId = rlLoadTexture(nullptr, width, height, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
     if (slot->textureId == 0u)
@@ -793,10 +798,10 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
         return;
     }
 
+    // 没有深度附件：ZALWAYS 直接画；ZGEQUAL/ZGREATER 无法测试，但比丢弃更接近结果
+    // （2D UI 的 z 通常恒定，等价于总是通过）。ZNEVER 与 CPU 一样整块丢弃。
     const uint32_t ztest = static_cast<uint32_t>((ctx.test >> 17u) & 3u);
     if (ztest == 0u)
-        return; // CPU 会丢弃全部像素，等价于不画
-    if (ztest != 1u)
     {
         ++skippedZtest;
         return;
@@ -1128,6 +1133,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     rlSetUniform(locTexture, &samplerUnit, RL_SHADER_UNIFORM_SAMPLER2D, 1);
 
     submitVertices(vertices, vertexCount);
+    target->drawnSincePresent = true;
 
     ++drawnPrimitives;
 
@@ -1187,6 +1193,7 @@ void GsGlRenderer::clearTarget(const GSContext &context, uint32_t rgba)
     rlClearScreenBuffers();
     rlColorMask(true, true, true, true);
     rlDisableScissorTest();
+    target->drawnSincePresent = true;
 }
 
 void GsGlRenderer::dumpTargets(uint64_t tick)
@@ -1306,7 +1313,7 @@ void GsGlRenderer::syncDirtyRegions(const std::vector<GsDirtyRegion> &regions)
 }
 
 void GsGlRenderer::storePresent(const GSFrameReg &frame, uint32_t originX, uint32_t originY,
-                                uint32_t width, uint32_t height, uint64_t tick)
+                                uint32_t width, uint32_t height, uint64_t tick, bool incomplete)
 {
     if ((!dumpPresent && !displayPresent) || width == 0u || height == 0u)
         return;
@@ -1317,6 +1324,7 @@ void GsGlRenderer::storePresent(const GSFrameReg &frame, uint32_t originX, uint3
     pendingPresentWidth = width;
     pendingPresentHeight = height;
     pendingPresentTick = tick;
+    pendingPresentIncomplete = incomplete;
 }
 
 // 与 CPU 的 /tmp/ps2x_frame_<tick>.png 同 tick、同裁剪、同朝向。
@@ -1358,14 +1366,25 @@ void GsGlRenderer::dumpPresentedFrame(const std::vector<uint8_t> *cpuPixels)
     // 直接上屏：只记录纹理与区域，主线程绘制时直接采样这张 GL 纹理。
     if (displayPresent)
     {
-        presentedView.textureId = target->textureId;
-        presentedView.textureWidth = target->width;
-        presentedView.textureHeight = target->height;
-        presentedView.x = x;
-        presentedView.y = y;
-        presentedView.width = width;
-        presentedView.height = height;
-        hasPresentedView = true;
+        if (target->drawnSincePresent && !pendingPresentIncomplete)
+        {
+            presentedView.textureId = target->textureId;
+            presentedView.textureWidth = target->width;
+            presentedView.textureHeight = target->height;
+            presentedView.x = x;
+            presentedView.y = y;
+            presentedView.width = width;
+            presentedView.height = height;
+            hasPresentedView = true;
+        }
+        else
+        {
+            // 这一次显示的缓冲不是 GS 图元画出来的（OP 视频、DMA 传输等只改 VRAM）。
+            // GL 影子里没有对应内容，交回 CPU 帧，避免黑屏/闪烁。
+            presentedView = GsGpuPresentView{};
+            hasPresentedView = false;
+        }
+        target->drawnSincePresent = false;
     }
 
     const bool wantPng = dumpPresent && presentDumps < presentDumpLimit &&
@@ -1499,6 +1518,7 @@ void GSGpuBackend::Initialize(uint8_t *vram, uint32_t vramSize)
 void GSGpuBackend::Reset()
 {
     m_recordedPrimitives = 0u;
+    m_frameDropped = false;
     m_cpu->Reset();
 }
 
@@ -1540,6 +1560,11 @@ void GSGpuBackend::Enqueue(Command &&command)
     {
         // 丢弃积压：CPU 后端仍是权威像素来源，画面不受影响。
         m_queue.clear();
+        m_frameDropped = true;
+        ++m_droppedFrames;
+        // Present 本身如果撞上溢出，之前画的东西也已经丢了，必须标记为不完整。
+        if (command.kind == Command::Kind::Present)
+            command.presentIncomplete = true;
     }
     m_queue.push_back(std::move(command));
 }
@@ -1592,7 +1617,8 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
                 // 放到循环结束后再读，FBO 已经推进到更晚的画面了。
                 m_gl->storePresent(command.presentFrame, command.presentOriginX,
                                    command.presentOriginY, command.presentWidth,
-                                   command.presentHeight, command.presentTick);
+                                   command.presentHeight, command.presentTick,
+                                   command.presentIncomplete);
                 m_gl->endCommands();
                 m_gl->dumpPresentedFrame(&command.presentCpuPixels);
                 break;
@@ -1620,6 +1646,7 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
                                           << " skipTarget=" << m_gl->skippedTarget
                                           << " present=" << m_gl->presentDumps
                                           << " dumps=" << m_gl->dumpedTicks
+                                          << " drops=" << m_droppedFrames
                                           << std::endl);
         }
     }
@@ -1708,6 +1735,8 @@ PresentationFrame GSGpuBackend::Present(const GSPresentationRequest &request)
         command.presentWidth = frame.width;
         command.presentHeight = frame.height;
         command.presentTick = request.vsyncTick;
+        command.presentIncomplete = m_frameDropped;
+        m_frameDropped = false;
         command.dirty = TakeDirtyRegions();
         if (s_dumpPresent)
             command.presentCpuPixels = frame.pixels;

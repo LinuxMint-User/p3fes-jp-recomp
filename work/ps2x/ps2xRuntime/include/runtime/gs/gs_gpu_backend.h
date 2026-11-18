@@ -74,6 +74,8 @@ public:
         uint32_t presentWidth = 0u;
         uint32_t presentHeight = 0u;
         uint64_t presentTick = 0u;
+        // 本帧有命令因队列溢出被丢弃：GL 帧不完整，不能上屏。
+        bool presentIncomplete = false;
         // 本帧之前累积的 VRAM 脏区，在消费命令时按顺序回灌到 GL target。
         std::vector<GsDirtyRegion> dirty;
         // 对拍用：CPU 权威成品帧，和 GPU 帧在同一时刻、同一命令里写出。
@@ -131,6 +133,10 @@ private:
     std::mutex m_queueMutex;
     std::deque<Command> m_queue;
     std::deque<Command> m_renderQueue;
+    // 自上次 Present 以来是否发生过队列溢出（丢命令）。
+    bool m_frameDropped = false;
+    // 队列溢出的次数（诊断用）。
+    uint64_t m_droppedFrames = 0u;
     std::mutex m_dirtyMutex;
     std::vector<GsDirtyRegion> m_dirtyRegions;
 };

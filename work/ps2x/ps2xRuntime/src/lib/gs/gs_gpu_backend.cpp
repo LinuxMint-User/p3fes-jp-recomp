@@ -434,6 +434,10 @@ struct GsGlRenderer
     // 之后 rlEnableFramebuffer 会被缓存判成"已绑定"而跳过，所有绘制就落到了默认帧缓冲上。
     // 每次这些调用之后必须回到 0，强制让缓存与真实绑定对齐。
     void resyncFramebufferBinding();
+    // 统一的无条件 FBO 绑定：不参与 rlgl 的 currentFbo 缓存。
+    // 排查过程中已两次证实"缓存说已绑定、实际不是"会导致整帧画到错误目标上，
+    // 而一次 glBindFramebuffer 的开销远小于一整帧丢失。
+    void bindFramebuffer(unsigned int framebufferId);
     unsigned int acquireTexture(const GSCpuBackend::GpuTextureView &view, bool linear);
     bool ensureScratch(Target &target);
     bool copyTargetRegion(Target &target, int x, int y, int width, int height);
@@ -561,8 +565,13 @@ bool GsGlRenderer::init()
 
 void GsGlRenderer::resyncFramebufferBinding()
 {
-    rlEnableFramebuffer(0);
-    currentTargetId = 0u;
+    bindFramebuffer(0u);
+}
+
+void GsGlRenderer::bindFramebuffer(unsigned int framebufferId)
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, framebufferId);
+    currentTargetId = framebufferId;
 }
 
 GsGlRenderer::Target *GsGlRenderer::acquireTarget(const GSFrameReg &frame)
@@ -766,7 +775,7 @@ bool GsGlRenderer::copyTargetRegion(Target &target, int x, int y, int width, int
     if (!ensureScratch(target))
         return false;
 
-    rlEnableFramebuffer(target.scratchFboId);
+    bindFramebuffer(target.scratchFboId);
     currentTargetId = target.scratchFboId;
     rlViewport(x, y, width, height);
     rlDisableScissorTest();
@@ -1180,11 +1189,8 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
             useDstTexture = copyTargetRegion(*target, bx0, by0, bx1 - bx0, by1 - by0);
     }
 
-    if (target->fboId != currentTargetId)
-    {
-        rlEnableFramebuffer(target->fboId);
-        currentTargetId = target->fboId;
-    }
+    bindFramebuffer(target->fboId);
+    currentTargetId = target->fboId;
     rlViewport(0, 0, framebufferWidth, framebufferHeight);
     rlEnableScissorTest();
     rlScissor(ctx.scissor.x0, ctx.scissor.y0,
@@ -1467,11 +1473,8 @@ void GsGlRenderer::clearTarget(const GSContext &context, uint32_t rgba)
     Target *target = acquireTarget(context.frame);
     if (target == nullptr)
         return;
-    if (target->fboId != currentTargetId)
-    {
-        rlEnableFramebuffer(target->fboId);
-        currentTargetId = target->fboId;
-    }
+    bindFramebuffer(target->fboId);
+    currentTargetId = target->fboId;
     rlViewport(0, 0, target->width, target->height);
     rlEnableScissorTest();
     rlScissor(context.scissor.x0, context.scissor.y0,

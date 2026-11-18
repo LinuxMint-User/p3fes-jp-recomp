@@ -159,8 +159,14 @@ uniform vec4 uBlend;       // x=asel y=bsel z=csel w=dsel
 uniform float uPabe;
 uniform float uFixAlpha;   // ALPHA.FIX / 255
 uniform vec2 uFbSize;
+uniform vec4 uForceColor;  // a<0 表示关闭；[PROBE] PS2X_GS_GPU_TESTCOLOR 用
 void main()
 {
+    if (uForceColor.a >= 0.0)
+    {
+        GS_FRAG = vec4(uForceColor.rgb, 1.0);
+        return;
+    }
     if (uCopyMode > 0.5)
     {
         GS_FRAG = GS_TEX(uTexture, vTexCoord);
@@ -370,6 +376,7 @@ struct GsGlRenderer
     int locPabe = -1;
     int locFixAlpha = -1;
     int locFbSize = -1;
+    int locForceColor = -1;
 
     std::vector<Target> targets;
     std::vector<TextureEntry> textures;
@@ -505,6 +512,7 @@ bool GsGlRenderer::init()
     locPabe = rlGetLocationUniform(shaderId, "uPabe");
     locFixAlpha = rlGetLocationUniform(shaderId, "uFixAlpha");
     locFbSize = rlGetLocationUniform(shaderId, "uFbSize");
+    locForceColor = rlGetLocationUniform(shaderId, "uForceColor");
 
     // 属性/uniform 位置必须是有效的，否则会出现"画了但全是黑/全错"的静默故障。
     RUNTIME_LOG("[gpu:gl] locations attr=" << attrPosition << "," << attrColor << "," << attrTexCoord
@@ -1238,6 +1246,11 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
     const float fbSize[2] = {static_cast<float>(framebufferWidth),
                              static_cast<float>(framebufferHeight)};
     rlSetUniform(locFbSize, fbSize, RL_SHADER_UNIFORM_VEC2, 1);
+    // [PROBE] PS2X_GS_GPU_TESTCOLOR=1：让片元着色器直接输出常量色，
+    // 用于区分"光栅化管线坏了"与"着色器把颜色算没了"。
+    static const bool testColor = envFlag("PS2X_GS_GPU_TESTCOLOR");
+    const float forceColor[4] = {1.0f, 0.0f, 0.0f, testColor ? 1.0f : -1.0f};
+    rlSetUniform(locForceColor, forceColor, RL_SHADER_UNIFORM_VEC4, 1);
 
     rlActiveTextureSlot(1);
     rlEnableTexture(useDstTexture ? target->scratchTextureId : rlGetTextureIdDefault());
@@ -1352,12 +1365,33 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                 const auto *bytes = static_cast<const uint8_t *>(pixels);
                 const size_t offset = (static_cast<size_t>(traceY) * static_cast<size_t>(target->width) +
                                        static_cast<size_t>(traceX)) * 4u;
-                std::printf("[gpu:pix] tick=%llu px=(%d,%d) rgba=%u,%u,%u,%u sprite=%d tme=%d abe=%d tbp=0x%04x\n",
+                // [PROBE] 同时读回本次图元的前三个顶点与片元相关 uniform，
+                // 用于区分"顶点色/属性读错"与"着色器把颜色算没了"。
+                GlVertex vtx[3] = {};
+                GLint prevVao2 = 0;
+                glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao2);
+                glBindVertexArray(useVao ? vaoId : 0u);
+                glBindBuffer(GL_ARRAY_BUFFER, vboId);
+                glGetBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(sizeof(GlVertex) * 3u), vtx);
+                glBindVertexArray(prevVao2);
+                GLfloat atest[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                GLfloat useDstU = -1.0f;
+                GLfloat forceAlphaU = -1.0f;
+                glGetUniformfv(shaderId, locAlphaTest, atest);
+                glGetUniformfv(shaderId, locUseDst, &useDstU);
+                glGetUniformfv(shaderId, locForceAlpha, &forceAlphaU);
+                std::printf("[gpu:pix] tick=%llu px=(%d,%d) rgba=%u,%u,%u,%u sprite=%d tme=%d abe=%d tbp=0x%04x "
+                            "v0=(%.0f,%.0f,%.2f|c%.3f,%.3f,%.3f,%.3f) v2=(%.0f,%.0f,%.2f|c%.3f,%.3f,%.3f,%.3f) "
+                            "atest=%.0f,%.0f,%.3f useDst=%.0f fbA=%.0f blend=%d\n",
                             (unsigned long long)batch.tick, traceX, traceY,
                             (unsigned)bytes[offset + 0u], (unsigned)bytes[offset + 1u],
                             (unsigned)bytes[offset + 2u], (unsigned)bytes[offset + 3u],
                             isSprite ? 1 : 0, state.prim.tme ? 1 : 0, state.prim.abe ? 1 : 0,
-                            (unsigned)ctx.tex0.tbp0);
+                            (unsigned)ctx.tex0.tbp0,
+                            vtx[0].x, vtx[0].y, vtx[0].w, vtx[0].r, vtx[0].g, vtx[0].b, vtx[0].a,
+                            vtx[2].x, vtx[2].y, vtx[2].w, vtx[2].r, vtx[2].g, vtx[2].b, vtx[2].a,
+                            atest[0], atest[1], atest[2], useDstU, forceAlphaU,
+                            glIsEnabled(GL_BLEND));
                 std::fflush(stdout);
                 MemFree(pixels);
                 resyncFramebufferBinding();

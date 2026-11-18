@@ -276,7 +276,6 @@ namespace ps2_stubs
         (void)rdram;
         (void)runtime;
 
-        std::cerr << "[Audio] sceSdRemoteInit called (host stub)" << std::endl;
         std::lock_guard<std::mutex> lock(g_audio_stub_mutex);
         resetAudioStubStateUnlocked();
         g_audio_stub_state.initialized = true;

@@ -1359,7 +1359,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
             tMinY = std::min(tMinY, vertices[i].y);
             tMaxY = std::max(tMaxY, vertices[i].y);
         }
-        if (enabled && budget > 0 && batch.tick == traceTick &&
+        if (enabled && budget > 0 && batch.tick == traceTick && !isSprite &&
             (float)traceX >= tMinX && (float)traceX <= tMaxX &&
             (float)traceY >= tMinY && (float)traceY <= tMaxY)
         {
@@ -1385,9 +1385,35 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                 glGetUniformfv(shaderId, locAlphaTest, atest);
                 glGetUniformfv(shaderId, locUseDst, &useDstU);
                 glGetUniformfv(shaderId, locForceAlpha, &forceAlphaU);
+                GLfloat forceU = -1.0f;
+                GLfloat useTexU = -1.0f;
+                GLint pixFbo = 0;
+                glGetUniformfv(shaderId, locForceColor + 3, &forceU);
+                glGetUniformfv(shaderId, locUseTexture, &useTexU);
+                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &pixFbo);
+                // 在"这一笔刚画完"的瞬间落图，避免被后续图元覆盖后误判。
+                rlDrawRenderBatchActive();
+                {
+                    char pixPath[96];
+                    std::snprintf(pixPath, sizeof(pixPath), "/tmp/ps2x_pix_%llu_%d.png",
+                                  (unsigned long long)batch.tick, 16 - budget);
+                    void *dump = rlReadTexturePixels(target->textureId, target->width, target->height,
+                                                     RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+                    if (dump != nullptr)
+                    {
+                        Image img = {0};
+                        img.data = dump;
+                        img.width = target->width;
+                        img.height = target->height;
+                        img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+                        img.mipmaps = 1;
+                        ExportImage(img, pixPath);
+                        MemFree(dump);
+                    }
+                }
                 std::printf("[gpu:pix] tick=%llu px=(%d,%d) rgba=%u,%u,%u,%u sprite=%d tme=%d abe=%d tbp=0x%04x "
                             "v0=(%.0f,%.0f,%.2f|c%.3f,%.3f,%.3f,%.3f) v2=(%.0f,%.0f,%.2f|c%.3f,%.3f,%.3f,%.3f) "
-                            "atest=%.0f,%.0f,%.3f useDst=%.0f fbA=%.0f blend=%d\n",
+                            "atest=%.0f,%.0f,%.3f useDst=%.0f fbA=%.0f blend=%d useTexU=%.0f forceA=%.0f fbo=%d n=%d\n",
                             (unsigned long long)batch.tick, traceX, traceY,
                             (unsigned)bytes[offset + 0u], (unsigned)bytes[offset + 1u],
                             (unsigned)bytes[offset + 2u], (unsigned)bytes[offset + 3u],
@@ -1396,7 +1422,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch)
                             vtx[0].x, vtx[0].y, vtx[0].w, vtx[0].r, vtx[0].g, vtx[0].b, vtx[0].a,
                             vtx[2].x, vtx[2].y, vtx[2].w, vtx[2].r, vtx[2].g, vtx[2].b, vtx[2].a,
                             atest[0], atest[1], atest[2], useDstU, forceAlphaU,
-                            glIsEnabled(GL_BLEND));
+                            glIsEnabled(GL_BLEND), useTexU, forceU, pixFbo, vertexCount);
                 std::fflush(stdout);
                 MemFree(pixels);
                 resyncFramebufferBinding();

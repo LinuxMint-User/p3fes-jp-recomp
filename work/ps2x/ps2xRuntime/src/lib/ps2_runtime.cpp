@@ -852,7 +852,13 @@ bool PS2Runtime::initialize(const char *title)
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #endif
-        SetTargetFPS(60);
+        // [M1] 宿主呈现帧率：P3FES 以 30fps 渲染（PCSX2 基准），默认限 30；
+        // 需要满速刷新时用 PS2X_HOST_FPS=60。
+        {
+            const char *fpsEnv = std::getenv("PS2X_HOST_FPS");
+            const long parsed = (fpsEnv != nullptr) ? std::strtol(fpsEnv, nullptr, 10) : 0;
+            SetTargetFPS((parsed >= 1 && parsed <= 240) ? static_cast<int>(parsed) : 30);
+        }
         if (m_debugUiInitCallback)
         {
             m_debugUiInitCallback(*this, m_debugUiUserData);
@@ -2963,20 +2969,6 @@ void PS2Runtime::run()
         if (m_debugUiInitialized && m_debugUiDrawCallback)
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);
-        }
-        {
-            // [PROBE] 宿主主循环帧率：呈现采样的节奏由它决定，也是"游戏速度"的实际上限。
-            static auto fpsClock = std::chrono::steady_clock::now();
-            static int fpsFrames = 0;
-            ++fpsFrames;
-            const auto fpsNow = std::chrono::steady_clock::now();
-            if (fpsNow - fpsClock >= std::chrono::seconds(1))
-            {
-                std::fprintf(stderr, "[host:fps] %d fps\n", fpsFrames);
-                std::fflush(stderr);
-                fpsFrames = 0;
-                fpsClock = fpsNow;
-            }
         }
         EndDrawing();
 

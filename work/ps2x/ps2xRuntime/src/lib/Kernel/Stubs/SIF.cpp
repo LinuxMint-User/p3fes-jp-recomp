@@ -646,7 +646,7 @@ namespace ps2_stubs
 
             for (uint32_t i = 0; i < count; ++i)
             {
-                const uint32_t desc = listAddr + i * 16;
+                const uint32_t desc = dmatAddr + i * 16;
                 const uint32_t src = READ32(desc + 0);
                 const uint32_t dst = READ32(desc + 4);
                 const uint32_t size = READ32(desc + 8);

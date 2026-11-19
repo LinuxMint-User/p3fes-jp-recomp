@@ -5,6 +5,7 @@
 #include "runtime/ps2_memory.h"
 #include <atomic>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -544,12 +545,30 @@ void GS::latchHostPresentationFrame(uint64_t presentedTick)
 
     PresentationFrame frame{};
     {
+        // [PROBE] 呈现耗时：宿主采样帧的节奏受这里影响，超出 16.67ms 就会把场频拖到 60Hz 以下。
+        const auto presentStart = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
         if (m_backend)
         {
             m_backend->Flush();
             m_backend->Sync(GSSyncReason::Presentation);
             frame = m_backend->Present(request);
+        }
+        const auto presentUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - presentStart).count();
+        static long long s_presentUsSum = 0;
+        static long long s_presentUsMax = 0;
+        static int s_presentCount = 0;
+        s_presentUsSum += presentUs;
+        s_presentUsMax = std::max(s_presentUsMax, static_cast<long long>(presentUs));
+        if (++s_presentCount >= 60)
+        {
+            std::fprintf(stderr, "[gs:present] n=60 avg=%lldus max=%lldus\n",
+                         s_presentUsSum / s_presentCount, s_presentUsMax);
+            std::fflush(stderr);
+            s_presentUsSum = 0;
+            s_presentUsMax = 0;
+            s_presentCount = 0;
         }
     }
 

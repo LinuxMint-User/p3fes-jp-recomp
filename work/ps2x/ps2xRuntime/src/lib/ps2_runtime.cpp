@@ -2964,6 +2964,20 @@ void PS2Runtime::run()
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);
         }
+        {
+            // [PROBE] 宿主主循环帧率：呈现采样的节奏由它决定，也是"游戏速度"的实际上限。
+            static auto fpsClock = std::chrono::steady_clock::now();
+            static int fpsFrames = 0;
+            ++fpsFrames;
+            const auto fpsNow = std::chrono::steady_clock::now();
+            if (fpsNow - fpsClock >= std::chrono::seconds(1))
+            {
+                std::fprintf(stderr, "[host:fps] %d fps\n", fpsFrames);
+                std::fflush(stderr);
+                fpsFrames = 0;
+                fpsClock = fpsNow;
+            }
+        }
         EndDrawing();
 
         if (WindowShouldClose())

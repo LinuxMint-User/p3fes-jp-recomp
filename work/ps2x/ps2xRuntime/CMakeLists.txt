@@ -67,6 +67,11 @@ if(PS2X_IS_VITA)
 else()
     include(FetchContent)
     set(FETCHCONTENT_QUIET FALSE)
+
+    # 依赖已经落在 _deps 里时禁止 FetchContent 触网；否则每次重新配置都可能卡在 git 检查上。
+    if(EXISTS "${CMAKE_BINARY_DIR}/_deps/raylib-src")
+        set(FETCHCONTENT_FULLY_DISCONNECTED ON)
+    endif()
     set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
 

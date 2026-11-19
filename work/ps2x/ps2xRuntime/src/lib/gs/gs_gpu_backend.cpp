@@ -22,7 +22,13 @@
 #include "raylib.h"
 #include "rlgl.h"
 // [PROBE] 直接读取真实 GL 状态（rlgl 有自己的缓存，出问题时不能只看它的判断）。
+// [M1] rlgl.h 只在 RLGL_IMPLEMENTATION 里包含 GL 头，所以这里要自己引入：
+// ES2 构建用系统 GLES2 头，否则用 raylib 自带的 GL33 glad。
+#if defined(PS2X_GLES2)
+#include <GLES2/gl2.h>
+#else
 #include "external/glad.h"
+#endif
 #endif
 
 namespace
@@ -434,6 +440,10 @@ struct GsGlRenderer
     bool initialized = false;
     bool failed = false;
     bool useVao = false;
+    // [PROBE] 最近一次提交的前三个顶点。诊断打印用 CPU 副本，避免从 VBO 回读
+    // （GLES2 没有 glGetBufferSubData，也不能查询 GL_VERTEX_ARRAY_BINDING）。
+    GlVertex lastVertices[3] = {};
+    int lastVertexCount = 0;
     bool dumpPng = false;
     bool verbose = false;
 
@@ -489,6 +499,8 @@ struct GsGlRenderer
     uint64_t targetUploads = 0u;
     uint64_t clearCount = 0u;
     uint64_t dumpedTicks = 0u;
+    // [PROBE] 收到"重帧"（图元数远超界面帧）时，临时打印前若干条图元的顶点细节。
+    int primSpikeBudget = 0;
     uint64_t dumpInterval = 150u;
     uint64_t dumpLimit = 40u;
     // [PROBE] 逐帧 dump 的 tick 区间（PS2X_GS_GPU_DUMP_FROM/TO），用于抓一次性过渡帧。
@@ -1115,10 +1127,14 @@ void GsGlRenderer::submitVertices(const GlVertex *vertices, int count)
 {
     const auto stride = static_cast<int>(sizeof(GlVertex));
     rlUpdateVertexBuffer(vboId, vertices, count * static_cast<int>(sizeof(GlVertex)), 0);
-    // 不用 rlEnableVertexArray/rlDisableVertexArray：rlgl 对 VAO 也做了缓存，
-    // 一旦缓存与真实绑定不同步，这里就会在错误的 VAO 上绘制（没有任何 GL 错误，但画不出东西）。
+    // [PROBE] 留一份 CPU 副本给诊断打印，不需要再从 VBO 回读（GLES2 无此能力）。
+    lastVertexCount = std::min(count, 3);
+    std::memcpy(lastVertices, vertices, sizeof(GlVertex) * static_cast<size_t>(lastVertexCount));
+    // 必须成对使用 rlgl 的 VAO 接口：它维护自己的绑定缓存，
+    // 裸 glBindVertexArray 会让缓存与真实状态失配（后续 raylib 绘制会画错目标）。
+    // ES2 下 VAO 是 OES 扩展，rlEnableVertexArray 内部已做了可用性判断。
     if (useVao)
-        glBindVertexArray(vaoId);
+        rlEnableVertexArray(static_cast<unsigned int>(vaoId));
     rlSetVertexAttribute(static_cast<unsigned int>(attrPosition), 3, RL_FLOAT, false, stride, 0);
     rlSetVertexAttribute(static_cast<unsigned int>(attrColor), 4, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, r)));
     rlSetVertexAttribute(static_cast<unsigned int>(attrTexCoord), 3, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, u)));
@@ -1126,9 +1142,8 @@ void GsGlRenderer::submitVertices(const GlVertex *vertices, int count)
     rlEnableVertexAttribute(static_cast<unsigned int>(attrColor));
     rlEnableVertexAttribute(static_cast<unsigned int>(attrTexCoord));
     rlDrawVertexArray(0, count);
-    // 必须用 raylib 的接口收尾：rlEnableVertexArray 带缓存判断，
-    // 我们裸绑 VAO 之后如果再用裸 glBindVertexArray(0) 解绑，
-    // rlgl 会以为它自己的 VAO 仍然绑着，后续窗口绘制全部被跳过（表现为整窗黑屏）。
+    // 必须用 raylib 的接口收尾：rlgl 维护 VAO 绑定缓存，
+    // 裸解绑会让缓存与真实状态失配，后续 raylib 绘制会沿用我们的 VAO（整窗黑屏）。
     rlEnableVertexArray(0);
 }
 
@@ -1637,11 +1652,6 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
             GLint scissor[4] = {0, 0, 0, 0};
             GLboolean mask[4] = {0, 0, 0, 0};
             GLint attrEnabled[3] = {0, 0, 0};
-            GLint boundVbo = 0;
-            GLint prevVao = 0;
-            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-            glBindVertexArray(useVao ? vaoId : 0u);
-            glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &boundVbo);
             glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
             glGetIntegerv(GL_CURRENT_PROGRAM, &program);
             glGetIntegerv(GL_VIEWPORT, viewport);
@@ -1657,12 +1667,10 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
             glGetUniformfv(shaderId, locViewport, viewportUniform);
             glGetUniformfv(shaderId, locUseTexture, &useTextureUniform);
             glGetUniformfv(shaderId, locCopyMode, &copyModeUniform);
-            GlVertex vboReadback[3] = {};
-            glBindBuffer(GL_ARRAY_BUFFER, vboId);
-            glGetBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(sizeof(GlVertex) * 3u), vboReadback);
-            glBindVertexArray(prevVao);
+            // 顶点内容直接用 submitVertices 留下的 CPU 副本（GLES2 不能回读 VBO）。
+            const GlVertex *vboReadback = lastVertices;
             std::printf("[gpu:state] tick=%llu expectFbo=%u fbo=%d prog=%d(sid=%u) vp=%d,%d,%d,%d scissor=%d,%d,%d,%d "
-                        "mask=%d%d%d%d blend=%d depth=%d attr=%d%d%d vao=%u/%d vbo=%d err=%u sprite=%d n=%d "
+                        "mask=%d%d%d%d blend=%d depth=%d attr=%d%d%d vao=%u/%d vbo=%u err=%u sprite=%d n=%d "
                         "uViewport=%.6f,%.6f uUseTex=%.1f uCopy=%.1f v0=(%.1f,%.1f,%.1f c=%.3f,%.3f,%.3f,%.3f)\n",
                         (unsigned long long)batch.tick, target->fboId, (int)fbo, (int)program, shaderId,
                         viewport[0], viewport[1], viewport[2], viewport[3],
@@ -1670,7 +1678,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
                         mask[0], mask[1], mask[2], mask[3],
                         glIsEnabled(GL_BLEND), glIsEnabled(GL_DEPTH_TEST),
                         attrEnabled[0], attrEnabled[1], attrEnabled[2],
-                        vaoId, prevVao, boundVbo,
+                        vaoId, useVao ? 1 : 0, vboId,
                         glGetError(), isSprite ? 1 : 0, vertexCount,
                         viewportUniform[0], viewportUniform[1], useTextureUniform, copyModeUniform,
                         vboReadback[0].x, vboReadback[0].y, vboReadback[0].w,
@@ -1722,15 +1730,9 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
                 const auto *bytes = static_cast<const uint8_t *>(pixels);
                 const size_t offset = (static_cast<size_t>(traceY) * static_cast<size_t>(target->width) +
                                        static_cast<size_t>(traceX)) * 4u;
-                // [PROBE] 同时读回本次图元的前三个顶点与片元相关 uniform，
+                // [PROBE] 同时取出本次图元的前三个顶点与片元相关 uniform，
                 // 用于区分"顶点色/属性读错"与"着色器把颜色算没了"。
-                GlVertex vtx[3] = {};
-                GLint prevVao2 = 0;
-                glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao2);
-                glBindVertexArray(useVao ? vaoId : 0u);
-                glBindBuffer(GL_ARRAY_BUFFER, vboId);
-                glGetBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(sizeof(GlVertex) * 3u), vtx);
-                glBindVertexArray(prevVao2);
+                const GlVertex *vtx = lastVertices;
                 GLfloat atest[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                 GLfloat useDstU = -1.0f;
                 GLfloat forceAlphaU = -1.0f;
@@ -1794,10 +1796,13 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
 
     ++drawnPrimitives;
 
-    if (verbose)
+    const bool spikeLog = primSpikeBudget > 0;
+    if (spikeLog)
+        --primSpikeBudget;
+    if (verbose || spikeLog)
     {
         static uint64_t s_logCount = 0u;
-        if (s_logCount < 64u)
+        if (spikeLog || s_logCount < 64u)
         {
             ++s_logCount;
             RUNTIME_LOG("[gpu:prim] type=" << static_cast<uint32_t>(state.prim.type)
@@ -1815,9 +1820,13 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
                                            << " tcc=" << static_cast<uint32_t>(ctx.tex0.tcc)
                                            << " tfx=" << static_cast<uint32_t>(ctx.tex0.tfx)
                                            << " v0=" << batch.vertices[0].x << "," << batch.vertices[0].y
+                                           << "," << batch.vertices[0].z << "," << batch.vertices[0].q
+                                           << " stq0=" << batch.vertices[0].s << "," << batch.vertices[0].t
                                            << " uv0=" << vertices[0].u << "," << vertices[0].v
                                            << " rgba0=" << vertices[0].r << "," << vertices[0].g
                                            << "," << vertices[0].b << "," << vertices[0].a
+                                           << " v1=" << batch.vertices[1].x << "," << batch.vertices[1].y
+                                           << " v2=" << batch.vertices[2].x << "," << batch.vertices[2].y
                                            << std::endl);
         }
     }
@@ -2495,6 +2504,21 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
     }
     if (m_gl->init())
     {
+        // [PROBE] 重帧（3D 场景图元数远高于界面帧）每 2 秒抽一帧，打印前 24 条图元的顶点细节。
+        // 界面帧只有几千图元/秒，3D 帧是几万，用这个阈值可以自动抓到 3D 帧。
+        {
+            size_t submits = 0u;
+            for (const auto &command : m_renderQueue)
+                submits += (command.kind == Command::Kind::Submit) ? 1u : 0u;
+            static uint64_t s_lastSpikeMs = 0u;
+            const uint64_t spikeNow = static_cast<uint64_t>(GetTime() * 1000.0);
+            if (submits >= 400u && spikeNow - s_lastSpikeMs >= 2000u)
+            {
+                s_lastSpikeMs = spikeNow;
+                m_gl->primSpikeBudget = 24;
+                RUNTIME_LOG("[gpu:spike] submits=" << submits << std::endl);
+            }
+        }
         for (auto &command : m_renderQueue)
         {
             switch (command.kind)
@@ -2528,11 +2552,19 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
         m_gl->endCommands();
 
         static uint64_t s_lastReport = 0u;
+        static uint64_t s_lastDrawn = 0u;
+        static uint64_t s_lastRecorded = 0u;
         const uint64_t now = static_cast<uint64_t>(GetTime() * 1000.0);
         if (now - s_lastReport >= 2000u)
         {
             s_lastReport = now;
-            RUNTIME_LOG("[gpu:gl] drawn=" << m_gl->drawnPrimitives
+            // rec/s 是 GS 前端送进后端的图元速率（与后端无关），drawn/s 是真正落到 GL 的速率。
+            // 3D 场景里 rec/s 很小说明几何根本没到 GS（VU1/VIF1 侧），不是渲染问题。
+            const uint64_t drawn = m_gl->drawnPrimitives;
+            const uint64_t recorded = m_recordedPrimitives;
+            RUNTIME_LOG("[gpu:gl] rec/s=" << (recorded - s_lastRecorded)
+                                          << " drawn/s=" << (drawn - s_lastDrawn)
+                                          << " drawn=" << drawn
                                           << " texUpload=" << m_gl->textureUploads
                                           << " fbUpload=" << m_gl->targetUploads
                                           << " clears=" << m_gl->clearCount
@@ -2550,6 +2582,22 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
                                           << " dumps=" << m_gl->dumpedTicks
                                           << " drops=" << m_droppedFrames
                                           << std::endl);
+            s_lastDrawn = drawn;
+            s_lastRecorded = recorded;
+
+            static uint64_t s_lastSkips[6] = {};
+            const uint64_t skips[6] = {m_gl->skippedPrimitive, m_gl->skippedZtest,
+                                       m_gl->skippedTexture, m_gl->skippedAlphaTest,
+                                       m_gl->skippedTarget, m_gl->skippedFramePsm};
+            RUNTIME_LOG("[gpu:skips] prim=" << (skips[0] - s_lastSkips[0])
+                                            << " z=" << (skips[1] - s_lastSkips[1])
+                                            << " tex=" << (skips[2] - s_lastSkips[2])
+                                            << " atest=" << (skips[3] - s_lastSkips[3])
+                                            << " target=" << (skips[4] - s_lastSkips[4])
+                                            << " psm=" << (skips[5] - s_lastSkips[5])
+                                            << std::endl);
+            for (int i = 0; i < 6; ++i)
+                s_lastSkips[i] = skips[i];
         }
     }
 #endif

@@ -74,6 +74,13 @@ else()
         set(PLATFORM "Android" CACHE STRING "" FORCE)
     endif()
 
+    # [M1] 桌面 ES2 构建：目标机 Vita 只有 GLES2，用这个开关在 Linux 上复现同一套 API 限制。
+    option(PS2X_GLES2 "Build the desktop runtime against OpenGL ES 2.0 (Vita parity)" OFF)
+    if(PS2X_GLES2)
+        # raylib 只在 configure 阶段读取 GRAPHICS，必须赶在 FetchContent_MakeAvailable 之前设置。
+        set(GRAPHICS "GRAPHICS_API_OPENGL_ES2" CACHE STRING "" FORCE)
+    endif()
+
     FetchContent_Declare(
         raylib
         GIT_REPOSITORY "https://github.com/raysan5/raylib.git"
@@ -418,6 +425,14 @@ endif()
 target_compile_definitions(ps2_runtime PRIVATE
     PS2X_HAS_FFMPEG=$<BOOL:${PS2X_ENABLE_FFMPEG}>
 )
+
+if(PS2X_GLES2 AND NOT PS2X_IS_VITA)
+    # [M1] 桌面 ES2 构建标记：gs_gpu_backend.cpp 用它选择 GLES2 头文件分支。
+    target_compile_definitions(ps2_runtime PUBLIC PS2X_GLES2=1)
+    # 直接调用 GLES2 入口点（raylib 自己走 glad 动态加载，不导出这些符号）。
+    find_library(PS2X_GLESV2_LIBRARY NAMES GLESv2 REQUIRED)
+    target_link_libraries(ps2_runtime PUBLIC ${PS2X_GLESV2_LIBRARY})
+endif()
 
 file(GLOB_RECURSE KERNEL_SRC_FILES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel/*.cpp"

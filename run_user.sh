@@ -72,7 +72,8 @@ export PS2X_FRAME_DUMP=470,480,650,750
 # 行级并行光栅化暂不启用（0 = 关闭）；PSV 上最多 3 线程，先把单线程路径做快。
 export PS2X_GS_THREADS=0
 echo "[user] start $(date) watch=$PS2X_WATCH" | tee /tmp/run_user.log
-../ps2x-build/ps2xRuntime/ps2EntryRunner SLPM_666.90 2>&1 | tee -a /tmp/run_user.log
+# PS2X_RUNNER_BIN 可切换二进制（默认 GL33 构建；ES2 构建传 ../ps2x-build-es2/ps2xRuntime/ps2EntryRunner）
+"${PS2X_RUNNER_BIN:-../ps2x-build/ps2xRuntime/ps2EntryRunner}" SLPM_666.90 2>&1 | tee -a /tmp/run_user.log
 RUN_EXIT=${PIPESTATUS[0]}
 # 每轮结束后留存一份 VRAM 快照，用于跨运行比对（判定"数据层是否已经不一致"）。
 [ -f /tmp/ps2x_vram_400.bin ] && cp /tmp/ps2x_vram_400.bin "/tmp/vram_run_$(date +%H%M%S).bin" && echo "[user] saved /tmp/vram_run_$(date +%H%M%S).bin"

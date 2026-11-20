@@ -12,6 +12,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace
@@ -41,6 +43,59 @@ namespace
     constexpr auto kVBlankDuration = std::chrono::microseconds(500);
     constexpr uint64_t kAlarmTickMicroseconds = 64u;
     constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
+
+    // [block] 诊断：guest 线程在信号量/事件标志上真正阻塞的次数与时长。
+    // 用来确证“一帧内 guest 到底等不等设备完成”。全部在调度线程上读写。
+    enum class BlockWaitKind : uint8_t
+    {
+        Semaphore,
+        EventFlag,
+    };
+
+    struct BlockWaitStat
+    {
+        uint64_t blocks = 0u;
+        uint64_t micros = 0u;
+    };
+
+    struct BlockWaitStart
+    {
+        BlockWaitKind kind = BlockWaitKind::Semaphore;
+        int id = 0;
+        uint64_t micros = 0u;
+    };
+
+    std::unordered_map<int, BlockWaitStat> g_semBlockStats; // 信号量 id -> 统计
+    std::unordered_map<int, BlockWaitStat> g_evfBlockStats; // 事件标志 id -> 统计
+    std::unordered_map<int, BlockWaitStart> g_blockWaitStarts; // threadId -> 进行中的阻塞
+
+    uint64_t hostMicros()
+    {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+    }
+
+    void noteBlockWaitStart(BlockWaitKind kind, int objectId, int threadId)
+    {
+        g_blockWaitStarts[threadId] = BlockWaitStart{kind, objectId, hostMicros()};
+    }
+
+    void noteBlockWaitEnd(int threadId)
+    {
+        const auto it = g_blockWaitStarts.find(threadId);
+        if (it == g_blockWaitStarts.end())
+        {
+            return;
+        }
+        BlockWaitStat &stat = (it->second.kind == BlockWaitKind::Semaphore)
+                                  ? g_semBlockStats[it->second.id]
+                                  : g_evfBlockStats[it->second.id];
+        ++stat.blocks;
+        stat.micros += hostMicros() - it->second.micros;
+        g_blockWaitStarts.erase(it);
+    }
 
     constexpr uint64_t microsecondsToEeCycles(uint64_t microseconds)
     {
@@ -1063,6 +1118,7 @@ void EeScheduler::waitSemaphore(int id)
         }
     }
     object->waiters.push_back(self->id);
+    noteBlockWaitStart(BlockWaitKind::Semaphore, id, self->id);
     blockCurrent(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
 }
 
@@ -1186,6 +1242,7 @@ void EeScheduler::waitEventFlag(int id, uint32_t bits, uint32_t mode, uint32_t r
         return;
     }
     flag->waiters.push_back(self->id);
+    noteBlockWaitStart(BlockWaitKind::EventFlag, id, self->id);
     blockCurrent(EeWaitState{EeWaitReason::EventFlag,
                              EeEventFlagWait{id, bits, mode, resultAddress}});
 }
@@ -1766,6 +1823,7 @@ void EeScheduler::makeRunning(GuestThread &item)
 {
     assert(m_currentThreadId == 0);
     assert(item.status == EeThreadStatus::Ready);
+    noteBlockWaitEnd(item.id);
     item.status = EeThreadStatus::Running;
     m_currentThreadId = item.id;
     renewTimeSlice();
@@ -1775,6 +1833,7 @@ void EeScheduler::makeDormant(GuestThread &item)
 {
     removeReady(item);
     removeFromWaitObject(item);
+    g_blockWaitStarts.erase(item.id);
     item.status = EeThreadStatus::Dormant;
     item.wait = {};
     item.resumeCompletion = {};
@@ -2021,6 +2080,9 @@ void EeScheduler::processEvent(const EeEvent &event)
         }
         m_vsyncFlagAddress = 0u;
         m_vsyncTickAddress = 0u;
+        // 本场画面到此为止是完整的：在这里发布呈现请求，宿主只消费最后一次发布，
+        // 不再按“实时”GS 寄存器选显示源（否则会选中还没画完的缓冲，表现为黑帧闪烁）。
+        m_runtime.gs().publishHostPresentationRequest();
         completeVSync(m_vsyncTick);
         {
             static const int s_pokeTid = []() {
@@ -2053,6 +2115,19 @@ void EeScheduler::processEvent(const EeEvent &event)
             queueInvocation(std::move(invocation));
         }
         {
+            // [sim] 实验用设备占用：每场给“设备侧”补一段真实耗时。
+            // 判据：PS2X_SIM_DEVICE_MS=12 时出帧应从 60/s 掉到 30/s。
+            static const uint32_t s_simDeviceMs = []()
+            {
+                const char *value = std::getenv("PS2X_SIM_DEVICE_MS");
+                return value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) : 0u;
+            }();
+            if (s_simDeviceMs > 0u)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(s_simDeviceMs));
+            }
+        }
+        {
             static const bool s_forceWake = []()
             {
                 const char *value = std::getenv("PS2X_FORCE_WAKE");
@@ -2071,42 +2146,8 @@ void EeScheduler::processEvent(const EeEvent &event)
             }
         }
         dispatchIrq(false, 2u);
-        // 呈现边界同步：宿主按 vsync tick 采样 VRAM，但采样是异步的，可能落在下一帧
-        // 绘制中途 -> 抓到半帧（页级马赛克/碎块/气泡状乱画），且同一帧时好时坏。
-        // 这里让 EE 在 VBlankStart 完成后等宿主把本 tick 的采样做完再继续画下一帧。
-        // 环境变量：PS2X_PRESENT_BARRIER=0 关闭；PS2X_PRESENT_BARRIER_MS 设置超时（默认 40ms）。
-        {
-            static const bool s_presentBarrier = []()
-            {
-                const char *value = std::getenv("PS2X_PRESENT_BARRIER");
-                return !(value != nullptr && value[0] == '0');
-            }();
-            static const int s_presentBarrierTimeoutMs = []()
-            {
-                const char *value = std::getenv("PS2X_PRESENT_BARRIER_MS");
-                const long parsed = (value != nullptr) ? std::strtol(value, nullptr, 10) : 0;
-                return (parsed > 0 && parsed <= 1000) ? static_cast<int>(parsed) : 40;
-            }();
-            if (s_presentBarrier && m_vsyncTick != 0u)
-            {
-                GS &gs = m_runtime.gs();
-                if (gs.hasHostPresented() &&
-                    !gs.waitForHostPresentation(m_vsyncTick, std::chrono::milliseconds(s_presentBarrierTimeoutMs)))
-                {
-                    static uint32_t s_timeoutCount = 0u;
-                    ++s_timeoutCount;
-                    if ((s_timeoutCount % 60u) == 1u)
-                    {
-                        std::fprintf(stderr,
-                                     "[presentbar] tick=%llu 等待宿主采样超时(%dms)，累计 %u 次\n",
-                                     static_cast<unsigned long long>(m_vsyncTick),
-                                     s_presentBarrierTimeoutMs,
-                                     s_timeoutCount);
-                        std::fflush(stderr);
-                    }
-                }
-            }
-        }
+        // 调度线程不再等待宿主采样：场频只由真实时间决定，与渲染快慢解耦。
+        // （原呈现屏障会让宿主帧率变成场频上限，渲染一慢整个游戏就变成慢动作。）
         break;
     case EeEventType::ExternalWake:
         completeExternalWait(event.id, event.value, KE_OK);

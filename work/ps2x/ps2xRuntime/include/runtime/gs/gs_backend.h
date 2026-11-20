@@ -40,6 +40,10 @@ public:
     virtual void Sync(GSSyncReason reason) = 0;
     virtual PresentationFrame Present(const GSPresentationRequest &request) = 0;
 
+    // 游戏线程在"翻页"（FRAME 寄存器的 fbp 变化）时调用，时间点在命令流里。
+    // GPU 后端用它把上屏拷贝插进队列，取到的是完整一帧，而不是画到一半的缓冲。
+    virtual void OnFrameFlip(uint64_t vsyncTick) { (void)vsyncTick; }
+
     virtual bool ClearFramebuffer(const GSContext &context, uint32_t rgba) = 0;
     virtual uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) = 0;
 

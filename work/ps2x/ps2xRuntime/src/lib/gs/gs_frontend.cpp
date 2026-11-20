@@ -98,6 +98,9 @@ namespace
     }
 
     std::atomic<uint32_t> s_debugGifPacketCount{0};
+    // [present-on-flip] 实验：只有 guest 真正翻页（FRAME_x 的 fbp 变化）后才发布呈现请求。
+    // 目的：避免把"画到一半的缓冲"当成新画面送屏（30fps 下表现为撕裂/黑帧）。
+    std::atomic<bool> g_gsFlipPending{false};
     std::atomic<uint32_t> s_debugGsRegisterCount{0};
     std::atomic<uint32_t> s_debugGsPackedVertexCount{0};
     std::atomic<uint32_t> s_debugGsVertexKickCount{0};
@@ -527,9 +530,29 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
     return request;
 }
 
-void GS::latchHostPresentationFrame(uint64_t presentedTick)
+void GS::publishHostPresentationRequest()
 {
+    // 只有本场发生过翻页才发布新请求；否则宿主继续显示上一张完整画面。
+    if (!g_gsFlipPending.exchange(false, std::memory_order_acq_rel))
+        return;
     GSPresentationRequest request{};
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+        if (!m_backend || !m_privRegs)
+            return;
+        request = buildPresentationRequestUnlocked();
+    }
+    std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
+    m_pendingPresentRequest = request;
+    m_hasPendingPresentRequest = true;
+}
+
+void GS::latchHostPresentationFrame()
+{
+    // 没有新翻转时，重复呈现"最后一次翻转的完整画面"，
+    // 而不是按实时状态重建（那会把画到一半的缓冲送上屏）。
+    GSPresentationRequest request{};
+    bool haveRequest = false;
     {
         std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
         if (!m_backend || !m_privRegs)
@@ -540,7 +563,17 @@ void GS::latchHostPresentationFrame(uint64_t presentedTick)
             m_hostPresentationWidth = m_hostPresentationHeight = 0u;
             return;
         }
-        request = buildPresentationRequestUnlocked();
+        {
+            std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
+            if (m_hasPendingPresentRequest)
+            {
+                request = m_pendingPresentRequest;
+                haveRequest = true;
+            }
+        }
+        // 启动首帧（还没有经过 VBlank 发布）才按实时状态构造。
+        if (!haveRequest)
+            request = buildPresentationRequestUnlocked();
     }
 
     PresentationFrame frame{};
@@ -553,10 +586,6 @@ void GS::latchHostPresentationFrame(uint64_t presentedTick)
             frame = m_backend->Present(request);
         }
     }
-
-    // 呈现采样的归属帧号：由宿主在触发 latch 前读取，避免采样中途 vsync 前进导致帧号错位。
-    const uint64_t tickForFrame =
-        (presentedTick != UINT64_MAX) ? presentedTick : request.vsyncTick;
 
     const bool hasFrame = static_cast<bool>(frame);
     const uint32_t displayFbp = frame.displayFbp;
@@ -575,28 +604,11 @@ void GS::latchHostPresentationFrame(uint64_t presentedTick)
         m_hasHostPresentationFrame = hasFrame;
     }
 
-    {
-        std::lock_guard<std::mutex> waitLock(m_presentWaitMutex);
-        m_hostPresentedTick.store(tickForFrame, std::memory_order_release);
-        m_hostHasPresented.store(true, std::memory_order_release);
-    }
-    m_presentWaitCv.notify_all();
-
     if (hasFrame)
     {
         std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
         recordPresentDebugEventUnlocked(displayFbp, sourceFbp, width, height, usedPreferred);
     }
-}
-
-bool GS::waitForHostPresentation(uint64_t tick, std::chrono::milliseconds timeout)
-{
-    if (!m_hostHasPresented.load(std::memory_order_acquire))
-        return false;
-
-    std::unique_lock<std::mutex> lock(m_presentWaitMutex);
-    return m_presentWaitCv.wait_for(lock, timeout, [this, tick]()
-                                    { return m_hostPresentedTick.load(std::memory_order_acquire) >= tick; });
 }
 
 bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
@@ -1118,6 +1130,22 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
 
 void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
 {
+    // 翻页 = 绘制缓冲切换（FRAME_x 的 fbp 变化），即命令流里的帧边界。
+    if (regAddr == GS_REG_FRAME_1 || regAddr == GS_REG_FRAME_2)
+    {
+        const int slot = (regAddr == GS_REG_FRAME_1) ? 0 : 1;
+        static uint32_t s_lastFbp[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+        const uint32_t fbp = static_cast<uint32_t>(value & 0x3FFu);
+        if (fbp != s_lastFbp[slot])
+        {
+            s_lastFbp[slot] = fbp;
+            g_gsFlipPending.store(true, std::memory_order_release);
+            // 此刻上一帧的绘制/回传命令已全部入队，把上屏拷贝插在这里才能取到完整一帧；
+            // 宿主线程任意时刻取景会抓到画到一半的缓冲（整屏闪 / 两三角形各自闪）。
+            if (m_backend)
+                m_backend->OnFrameFlip(m_privRegs->vsyncTick.load(std::memory_order_relaxed));
+        }
+    }
     const bool interestingReg =
         regAddr == GS_REG_PRIM ||
         regAddr == GS_REG_RGBAQ ||

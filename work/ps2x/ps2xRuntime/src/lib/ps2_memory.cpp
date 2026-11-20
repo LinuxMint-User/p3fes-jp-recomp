@@ -3,6 +3,7 @@
 #include "runtime/gs/gs_frontend.h"
 #include "ps2_log.h"
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -13,6 +14,7 @@
 
 namespace
 {
+
     // [EXPERIMENT] PS2X_GIF_NATIVE=0 禁用 GIF 原生快速路径，强制所有上传走通用（arbiter）路径。
     // 背景：同一条 GIF DMA 链是否走原生路径，取决于 arbiter 队列当时是否为空（时序相关），
     // 两套实现若有分歧，就会出现"同样输入、画面时好时坏"。此开关用于判定哪套实现正确。

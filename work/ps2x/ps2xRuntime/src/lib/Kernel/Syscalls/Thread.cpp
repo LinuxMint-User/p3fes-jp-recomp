@@ -3,10 +3,36 @@
 #include "runtime/ee_scheduler.h"
 #include "ps2_log.h"
 
+#include <chrono>
+#include <cstdlib>
+#include <unordered_map>
+
 namespace ps2_syscalls
 {
     namespace
     {
+        // 模拟"翻转到真正上屏要下一场才完成"：线程睡下后的同一场内，
+        // ReferThreadStatus 不报 WAIT，这样游戏自己的 VBlank 回调会晚一场再唤醒它
+        // （循环周期 2 场 = 30fps，与真机/PCSX2 的呈现延迟一致）。
+        // 按场号计数而不是墙上时间：宿主快慢、调度抖动都不会改变判定。
+        std::unordered_map<int, uint64_t> &sleepTicks()
+        {
+            static std::unordered_map<int, uint64_t> ticks;
+            return ticks;
+        }
+
+        bool flipLatencyHidesWake(int threadId, uint64_t nowTick)
+        {
+            const auto it = sleepTicks().find(threadId);
+            if (it == sleepTicks().end())
+            {
+                return false;
+            }
+            // 睡下后的一场之内（含紧接着的下一场 VBlank）仍然报 RUN：
+            // 游戏要等的那张"上屏完成"信号要下一场才到，所以唤醒必须晚一场。
+            return nowTick - it->second <= 1u;
+        }
+
         EeScheduler &scheduler(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             EeScheduler &result = runtime->eeScheduler();
@@ -451,31 +477,13 @@ namespace ps2_syscalls
             setReturnS32(ctx, KE_ERROR);
             return;
         }
-        if (id == 1 || id == 0)
-        {
-            static std::atomic<uint32_t> s_refLog{0u};
-            const uint32_t n = s_refLog.fetch_add(1u, std::memory_order_relaxed);
-            if (n < 200u)
-            {
-                uint32_t rawMainId = 0u;
-                if (const uint8_t *p = getConstMemPtr(rdram, 0x78A1A8u))
-                {
-                    std::memcpy(&rawMainId, p, sizeof(rawMainId));
-                }
-                RUNTIME_LOG("[ee:ref-t1] req=" << static_cast<int>(getRegU32(ctx, 4))
-                                               << " v0=" << getRegU32(ctx, 2)
-                                               << " raw78A1A8=" << rawMainId
-                                               << " resolved=" << id
-                                               << " caller=" << ee.currentThreadId()
-                                               << " st=" << rawThreadStatus(thread->status)
-                                               << " wait=" << static_cast<int>(thread->wait.reason)
-                                               << " wake=" << thread->wakeupCount
-                                               << " ra=0x" << std::hex << getRegU32(ctx, 31)
-                                               << std::dec << std::endl);
-            }
-        }
         *status = {};
         status->status = rawThreadStatus(thread->status);
+        if ((thread->status == EeThreadStatus::Waiting || thread->status == EeThreadStatus::WaitingSuspended) &&
+            flipLatencyHidesWake(id, ee.vsyncTick()))
+        {
+            status->status = THS_RUN;
+        }
         status->func = thread->entry;
         status->stack = thread->stack;
         status->stack_size = static_cast<int>(thread->stackSize);
@@ -498,49 +506,7 @@ namespace ps2_syscalls
     void SleepThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
-        {
-            static std::atomic<uint32_t> s_sleepLog{0u};
-            const uint32_t n = s_sleepLog.fetch_add(1u, std::memory_order_relaxed);
-            const int tid = ee.currentThreadId();
-            if (n < 200u || tid == 1)
-            {
-                RUNTIME_LOG("[ee:sleep] tid=" << tid
-                                              << " n=" << n
-                                              << " ra=0x" << std::hex << getRegU32(ctx, 31)
-                                              << std::dec
-                                              << " trace=" << runtime->recentDispatchTrace()
-                                              << std::endl);
-            }
-            if ((n % 500u) == 0u)
-            {
-                const EeKernelSnapshot snap = ee.snapshot();
-                RUNTIME_LOG("[ee-snap] n=" << n << " run=" << snap.runningThreadId);
-                for (const EeThreadSnapshot &th : snap.threads)
-                {
-                    RUNTIME_LOG(" [" << th.id
-                                     << ":st" << static_cast<int>(th.status)
-                                     << ":pc0x" << std::hex << th.pc
-                                     << ":en0x" << th.entry
-                                     << ":ra0x" << th.ra
-                                     << std::dec
-                                     << ":wr" << static_cast<int>(th.waitReason)
-                                     << ":w" << th.waitId
-                                     << ":sus" << th.suspendCount << "]");
-                }
-                RUNTIME_LOG(" sem:");
-                for (const EeSemaphoreSnapshot &s : snap.semaphores)
-                {
-                    RUNTIME_LOG(" {" << s.id << ":c" << s.count << "/" << s.maxCount << ":w" << s.waiters << "}");
-                }
-                {
-                    static uint64_t s_lastGs = 0;
-                    const uint64_t gsNow = runtime->memory().gsWriteCount();
-                    RUNTIME_LOG(" gsDelta=" << (gsNow - s_lastGs));
-                    s_lastGs = gsNow;
-                }
-                RUNTIME_LOG(std::endl);
-            }
-        }
+        sleepTicks()[ee.currentThreadId()] = ee.vsyncTick();
         ee.sleepCurrent();
         setReturnS32(ctx, KE_OK);
     }

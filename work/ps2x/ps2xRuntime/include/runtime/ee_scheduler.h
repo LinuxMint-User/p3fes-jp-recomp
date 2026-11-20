@@ -271,6 +271,9 @@ public:
     explicit EeScheduler(PS2Runtime &runtime);
     ~EeScheduler();
 
+    // 当前场号（VBlank 计数）。syscall 与调度都在同一个执行线程上，直接读即可。
+    uint64_t vsyncTick() const noexcept { return m_vsyncTick; }
+
     EeScheduler(const EeScheduler &) = delete;
     EeScheduler &operator=(const EeScheduler &) = delete;
 

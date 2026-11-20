@@ -397,9 +397,8 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
     const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
     if (needsLatch)
     {
-        // 把观察到的 tick 显式带下去，避免采样过程中 vsync 前进导致呈现帧号错位
-        // （EeScheduler 的 VBlankStart 会等这个 tick 的采样完成，详见 PS2X_PRESENT_BARRIER）。
-        rt->gs().latchHostPresentationFrame(currentTick);
+        // 只在 vsync tick 前进时采样，帧边界由命令流里的 Present 标记。
+        rt->gs().latchHostPresentationFrame();
         s_lastPresentationTick = currentTick;
         s_hasLatchedInitialFrame = true;
     }
@@ -852,12 +851,12 @@ bool PS2Runtime::initialize(const char *title)
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #endif
-        // [M1] 宿主呈现帧率：P3FES 以 30fps 渲染（PCSX2 基准），默认限 30；
-        // 需要满速刷新时用 PS2X_HOST_FPS=60。
+        // 宿主呈现帧率只影响画面刷新，不再作为游戏节拍源（VBlank 已按真实时间推进）。
+        // PS2X_HOST_FPS 可覆盖，用于压测“只掉帧不减速”。
         {
             const char *fpsEnv = std::getenv("PS2X_HOST_FPS");
             const long parsed = (fpsEnv != nullptr) ? std::strtol(fpsEnv, nullptr, 10) : 0;
-            SetTargetFPS((parsed >= 1 && parsed <= 240) ? static_cast<int>(parsed) : 30);
+            SetTargetFPS((parsed >= 1 && parsed <= 240) ? static_cast<int>(parsed) : 60);
         }
         if (m_debugUiInitCallback)
         {

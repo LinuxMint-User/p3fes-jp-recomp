@@ -132,12 +132,11 @@ public:
     bool isDebugHistoryPaused() const;
     void setDebugHistoryPaused(bool paused);
     bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
-    // presentedTick 为宿主采样这一帧时观察到的 vsync tick（用于呈现/帧边界同步）；
-    // 传默认值时退回当前 vsyncTick 寄存器值。
-    void latchHostPresentationFrame(uint64_t presentedTick = UINT64_MAX);
-    bool hasHostPresented() const { return m_hostHasPresented.load(std::memory_order_acquire); }
-    // 阻塞等待宿主完成 tick 对应的呈现采样，超时返回 false。
-    bool waitForHostPresentation(uint64_t tick, std::chrono::milliseconds timeout);
+    // 生产者侧（调度线程）在每场 VBlank 末尾发布本场画面请求。
+    // 游戏跑在宿主前面时，宿主若按“实时”GS 寄存器选显示源，会选中还没画完的缓冲（整帧黑）。
+    void publishHostPresentationRequest();
+    // 宿主侧取一帧：只在 vsync tick 前进时调用，消费生产者最后一次发布的请求。
+    void latchHostPresentationFrame();
     bool copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
                                           uint32_t &outWidth,
                                           uint32_t &outHeight,
@@ -237,10 +236,9 @@ private:
     uint32_t m_hostPresentationSourceFbp = 0;
     bool m_hostPresentationUsedPreferred = false;
     bool m_hasHostPresentationFrame = false;
-    std::atomic<uint64_t> m_hostPresentedTick{0};
-    std::atomic<bool> m_hostHasPresented{false};
-    std::mutex m_presentWaitMutex;
-    std::condition_variable m_presentWaitCv;
+    // 生产者最后一次发布的呈现请求；宿主认领后清除。
+    GSPresentationRequest m_pendingPresentRequest{};
+    bool m_hasPendingPresentRequest = false;
     uint64_t m_nativeImageUploadCount = 0;
     uint64_t m_nativePackedGIFPacketCount = 0;
 

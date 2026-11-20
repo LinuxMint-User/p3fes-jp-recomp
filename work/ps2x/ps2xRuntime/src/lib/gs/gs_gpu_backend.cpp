@@ -9,11 +9,13 @@
 #include <atomic>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1570,14 +1572,40 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
     const float forceColor[4] = {1.0f, 0.0f, 1.0f, forceThisPrim ? 1.0f : -1.0f};
     rlSetUniform(locForceColor, forceColor, RL_SHADER_UNIFORM_VEC4, 1);
 
-    // [PROBE] 全屏贴图图元：把"源纹理中心像素 / 顶点 alpha / alpha test 判定 / 混合因子"
-    // 打出来。CPU 同帧能显示、GL 全黑时，这一行就能区分是纹理黑、被 alpha test 丢弃，
-    // 还是混合结果被算成黑。
+    // 两个诊断默认关闭（正常运行时不该刷屏）：
+    // - PS2X_GS_GPU_FSQ：全屏贴图图元打"源纹理中心像素 / 顶点 alpha / alpha test 判定 /
+    //   混合因子"，CPU 同帧能显示、GL 全黑时用它区分是纹理黑、被 alpha test 丢弃，还是混合算成黑；
+    // - PS2X_GS_GPU_PRESENTSTAT：每秒打印真正换屏的新画面数（回归时核对 30fps）。
+    static const bool s_fsqProbe = envFlag("PS2X_GS_GPU_FSQ");
+    static const bool s_presentStat = envFlag("PS2X_GS_GPU_PRESENTSTAT");
     static int s_fullscreenProbe = 0;
-    bool probeFullscreen = false;
-    if (s_fullscreenProbe < 400 && state.textureWidth >= 512 && state.prim.tme &&
-        ctx.tex0.psm == GS_PSM_CT32 &&
-        command.hasTexture && command.texturePixels && !command.texturePixels->empty())
+    const bool isFullscreenBlit = state.textureWidth >= 512 && state.prim.tme &&
+                                  ctx.tex0.psm == GS_PSM_CT32 &&
+                                  command.hasTexture && command.texturePixels && !command.texturePixels->empty();
+    if (s_presentStat && isFullscreenBlit)
+    {
+        static uint64_t s_presentQuads = 0u;
+        static uint64_t s_presentTicks = 0u;
+        static uint64_t s_lastPresentTick = std::numeric_limits<uint64_t>::max();
+        static auto s_presentLastTime = std::chrono::steady_clock::now();
+        ++s_presentQuads;
+        if (batch.tick != s_lastPresentTick)
+        {
+            s_lastPresentTick = batch.tick;
+            ++s_presentTicks;
+        }
+        const auto presentNow = std::chrono::steady_clock::now();
+        const auto presentElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(presentNow - s_presentLastTime).count();
+        if (presentElapsed >= 1000)
+        {
+            RUNTIME_LOG("[present] dt=" << presentElapsed << "ms blitTicks=" << s_presentTicks
+                                        << " blits=" << s_presentQuads << std::endl);
+            s_presentTicks = 0u;
+            s_presentQuads = 0u;
+            s_presentLastTime = presentNow;
+        }
+    }
+    if (s_fsqProbe && s_fullscreenProbe < 400 && isFullscreenBlit)
     {
         const int tw = static_cast<int>(command.textureWidth);
         const int th = static_cast<int>(command.textureHeight);
@@ -1610,7 +1638,6 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
                     wrapMinU, wrapMinV, wrapMaxU, wrapMaxV);
         std::fflush(stdout);
         ++s_fullscreenProbe;
-        probeFullscreen = true;
     }
 
     // 两个纹理单元都强制重新绑定，避免 rlgl 绑定缓存与实际 GL 状态不一致
@@ -2311,6 +2338,12 @@ void GSGpuBackend::Reset()
     m_transferActive = false;
     m_textureSnapshots.clear();
     m_textureSnapshotOrder.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_flipMutex);
+        m_hasCachedPresent = false;
+        m_flipSerial = 0u;
+        m_lastFlipTick = ~0ull;
+    }
     m_cpu->Reset();
 }
 
@@ -2678,41 +2711,84 @@ PresentationFrame GSGpuBackend::Present(const GSPresentationRequest &request)
 {
     // CPU 后端仍是"参考帧"和游戏逻辑的驱动；GL 画面是独立渲染出来的权威上屏来源。
     PresentationFrame frame = m_cpu->Present(request);
-    if (frame.width != 0u && frame.height != 0u)
+    if (frame.width == 0u || frame.height == 0u)
+        return frame;
+
+    static const bool s_dumpPresent = envFlag("PS2X_GS_GPU_PRESENT");
+    static const bool s_displayPresent = envFlag("PS2X_GS_GPU_DISPLAY");
+    Command command;
+    command.kind = Command::Kind::Present;
+    command.presentFbp = frame.sourceFbp;
+    command.presentFrame = frame.sourceFrame;
+    command.presentOriginX = frame.sourceOriginX;
+    command.presentOriginY = frame.sourceOriginY;
+    command.presentWidth = frame.width;
+    command.presentHeight = frame.height;
+    command.presentTick = request.vsyncTick;
+
+    // 宿主线程的 Present 时刻与 GS 命令流无关：在这里入队，渲染线程取景时缓冲
+    // 可能正被画到一半（整屏闪 / 两个三角形各自闪）。所以只记下"该显示哪块缓冲"，
+    // 等游戏线程翻页时再入队（OnFrameFlip）。
+    bool enqueueNow = false;
     {
-        static const bool s_dumpPresent = envFlag("PS2X_GS_GPU_PRESENT");
-        static const bool s_displayPresent = envFlag("PS2X_GS_GPU_DISPLAY");
-        Command command;
-        command.kind = Command::Kind::Present;
-        command.presentFbp = frame.sourceFbp;
-        command.presentFrame = frame.sourceFrame;
-        command.presentOriginX = frame.sourceOriginX;
-        command.presentOriginY = frame.sourceOriginY;
-        command.presentWidth = frame.width;
-        command.presentHeight = frame.height;
-        command.presentTick = request.vsyncTick;
-        command.presentIncomplete = m_frameDropped;
-        m_frameDropped = false;
-        if (s_dumpPresent || s_displayPresent)
-        {
-            // CPU 成品帧只在 dump 对拍时才需要，正常上屏时不要每帧复制 1MB+。
-            if (s_dumpPresent)
-                command.presentCpuPixels = frame.pixels;
-#if !defined(PLATFORM_VITA)
-            // 只用于"GL 完全没有这个显示源"时兜底建 target；
-            // 有 GL target 时 presentTarget 不会用它覆盖 GL 渲染结果。
-            GSFrameReg sourceFrame = frame.sourceFrame;
-            decodeFrameFromVram(m_vram, m_vramSize, sourceFrame,
-                                static_cast<int>(frame.sourceOriginX),
-                                static_cast<int>(frame.sourceOriginY),
-                                static_cast<int>(frame.width),
-                                static_cast<int>(frame.height),
-                                command.presentSourcePixels);
-#endif
-        }
-        Enqueue(std::move(command));
+        std::lock_guard<std::mutex> lock(m_flipMutex);
+        m_cachedPresent = command;
+        m_hasCachedPresent = true;
+        // 只要翻页路径已经上过屏，宿主路径就不再入队：两条路径的取景时刻不同，
+        // 同时存在会让窗口在"新帧/旧帧"之间交替（60Hz 闪烁）。
+        // 启动最初几场还没翻过页，才由宿主路径保证画面能出来。
+        enqueueNow = (m_flipSerial == 0u);
     }
+    if (!enqueueNow)
+        return frame;
+
+    command.presentIncomplete = m_frameDropped;
+    m_frameDropped = false;
+    if (s_dumpPresent || s_displayPresent)
+    {
+        // CPU 成品帧只在 dump 对拍时才需要，正常上屏时不要每帧复制 1MB+。
+        if (s_dumpPresent)
+            command.presentCpuPixels = frame.pixels;
+#if !defined(PLATFORM_VITA)
+        // 只用于"GL 完全没有这个显示源"时兜底建 target；
+        // 有 GL target 时 presentTarget 不会用它覆盖 GL 渲染结果。
+        GSFrameReg sourceFrame = frame.sourceFrame;
+        decodeFrameFromVram(m_vram, m_vramSize, sourceFrame,
+                            static_cast<int>(frame.sourceOriginX),
+                            static_cast<int>(frame.sourceOriginY),
+                            static_cast<int>(frame.width),
+                            static_cast<int>(frame.height),
+                            command.presentSourcePixels);
+#endif
+    }
+    Enqueue(std::move(command));
     return frame;
+}
+
+void GSGpuBackend::OnFrameFlip(uint64_t vsyncTick)
+{
+#if !defined(PLATFORM_VITA)
+    Command command;
+    {
+        std::lock_guard<std::mutex> lock(m_flipMutex);
+        // 还没经过一次 Present（启动最初几场）时交给宿主路径，保证首帧能上屏。
+        if (!m_hasCachedPresent)
+            return;
+        // 实测：每场会写两个 FRAME 寄存器（各触发一次翻页），其中第二次翻页时
+        // 显示缓冲已被清空/重画（采样全黑）。只有本场第一次翻页才是帧边界。
+        if (vsyncTick == m_lastFlipTick)
+            return;
+        m_lastFlipTick = vsyncTick;
+        command = m_cachedPresent;
+        ++m_flipSerial;
+    }
+    command.presentTick = vsyncTick;
+    command.presentIncomplete = m_frameDropped;
+    m_frameDropped = false;
+    Enqueue(std::move(command));
+#else
+    (void)vsyncTick;
+#endif
 }
 
 bool GSGpuBackend::ClearFramebuffer(const GSContext &context, uint32_t rgba)

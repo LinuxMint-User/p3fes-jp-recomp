@@ -114,6 +114,7 @@ public:
     void TextureFlush() override;
     void Sync(GSSyncReason reason) override;
     PresentationFrame Present(const GSPresentationRequest &request) override;
+    void OnFrameFlip(uint64_t vsyncTick) override;
 
     bool ClearFramebuffer(const GSContext &context, uint32_t rgba) override;
     uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) override;
@@ -171,6 +172,16 @@ private:
     // 纹理快照缓存（只在游戏线程访问）。命令持有 shared_ptr，淘汰不会悬空。
     std::unordered_map<uint64_t, std::shared_ptr<const std::vector<uint8_t>>> m_textureSnapshots;
     std::deque<uint64_t> m_textureSnapshotOrder;
+
+    // 上屏拷贝必须发生在翻页那一刻（见 OnFrameFlip）：Present 只缓存描述，
+    // 由游戏线程在命令流的帧边界处入队。
+    std::mutex m_flipMutex;
+    Command m_cachedPresent{};
+    bool m_hasCachedPresent = false;
+    // 翻页路径实际入队过多少次（>0 表示宿主路径不再上屏）。
+    uint64_t m_flipSerial = 0u;
+    // 上一次翻页上屏对应的 vsync 场号（同一场只上屏一次）。
+    uint64_t m_lastFlipTick = ~0ull;
 };
 
 // 按环境变量 PS2X_GS_BACKEND=cpu|gl|auto 选择后端（gpu 为 gl 的旧名，保留兼容）；

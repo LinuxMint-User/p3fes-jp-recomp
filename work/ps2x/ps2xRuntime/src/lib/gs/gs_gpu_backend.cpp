@@ -38,6 +38,11 @@ namespace
     // 当前生效的 GPU 后端（供主线程渲染循环调用）。同一时刻只允许一个。
     std::atomic<GSGpuBackend *> g_activeGpuBackend{nullptr};
 
+    // [who] EE 线程花在 Submit（纹理快照/命令录制）上的时间，与 GL 线程执行命令的时间。
+    // 用来判断 3D 掉帧是"提交侧"还是"绘制侧"造成的。
+    std::atomic<uint64_t> g_eeSubmitNs{0u};
+    std::atomic<uint64_t> g_glExecuteNs{0u};
+
     // 队列上限：超过就整体丢弃并重新同步，避免主线程卡顿导致内存无界增长。
     constexpr size_t kMaxQueuedCommands = 8192u;
 
@@ -498,6 +503,8 @@ struct GsGlRenderer
     uint64_t skippedBlend = 0u;
     uint64_t skippedTarget = 0u;
     uint64_t textureUploads = 0u;
+    // 每执行一条 Present（= 一次翻页上屏）加一，用来量真实出帧率。
+    uint64_t presents = 0u;
     uint64_t targetUploads = 0u;
     uint64_t clearCount = 0u;
     uint64_t dumpedTicks = 0u;
@@ -2028,6 +2035,7 @@ void GsGlRenderer::uploadRegion(const GsRegionUpload &region)
 // GL 绘制，例如纯视频/整屏 blit）时才用 Present 时刻的 VRAM 快照建一张兜底。
 void GsGlRenderer::presentTarget(const GSGpuBackend::Command &command)
 {
+    ++presents;
     if ((!dumpPresent && !displayPresent) ||
         command.presentWidth == 0u || command.presentHeight == 0u)
         return;
@@ -2459,6 +2467,7 @@ void GSGpuBackend::QueueRegionUpload(uint32_t dbp, uint32_t dbw, uint8_t dpsm,
 
 void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
 {
+    const auto submitStart = std::chrono::steady_clock::now();
     ++m_recordedPrimitives;
     Command command;
     command.kind = Command::Kind::Submit;
@@ -2490,6 +2499,11 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         m_cpu->Submit(batch);
 
     Enqueue(std::move(command));
+    g_eeSubmitNs.fetch_add(static_cast<uint64_t>(
+                               std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now() - submitStart)
+                                   .count()),
+                           std::memory_order_relaxed);
 }
 
 void GSGpuBackend::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
@@ -2534,6 +2548,19 @@ void GSGpuBackend::Enqueue(Command &&command)
 
 uint32_t GSGpuBackend::ExecutePendingCommands()
 {
+    // [who] 统计 GL 线程执行命令的耗时（含提前 return 的路径）。
+    struct ScopedExecTimer
+    {
+        std::chrono::steady_clock::time_point start{std::chrono::steady_clock::now()};
+        ~ScopedExecTimer()
+        {
+            g_glExecuteNs.fetch_add(static_cast<uint64_t>(
+                                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                            std::chrono::steady_clock::now() - start)
+                                            .count()),
+                                    std::memory_order_relaxed);
+        }
+    } scopedExecTimer;
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_renderQueue.swap(m_queue);
@@ -2604,6 +2631,9 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
 
         static uint64_t s_lastReport = 0u;
         static uint64_t s_lastDrawn = 0u;
+        static uint64_t s_lastPresents = 0u;
+        static uint64_t s_lastEeNs = 0u;
+        static uint64_t s_lastGlNs = 0u;
         static uint64_t s_lastRecorded = 0u;
         const uint64_t now = static_cast<uint64_t>(GetTime() * 1000.0);
         if (now - s_lastReport >= 2000u)
@@ -2637,6 +2667,9 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
                                           << " dropN=" << dropByCount
                                           << " dropB=" << dropByBytes
                                           << " texUpload=" << m_gl->textureUploads
+                                          << " flip/s=" << (m_gl->presents - s_lastPresents)
+                                          << " eeMs=" << ((g_eeSubmitNs.load() - s_lastEeNs) / 1000000ull)
+                                          << " glMs=" << ((g_glExecuteNs.load() - s_lastGlNs) / 1000000ull)
                                           << " fbUpload=" << m_gl->targetUploads
                                           << " clears=" << m_gl->clearCount
                                           << " skipTex=" << m_gl->skippedTexture
@@ -2654,6 +2687,9 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
                                           << " drops=" << m_droppedFrames
                                           << std::endl);
             s_lastDrawn = drawn;
+            s_lastPresents = m_gl->presents;
+            s_lastEeNs = g_eeSubmitNs.load();
+            s_lastGlNs = g_glExecuteNs.load();
             s_lastRecorded = recorded;
 
             static uint64_t s_lastSkips[6] = {};
@@ -2806,16 +2842,67 @@ PresentationFrame GSGpuBackend::Present(const GSPresentationRequest &request)
 void GSGpuBackend::OnFrameFlip(uint64_t vsyncTick)
 {
 #if !defined(PLATFORM_VITA)
+    // [flip-dbg] 翻页到上屏之间的漏斗：调用 / 同场去重 / 无缓存 / 真正入队。
+    static std::atomic<uint64_t> s_flipCalls{0u};
+    static std::atomic<uint64_t> s_flipTickSkip{0u};
+    static std::atomic<uint64_t> s_flipNoCache{0u};
+    static std::atomic<uint64_t> s_flipEnqueued{0u};
+    static std::atomic<int64_t> s_flipLastReportNs{0};
+    ++s_flipCalls;
+    const int64_t flipNowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+    struct FlipReport
+    {
+        uint64_t calls, tickSkips, noCache, enqueued;
+    };
+    auto reportFlip = [&](const char *tag) -> FlipReport
+    {
+        FlipReport r{s_flipCalls.load(), s_flipTickSkip.load(), s_flipNoCache.load(),
+                     s_flipEnqueued.load()};
+        int64_t last = s_flipLastReportNs.load(std::memory_order_relaxed);
+        if (last == 0)
+        {
+            s_flipLastReportNs.store(flipNowNs, std::memory_order_relaxed);
+        }
+        else if (flipNowNs - last >= 2000000000LL &&
+                 s_flipLastReportNs.compare_exchange_strong(last, flipNowNs))
+        {
+            static uint64_t s_prev[4] = {0u, 0u, 0u, 0u};
+            static uint64_t s_prevTick = 0u;
+            const uint64_t tickNow = vsyncTick;
+            const uint64_t tickDelta = (s_prevTick == 0u) ? 0u : (tickNow - s_prevTick);
+            s_prevTick = tickNow;
+            std::fprintf(stderr, "[flipdbg] %s tick=+%llu calls=+%llu tickSkip=+%llu noCache=+%llu enq=+%llu\n",
+                         tag,
+                         (unsigned long long)tickDelta,
+                         (unsigned long long)(r.calls - s_prev[0]),
+                         (unsigned long long)(r.tickSkips - s_prev[1]),
+                         (unsigned long long)(r.noCache - s_prev[2]),
+                         (unsigned long long)(r.enqueued - s_prev[3]));
+            std::fflush(stderr);
+            s_prev[0] = r.calls; s_prev[1] = r.tickSkips; s_prev[2] = r.noCache; s_prev[3] = r.enqueued;
+        }
+        return r;
+    };
     Command command;
     {
         std::lock_guard<std::mutex> lock(m_flipMutex);
         // 还没经过一次 Present（启动最初几场）时交给宿主路径，保证首帧能上屏。
         if (!m_hasCachedPresent)
+        {
+            ++s_flipNoCache;
+            reportFlip("skip");
             return;
+        }
         // 实测：每场会写两个 FRAME 寄存器（各触发一次翻页），其中第二次翻页时
         // 显示缓冲已被清空/重画（采样全黑）。只有本场第一次翻页才是帧边界。
         if (vsyncTick == m_lastFlipTick)
+        {
+            ++s_flipTickSkip;
+            reportFlip("skip");
             return;
+        }
         m_lastFlipTick = vsyncTick;
         command = m_cachedPresent;
         ++m_flipSerial;
@@ -2824,6 +2911,8 @@ void GSGpuBackend::OnFrameFlip(uint64_t vsyncTick)
     command.presentIncomplete = m_frameDropped;
     m_frameDropped = false;
     Enqueue(std::move(command));
+    ++s_flipEnqueued;
+    reportFlip("ok");
 #else
     (void)vsyncTick;
 #endif

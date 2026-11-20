@@ -3,7 +3,9 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
+#include <unordered_map>
 
 namespace ps2x::iop::detail
 {
@@ -40,6 +42,7 @@ namespace ps2x::iop::detail
                 m_next400 = kFirst400;
                 m_next408 = kFirst408;
                 m_next422 = kFirst422;
+                m_fnCalls.clear();
             }
 
             [[nodiscard]] RpcResult handleRpc(const RpcRequest &request) override
@@ -59,6 +62,29 @@ namespace ps2x::iop::detail
                 bool hasReply = request.receive.size >= sizeof(uint32_t);
                 {
                     std::lock_guard<std::mutex> lock(m_mutex);
+                    // [audio-probe] 摸清 ADX 的真实命令集：每个函数号打印前 8 次调用与参数。
+                    // 现在只认识 0x2/0x400/0x408/0x422 四个句柄函数，其余全忽略；
+                    // 实现播放前必须先看到"打开/播放/停止/循环/音量"到底用哪些号。
+                    uint32_t &calls = m_fnCalls[request.function];
+                    if (calls < 8u)
+                    {
+                        uint32_t args[4] = {0u, 0u, 0u, 0u};
+                        if (request.send.address != 0u && request.send.size != 0u)
+                        {
+                            const size_t bytes = request.send.size < sizeof(args) ? request.send.size : sizeof(args);
+                            (void)m_host.readGuest(request.send.address, args, bytes);
+                        }
+                        std::fprintf(stderr,
+                                     "[criadxi] fn=0x%03x n=%u send=0x%08x/%u recv=0x%08x/%u "
+                                     "mode=0x%x a=[%08x %08x %08x %08x]\n",
+                                     request.function, calls,
+                                     request.send.address, request.send.size,
+                                     request.receive.address, request.receive.size,
+                                     request.mode,
+                                     args[0], args[1], args[2], args[3]);
+                        std::fflush(stderr);
+                    }
+                    ++calls;
                     switch (request.function)
                     {
                     case 0x2u: // ADXI 初始化，返回服务句柄
@@ -98,6 +124,8 @@ namespace ps2x::iop::detail
 
             IopHost &m_host;
             std::mutex m_mutex;
+            // [audio-probe] 每个函数号被调用的次数（只用于限制打印条数）。
+            std::unordered_map<uint32_t, uint32_t> m_fnCalls;
             uint32_t m_next400 = kFirst400;
             uint32_t m_next408 = kFirst408;
             uint32_t m_next422 = kFirst422;

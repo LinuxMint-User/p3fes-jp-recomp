@@ -1133,17 +1133,45 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
     // 翻页 = 绘制缓冲切换（FRAME_x 的 fbp 变化），即命令流里的帧边界。
     if (regAddr == GS_REG_FRAME_1 || regAddr == GS_REG_FRAME_2)
     {
+        // [flip-probe] FRAME 写入次数 vs fbp 变化次数：
+        // 若写入远多于变化，说明 3D 场景里"翻页检测"漏掉了大部分帧。
+        static std::atomic<uint64_t> s_frameWrites{0u};
+        static std::atomic<uint64_t> s_fbpChanges{0u};
+        static std::atomic<int64_t> s_lastReportNs{0};
         const int slot = (regAddr == GS_REG_FRAME_1) ? 0 : 1;
         static uint32_t s_lastFbp[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
         const uint32_t fbp = static_cast<uint32_t>(value & 0x3FFu);
+        const uint64_t writes = ++s_frameWrites;
         if (fbp != s_lastFbp[slot])
         {
             s_lastFbp[slot] = fbp;
+            ++s_fbpChanges;
             g_gsFlipPending.store(true, std::memory_order_release);
             // 此刻上一帧的绘制/回传命令已全部入队，把上屏拷贝插在这里才能取到完整一帧；
             // 宿主线程任意时刻取景会抓到画到一半的缓冲（整屏闪 / 两三角形各自闪）。
             if (m_backend)
                 m_backend->OnFrameFlip(m_privRegs->vsyncTick.load(std::memory_order_relaxed));
+        }
+        const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+        int64_t last = s_lastReportNs.load(std::memory_order_relaxed);
+        if (last == 0)
+        {
+            s_lastReportNs.store(nowNs, std::memory_order_relaxed);
+        }
+        else if (nowNs - last >= 2000000000LL &&
+                 s_lastReportNs.compare_exchange_strong(last, nowNs))
+        {
+            static uint64_t s_lastWrites = 0u;
+            static uint64_t s_lastChanges = 0u;
+            const uint64_t changes = s_fbpChanges.load();
+            std::fprintf(stderr, "[flip] frameWrites=%llu(+%llu) fbpChanges=%llu(+%llu)\n",
+                         (unsigned long long)writes, (unsigned long long)(writes - s_lastWrites),
+                         (unsigned long long)changes, (unsigned long long)(changes - s_lastChanges));
+            std::fflush(stderr);
+            s_lastWrites = writes;
+            s_lastChanges = changes;
         }
     }
     const bool interestingReg =

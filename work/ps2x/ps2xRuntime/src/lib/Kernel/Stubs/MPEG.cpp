@@ -16,6 +16,9 @@ extern "C"
 }
 #endif
 
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <deque>
 #include <memory>
 
@@ -1166,6 +1169,31 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                       int64_t pts90k = -1,
                                       int64_t dts90k = -1)
         {
+            // [audio-probe] SFD/OP 的音频包统计：与 criadxi（BGM）分开记，
+            // 用来确认 OP 的声音到底走哪条链路、量有多大。
+            if (streamType == kMpegStrADPCM || streamType == kMpegStrPCM)
+            {
+                static std::atomic<uint64_t> s_audioEvents{0u};
+                static std::atomic<uint64_t> s_audioBytes{0u};
+                static std::atomic<int64_t> s_lastReportNs{0};
+                const uint64_t events = ++s_audioEvents;
+                const uint64_t bytes = (s_audioBytes += len);
+                const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count();
+                int64_t last = s_lastReportNs.load(std::memory_order_relaxed);
+                if (last == 0)
+                {
+                    s_lastReportNs.store(nowNs, std::memory_order_relaxed);
+                }
+                else if (nowNs - last >= 2000000000LL &&
+                         s_lastReportNs.compare_exchange_strong(last, nowNs))
+                {
+                    std::fprintf(stderr, "[audio] sfdPkts=%llu sfdKB=%llu\n",
+                                 (unsigned long long)events, (unsigned long long)(bytes >> 10));
+                    std::fflush(stderr);
+                }
+            }
             MpegStreamCallbackEvent event{};
             event.mpegAddr = mpegAddr;
             event.streamType = streamType;

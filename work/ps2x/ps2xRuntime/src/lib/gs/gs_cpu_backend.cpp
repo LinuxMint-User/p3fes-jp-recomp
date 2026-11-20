@@ -2942,11 +2942,19 @@ void GSCpuBackend::InvalidateDecodedTexturesOverlapping(uint32_t firstPage, uint
 {
     if (lastPage <= firstPage)
         return;
+    bool any = false;
     for (auto &entry : m_decodedTextures)
     {
         if (entry.valid && entry.firstPage < lastPage && firstPage < entry.lastPage)
+        {
             entry.valid = false;
+            any = true;
+        }
     }
+    // 没有任何重叠时不要动全局世代：否则每图元都会让调色板纹理重新展开、
+    // 并清空页缓存（实测这是 3D 场景的主要开销之一）。
+    if (!any)
+        return;
     m_texturePageCache.Invalidate();
     ++m_vramGeneration;
     ++m_clutGeneration;
@@ -3137,8 +3145,15 @@ bool GSCpuBackend::AcquireGpuTexture(const GSContext &context,
         return false;
 
     // 渲染目标可能同时被当作纹理采样（反馈效果），先把与目标帧缓冲重叠的缓存失效。
-    // 与 CPU 光栅化用的是同一个（scissor 上界）区间，避免过度失效导致每图元重新解码。
-    if (context.frame.fbw != 0u)
+    // 这个检查是每图元执行的；P3FES 并不采样正在绘制的帧缓冲，而它在 3D 场景里会把
+    // 与帧缓冲页区间重叠的贴图逐图元重新解码 + 重传（texUpload 约 2 万次/秒）。
+    // 默认关闭，需要时用 PS2X_GS_FB_TEX_INVALIDATE=1 打开。
+    static const bool s_fbTexInvalidate = []()
+    {
+        const char *value = std::getenv("PS2X_GS_FB_TEX_INVALIDATE");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (s_fbTexInvalidate && context.frame.fbw != 0u)
     {
         uint32_t firstPage = 0u;
         uint32_t lastPage = 0u;

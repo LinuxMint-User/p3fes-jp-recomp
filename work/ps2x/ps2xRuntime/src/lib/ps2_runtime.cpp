@@ -2868,13 +2868,18 @@ void PS2Runtime::run()
         });
         // 渲染线程先消费本帧命令（必须在 latch 之前，否则 GPU 渲染会落后一帧），
         // 之后再取 GL 成品视图；有 GL 帧时就不必再上传 CPU 成品帧。
+        // [host-probe] 宿主循环分段计时：3D 里 flip/s 很低，需要知道时间花在哪一段。
+        const auto hpStart = std::chrono::steady_clock::now();
         ExecuteGsGpuPendingCommands();
+        const auto hpExec = std::chrono::steady_clock::now();
 
         uint32_t presentWidth = FB_WIDTH;
         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
         GsGpuPresentView gpuView{};
         const bool hasGpuView = CopyGsGpuPresentedTexture(gpuView);
+        const auto hpCopy = std::chrono::steady_clock::now();
         UploadFrame(frameTex, this, presentWidth, presentHeight, !hasGpuView);
+        const auto hpUpload = std::chrono::steady_clock::now();
         // 只在切换显示源时打一行：正常情况下整局只有少数几次（视频/标题等阶段边界），
         // 如果这里每帧都在 gl/cpu 之间来回，就是闪烁。
         static bool lastGpuSource = false;
@@ -2970,6 +2975,48 @@ void PS2Runtime::run()
             m_debugUiDrawCallback(*this, m_debugUiUserData);
         }
         EndDrawing();
+
+        {
+            // [host-probe] 每 2 秒汇总一次宿主循环各段耗时（单位 ms，窗口 2 秒）。
+            static auto hpReportStart = std::chrono::steady_clock::now();
+            static uint64_t hpFrames = 0u;
+            static uint64_t hpExecNs = 0u;
+            static uint64_t hpCopyNs = 0u;
+            static uint64_t hpUploadNs = 0u;
+            static uint64_t hpDrawNs = 0u;
+            static uint64_t hpFrameNs = 0u;
+            const auto hpEnd = std::chrono::steady_clock::now();
+            const auto toNs = [](auto delta)
+            {
+                return static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(delta).count());
+            };
+            ++hpFrames;
+            hpExecNs += toNs(hpExec - hpStart);
+            hpCopyNs += toNs(hpCopy - hpExec);
+            hpUploadNs += toNs(hpUpload - hpCopy);
+            hpDrawNs += toNs(hpEnd - hpUpload);
+            hpFrameNs += toNs(hpEnd - hpStart);
+            if (hpEnd - hpReportStart >= std::chrono::milliseconds(2000))
+            {
+                std::fprintf(stderr,
+                             "[host] fps=%.1f exec=%llums copy=%llums upload=%llums draw=%llums frame=%llums\n",
+                             static_cast<double>(hpFrames) * 0.5,
+                             (unsigned long long)(hpExecNs / 1000000ull),
+                             (unsigned long long)(hpCopyNs / 1000000ull),
+                             (unsigned long long)(hpUploadNs / 1000000ull),
+                             (unsigned long long)(hpDrawNs / 1000000ull),
+                             (unsigned long long)(hpFrameNs / 1000000ull));
+                std::fflush(stderr);
+                hpReportStart = hpEnd;
+                hpFrames = 0u;
+                hpExecNs = 0u;
+                hpCopyNs = 0u;
+                hpUploadNs = 0u;
+                hpDrawNs = 0u;
+                hpFrameNs = 0u;
+            }
+        }
 
         if (WindowShouldClose())
         {

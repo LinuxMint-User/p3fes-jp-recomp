@@ -1,8 +1,77 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_host_backend.h"
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <vector>
+
+namespace
+{
+    // [audio-probe] 各音频链路的实测量，用来区分：
+    //  - SFD/OP 的音频包（guest 自己喂 VAG）
+    //  - libsd 的 voice 命令（SE）
+    //  - 宿主解码并播放的次数
+    // 每 2 秒在有变化时打一行，正常跑不会刷屏。
+    struct AudioProbeStats
+    {
+        std::atomic<uint64_t> vagTransfers{0u};
+        std::atomic<uint64_t> vagBytes{0u};
+        std::atomic<uint64_t> bufferDecodes{0u};
+        std::atomic<uint64_t> sdCommands{0u};
+        std::atomic<uint64_t> plays{0u};
+        std::atomic<int64_t> lastReportNs{0};
+        uint64_t lastVag = 0u;
+        uint64_t lastBytes = 0u;
+        uint64_t lastBuffer = 0u;
+        uint64_t lastCmds = 0u;
+        uint64_t lastPlays = 0u;
+    };
+    AudioProbeStats g_audioProbe;
+
+    void reportAudioProbe()
+    {
+        const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+        int64_t last = g_audioProbe.lastReportNs.load(std::memory_order_relaxed);
+        if (last == 0)
+        {
+            g_audioProbe.lastReportNs.store(nowNs, std::memory_order_relaxed);
+            return;
+        }
+        if (nowNs - last < 2000000000LL)
+            return;
+        if (!g_audioProbe.lastReportNs.compare_exchange_strong(last, nowNs))
+            return;
+
+        const uint64_t vag = g_audioProbe.vagTransfers.load();
+        const uint64_t bytes = g_audioProbe.vagBytes.load();
+        const uint64_t buffer = g_audioProbe.bufferDecodes.load();
+        const uint64_t cmds = g_audioProbe.sdCommands.load();
+        const uint64_t plays = g_audioProbe.plays.load();
+        if (vag == g_audioProbe.lastVag && bytes == g_audioProbe.lastBytes &&
+            buffer == g_audioProbe.lastBuffer && cmds == g_audioProbe.lastCmds &&
+            plays == g_audioProbe.lastPlays)
+            return;
+
+        std::fprintf(stderr,
+                     "[audio] vag=%llu(+%llu) vagKB=%llu(+%llu) bufDecode=%llu(+%llu) "
+                     "sdCmd=%llu(+%llu) plays=%llu(+%llu)\n",
+                     (unsigned long long)vag, (unsigned long long)(vag - g_audioProbe.lastVag),
+                     (unsigned long long)(bytes >> 10), (unsigned long long)((bytes - g_audioProbe.lastBytes) >> 10),
+                     (unsigned long long)buffer, (unsigned long long)(buffer - g_audioProbe.lastBuffer),
+                     (unsigned long long)cmds, (unsigned long long)(cmds - g_audioProbe.lastCmds),
+                     (unsigned long long)plays, (unsigned long long)(plays - g_audioProbe.lastPlays));
+        std::fflush(stderr);
+        g_audioProbe.lastVag = vag;
+        g_audioProbe.lastBytes = bytes;
+        g_audioProbe.lastBuffer = buffer;
+        g_audioProbe.lastCmds = cmds;
+        g_audioProbe.lastPlays = plays;
+    }
+}
 
 namespace
 {
@@ -109,6 +178,9 @@ void PS2AudioBackend::onVagTransfer(const uint8_t *rdram, uint32_t srcAddr, uint
     sample.sampleRate = sampleRate;
     m_sampleBank[physAddr] = std::move(sample);
     m_mostRecentSampleKey = physAddr;
+    ++g_audioProbe.vagTransfers;
+    g_audioProbe.vagBytes += sizeBytes;
+    reportAudioProbe();
 }
 
 void PS2AudioBackend::onVagTransferFromBuffer(const uint8_t *data, uint32_t sizeBytes, uint32_t keyAddr)
@@ -136,6 +208,8 @@ void PS2AudioBackend::onVagTransferFromBuffer(const uint8_t *data, uint32_t size
         m_loadOrderSamples.erase(m_loadOrderSamples.begin());
         m_loadOrderSampleKeys.erase(m_loadOrderSampleKeys.begin());
     }
+    ++g_audioProbe.bufferDecodes;
+    reportAudioProbe();
 }
 
 namespace
@@ -149,6 +223,8 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
 {
     if (sid != 0x80000701u)
         return;
+
+    ++g_audioProbe.sdCommands;
 
     if ((rpcNum == LIBSD_CMD_SET_VOICE || (rpcNum & 0xFF00u) == 0x8100u) &&
         sendBuf && sendSize >= 20)
@@ -190,6 +266,7 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
         }
         play(sampleAddr, pitch, 1.0f, voiceIndex);
     }
+    reportAudioProbe();
 }
 
 void PS2AudioBackend::play(uint32_t sampleAddr, float pitch, float volume, uint32_t voiceIndex)
@@ -304,6 +381,7 @@ void PS2AudioBackend::playDecodedSample(uint32_t sampleKey, DecodedSample &sampl
     SetSoundVolume(snd, volume);
     m_impl->activeSounds.push_back({snd, sampleKey});
     PlaySound(snd);
+    ++g_audioProbe.plays;
 #endif
 }
 

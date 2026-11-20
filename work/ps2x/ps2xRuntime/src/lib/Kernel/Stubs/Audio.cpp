@@ -1,8 +1,14 @@
 #include "Common.h"
 #include "Audio.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstring>
+#include <map>
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace ps2_stubs
 {
@@ -128,6 +134,92 @@ namespace ps2_stubs
         (void)arg4;
         (void)arg5;
         (void)arg6;
+
+        // [sdr:90f0] 探针：0x90F0 是 libsdr 的通用命令块（64 字节）。
+        // 记录 调用点(ra) + 前 8 个字 + 次数，每 2 秒打印一次；
+        // 任何参数落在 EE 主存范围时，把该地址前 16 字节也 dump 出来，
+        // 用来确认它到底是“命令”还是“指向待搬运音频数据的指针”。
+        if (cmd == 0x90F0u && rdram != nullptr && cmdArg1 >= 8u)
+        {
+            static std::mutex s_mutex;
+            static std::map<std::array<uint32_t, 8>, std::pair<uint32_t, uint64_t>> s_sig;
+            static uint64_t s_overflow = 0u;
+            static int64_t s_lastNs = 0;
+
+            std::lock_guard<std::mutex> lock(s_mutex);
+            std::array<uint32_t, 8> words{};
+            const uint32_t bufAddr = cmdArg0 & PS2_RAM_MASK;
+            for (uint32_t i = 0u; i < 8u && (i + 1u) * 4u <= cmdArg1; ++i)
+            {
+                if (bufAddr + i * 4u + 4u > PS2_RAM_SIZE)
+                    break;
+                std::memcpy(&words[i], rdram + bufAddr + i * 4u, sizeof(uint32_t));
+            }
+
+            const uint32_t ra = getRegU32(ctx, 31);
+            auto it = s_sig.find(words);
+            if (it == s_sig.end())
+            {
+                if (s_sig.size() < 96u)
+                    s_sig.emplace(words, std::make_pair(ra, 1ull));
+                else
+                    ++s_overflow;
+            }
+            else
+            {
+                ++it->second.second;
+            }
+
+            const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count();
+            if (s_lastNs == 0)
+            {
+                s_lastNs = nowNs;
+            }
+            else if (nowNs - s_lastNs >= 2000000000LL)
+            {
+                s_lastNs = nowNs;
+                std::vector<std::pair<uint64_t, std::pair<uint32_t, std::array<uint32_t, 8>>>> rows;
+                rows.reserve(s_sig.size());
+                uint64_t total = 0u;
+                for (const auto &entry : s_sig)
+                {
+                    total += entry.second.second;
+                    rows.push_back({entry.second.second, {entry.second.first, entry.first}});
+                }
+                std::sort(rows.begin(), rows.end(),
+                          [](const auto &a, const auto &b) { return a.first > b.first; });
+
+                std::fprintf(stderr, "[sdr:90f0] n=%llu distinct=%zu overflow=%llu\n",
+                             (unsigned long long)total, rows.size(),
+                             (unsigned long long)s_overflow);
+                for (size_t i = 0u; i < rows.size() && i < 12u; ++i)
+                {
+                    const auto &row = rows[i];
+                    std::fprintf(stderr, "[sdr:90f0] ra=%08x x%llu w=", row.second.first,
+                                 (unsigned long long)row.first);
+                    for (uint32_t k = 0u; k < 8u; ++k)
+                        std::fprintf(stderr, " %08x", row.second.second[k]);
+                    std::fprintf(stderr, "\n");
+                    // 参数里出现 EE 主存地址时，dump 该地址开头 16 字节。
+                    for (uint32_t k = 2u; k < 8u; ++k)
+                    {
+                        const uint32_t v = row.second.second[k];
+                        if (v < 0x00100000u || v >= PS2_RAM_SIZE)
+                            continue;
+                        const uint32_t a = v & PS2_RAM_MASK;
+                        std::fprintf(stderr, "           data@%08x:", a);
+                        for (uint32_t b = 0u; b < 16u && a + b < PS2_RAM_SIZE; ++b)
+                            std::fprintf(stderr, " %02x", rdram[a + b]);
+                        std::fprintf(stderr, "\n");
+                    }
+                }
+                std::fflush(stderr);
+                s_sig.clear();
+                s_overflow = 0u;
+            }
+        }
 
         // 转发：EE 侧 libsdr 只负责打包，实际处理由宿主 libsd 服务接管
         // （sid 0x80000701）。走和 SifCallRpc 相同的路径。

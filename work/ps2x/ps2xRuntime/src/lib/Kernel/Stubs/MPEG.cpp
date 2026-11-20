@@ -23,6 +23,7 @@ extern "C"
 #include <memory>
 
 #include "Syscalls/Helpers/State.h"
+#include "runtime/ps2_audio.h"
 
 namespace ps2_stubs
 {
@@ -1211,9 +1212,12 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         void processPssBuffer(uint32_t mpegAddr,
                               MpegPlaybackState &playback,
                               std::vector<MpegStreamCallbackEvent> &callbackEvents,
+                              bool &audioFed,
                               bool finalChunk = false)
         {
             std::vector<uint8_t> &buffer = playback.pssBuffer;
+            // 只有第一个 mpeg 上下文负责喂宿主音频；本调用内所有音频包都要喂。
+            const bool feedAudioInThisCall = !audioFed;
 
             while (true)
             {
@@ -1250,10 +1254,34 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
 
                 const uint8_t streamId = buffer[3u];
 
+                // [audio-probe] OP/SFD 里到底有哪些 PES 流、各出现多少次：
+                // 用来确认"OP 没有音频包"是数据里真没有，还是我们的解析漏了。
+                {
+                    static std::mutex s_idMutex;
+                    static std::array<uint32_t, 256> s_idCount{};
+                    std::lock_guard<std::mutex> lock(s_idMutex);
+                    if (s_idCount[streamId]++ < 4u)
+                    {
+                        std::fprintf(stderr, "[mpeg:pss] id=0x%02x n=%u pktLen=%u buf=%zu\n",
+                                     streamId, s_idCount[streamId] - 1u,
+                                     readBe16(buffer.data() + 4u), buffer.size());
+                        // 私有流（0xBD..0xC1）很可能是音频：dump 载荷头，区分 PS2 ADPCM / MPEG 音频。
+                        if (streamId >= 0xBDu && streamId <= 0xC1u && buffer.size() >= 22u)
+                        {
+                            std::fprintf(stderr, "[mpeg:pss]   head:");
+                            for (size_t i = 6u; i < 22u; ++i)
+                                std::fprintf(stderr, " %02x", buffer[i]);
+                            std::fprintf(stderr, "\n");
+                        }
+                        std::fflush(stderr);
+                    }
+                }
+
                 if (streamId == kMpegProgramEnd)
                 {
                     playback.streamEnded = true;
                     playback.cdStreamGeneration = g_mpeg_stub_state.cdStreamGeneration;
+                    ps2x::movie_audio::reset();
                     flushDecoderIfEnded(playback);
                     erasePssPrefix(playback, buffer.size());
                     return;
@@ -1379,6 +1407,14 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 {
                     const MpegPesHeader pes = parsePesHeader(buffer.data(), packetEnd);
                     const size_t payloadStart = pes.payloadOffset;
+                    // 宿主侧直接解 ADX 并出声：guest 是否注册流回调都不影响 OP/过场音频。
+                    if (feedAudioInThisCall && payloadStart < packetEnd)
+                    {
+                        ps2x::movie_audio::feed(streamId,
+                                                buffer.data() + payloadStart,
+                                                packetEnd - payloadStart);
+                        audioFed = true;
+                    }
                     if (payloadStart < packetEnd && payloadStart < playback.pssGuestAddrs.size())
                     {
                         queueStreamCallbackEvent(
@@ -1398,6 +1434,29 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                             pes.pts90k,
                             pes.dts90k);
                     }
+                    // [audio-probe] 音频包是否真的走到了派发这一步（payload 有效范围）。
+                    {
+                        static std::mutex s_audMutex;
+                        static std::array<uint32_t, 256> s_audCount{};
+                        std::lock_guard<std::mutex> lock(s_audMutex);
+                        if (s_audCount[streamId]++ < 8u)
+                        {
+                            std::fprintf(stderr, "[mpeg:aud] id=0x%02x n=%u payload=%zu send=0x%08x",
+                                         streamId, s_audCount[streamId] - 1u,
+                                         packetEnd - payloadStart,
+                                         payloadStart < playback.pssGuestAddrs.size()
+                                             ? playback.pssGuestAddrs[payloadStart]
+                                             : 0u);
+                            if (payloadStart < packetEnd)
+                            {
+                                std::fprintf(stderr, " head:");
+                                for (size_t i = payloadStart; i < std::min(packetEnd, payloadStart + 12u); ++i)
+                                    std::fprintf(stderr, " %02x", buffer[i]);
+                            }
+                            std::fprintf(stderr, "\n");
+                            std::fflush(stderr);
+                        }
+                    }
                 }
 
                 erasePssPrefix(playback, packetEnd);
@@ -1407,7 +1466,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         void finishPlaybackStream(uint32_t mpegAddr, MpegPlaybackState &playback)
         {
             std::vector<MpegStreamCallbackEvent> ignoredCallbacks;
-            processPssBuffer(mpegAddr, playback, ignoredCallbacks, true);
+            bool audioFed = false;
+            processPssBuffer(mpegAddr, playback, ignoredCallbacks, audioFed, true);
+            ps2x::movie_audio::reset();
             playback.streamEnded = true;
             playback.cdStreamGeneration = g_mpeg_stub_state.cdStreamGeneration;
             flushDecoderIfEnded(playback);
@@ -1467,16 +1528,22 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                             const uint8_t *data,
                             size_t size,
                             uint32_t guestAddr,
-                            std::vector<MpegStreamCallbackEvent> &callbackEvents)
+                            std::vector<MpegStreamCallbackEvent> &callbackEvents,
+                            bool &audioFed)
         {
             if (!data || size == 0)
             {
                 return;
             }
 
+            // 同一份码流会喂给多个 mpeg 上下文（旧上下文没删时 states=2），
+            // 但宿主侧音频只有一路，只能喂一次，否则同一段音频会被重复解码。
+            const bool doFeedAudio = !audioFed;
             if (playback.sawInput && playback.cdStreamGeneration != g_mpeg_stub_state.cdStreamGeneration)
             {
                 playback = makeFreshPlaybackState();
+                if (doFeedAudio)
+                    ps2x::movie_audio::reset();
             }
 
             if (playback.streamEnded)
@@ -1488,6 +1555,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 }
 
                 playback = makeFreshPlaybackState();
+                if (doFeedAudio)
+                    ps2x::movie_audio::reset();
             }
 
             if (!playback.sawInput)
@@ -1502,7 +1571,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 playback.pssGuestAddrs.push_back(guestAddr + static_cast<uint32_t>(i));
             }
-            processPssBuffer(mpegAddr, playback, callbackEvents);
+            processPssBuffer(mpegAddr, playback, callbackEvents, audioFed);
         }
 
         size_t appendGuestBytes(uint32_t mpegAddr,
@@ -1529,13 +1598,15 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     break;
                 }
 
+                bool audioFed = false;
                 appendPssBytes(
                     mpegAddr,
                     playback,
                     src,
                     chunk,
                     curAddr,
-                    callbackEvents);
+                    callbackEvents,
+                    audioFed);
                 copied += chunk;
             }
             return copied;
@@ -1994,6 +2065,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 return;
             }
 
+            // 新的影片文件开始读（不在已知区间里的 PSS pack）：先停掉菜单/标题 BGM。
+            // 有的播片没有音频流，不能等 [movie:adx] 才开始停。
+            if (isPss && !regionHit)
+                ps2x::bgm_audio::stop();
+
             // 记录/扩展影片 LBN 区间，后续续块按区间继续喂。
             if (isPss || regionHit)
             {
@@ -2032,6 +2108,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
 
             // [EXPERIMENT] 该读块若已被 HLE 预读喂过，则跳过，避免重复喂包
             const bool feedThisRead = (!isPss && !regionHit) ? true : pssShouldFeedLbn(lbn, sectors);
+            bool audioFed = false;
             for (auto &[mpegAddr, playback] : g_mpeg_stub_state.playbackByMpeg)
             {
                 if (!feedThisRead)
@@ -2047,7 +2124,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                    data + pssOffset,
                                    static_cast<size_t>(byteCount) - pssOffset,
                                    guestAddr + static_cast<uint32_t>(pssOffset),
-                                   callbackEvents);
+                                   callbackEvents,
+                                   audioFed);
                 }
                 else
                 {
@@ -2197,10 +2275,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         }
 
         g_pssFedLbnEnd = lbn + kSectorsPerChunk;
+        bool audioFed = false;
         for (auto &[mpegAddr, playback] : g_mpeg_stub_state.playbackByMpeg)
         {
             std::vector<MpegStreamCallbackEvent> callbackEvents;
-            appendPssBytes(mpegAddr, playback, dst, kChunkBytes, s_guestBuf, callbackEvents);
+            appendPssBytes(mpegAddr, playback, dst, kChunkBytes, s_guestBuf, callbackEvents, audioFed);
         }
 
         ++s_chunks;
@@ -2294,6 +2373,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         g_mpeg_stub_state.callbacksByMpeg[mpegAddr].push_back(
             MpegRegisteredCallback{callbackType, 0u, callbackFunc, callbackData, handle, false});
 
+        // [audio-probe] 普通回调注册（含"一帧解完"通知）。
+        std::fprintf(stderr, "[mpeg:cb] mpeg=0x%08x type=0x%x fn=0x%08x data=0x%08x\n",
+                     mpegAddr, callbackType, callbackFunc, callbackData);
+        std::fflush(stderr);
+
         setReturnU32(ctx, handle);
     }
 
@@ -2312,6 +2396,12 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         const uint32_t handle = g_mpeg_stub_state.nextCallbackHandle++;
         g_mpeg_stub_state.callbacksByMpeg[mpegAddr].push_back(
             MpegRegisteredCallback{streamType, streamId, callbackFunc, callbackData, handle, true});
+
+        // [audio-probe] 流回调注册：streamType=1(PCM)/2(ADPCM) 就是 OP 音频的落点。
+        std::fprintf(stderr, "[mpeg:strcb] mpeg=0x%08x type=0x%x id=0x%x fn=0x%08x data=0x%08x\n",
+                     mpegAddr, streamType, streamId, callbackFunc, callbackData);
+        std::fflush(stderr);
+
         setReturnU32(ctx, 0u);
     }
 

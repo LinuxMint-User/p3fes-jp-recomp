@@ -1,5 +1,9 @@
 #include <algorithm>
 #include <cctype>
+#include <utility>
+#include <vector>
+
+#include "runtime/ps2_audio.h"
 
 namespace
 {
@@ -445,6 +449,25 @@ namespace
             const uint64_t relativeLbn = static_cast<uint64_t>(lbn - entry.baseLbn);
             const uint64_t offset = relativeLbn * kCdSectorSize;
             const bool ok = readHostRange(entry.hostPath, offset, dst, byteCount);
+            if (ok && key.find("bgm") != std::string::npos)
+            {
+                // bgm.cvm 里的音频都是 ADX，头落在扇区边界上。
+                // 游戏只读开头一小段就把流交给 IOP（我们 HLE 掉了），所以这里顺手把整首读进内存。
+                for (size_t off = 0u; off + 0x20u <= byteCount; off += kCdSectorSize)
+                {
+                    uint64_t totalBytes = 0u;
+                    if (!ps2x::bgm_audio::probeAdx(dst + off, byteCount - off, &totalBytes))
+                        continue;
+                    const uint64_t headerOffset = offset + off;
+                    if (headerOffset + totalBytes > entry.sizeBytes)
+                        break;
+                    std::vector<uint8_t> adx(static_cast<size_t>(totalBytes));
+                    if (!readHostRange(entry.hostPath, headerOffset, adx.data(), adx.size()))
+                        break;
+                    ps2x::bgm_audio::startAdx(key.c_str(), headerOffset, std::move(adx));
+                    break;
+                }
+            }
             {
                 static uint32_t s_mapLog = 0u;
                 if (s_mapLog < 200u)

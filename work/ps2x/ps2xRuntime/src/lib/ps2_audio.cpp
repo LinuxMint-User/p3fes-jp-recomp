@@ -1,10 +1,17 @@
 #include "runtime/ps2_audio.h"
+#include "runtime/ps2_audio_adx.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_host_backend.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace
@@ -138,6 +145,315 @@ namespace ps2_vag
                 std::vector<int16_t> &outPcm, uint32_t &outSampleRate);
 }
 
+namespace
+{
+    // PSS/SFD 内嵌 ADX 的实时播放器状态：
+    //  - feed()（guest 线程）把 ADX 字节流解成 PCM，写进环形缓冲
+    //  - raylib 音频线程回调按真实时间取走，取不够就补零并记 underrun
+    // 环形缓冲按 int16 计（立体声时左右交错），1<<20 个样本 ≈ 12 秒。
+    struct AdxStream
+    {
+        static constexpr size_t kRingSamples = 1u << 20;
+
+        AudioStream stream{};
+        bool streamReady = false;
+        int streamChannels = 0;
+        uint32_t sampleRate = 0;
+
+        bool decoderReady = false;
+        bool haveStreamId = false;
+        uint8_t streamId = 0xFFu;
+        bool rejected[256]{};
+        ps2_adx::Decoder decoder;
+        std::vector<uint8_t> pending;
+        std::vector<int16_t> blockL;
+        std::vector<int16_t> blockR;
+
+        std::vector<int16_t> ring;
+        std::atomic<size_t> readPos{0u};
+        std::atomic<size_t> writePos{0u};
+        std::atomic<uint64_t> underruns{0u};
+        uint64_t decodedFrames = 0u;
+        uint64_t droppedSamples = 0u;
+        uint64_t fedBytes = 0u;
+        uint64_t reportedBytes = 0u;
+        int64_t lastReportNs = 0;
+
+    };
+
+    // BGM：整首 ADX 压缩数据常驻内存，由 raylib 音频回调按需解码（不依赖游戏续读）。
+    struct BgmPlayer
+    {
+        AudioStream stream{};
+        bool streamReady = false;
+        int streamChannels = 0;
+        uint32_t sampleRate = 0;
+        uint32_t frames = 0;
+
+        std::mutex mutex; // 保护 data/offset/decoder（加载与回调并发）
+        std::vector<uint8_t> data;
+        size_t offset = 0u;
+        bool ready = false;
+        ps2_adx::Decoder decoder;
+        int16_t blockL[32]{};
+        int16_t blockR[32]{};
+
+        // 回调请求的帧数不一定是一整块（32 帧）的整数倍，半块留到下次，不能丢。
+        int16_t carry[64]{};
+        size_t carrySize = 0u;
+        size_t carryPos = 0u;
+
+        std::atomic<uint64_t> underruns{0u};
+        std::atomic<uint64_t> loops{0u};
+        std::string key;
+        uint64_t fileOffset = 0u;
+    };
+
+    AdxStream *g_movieStream = nullptr;
+    BgmPlayer *g_bgmPlayer = nullptr;
+    PS2AudioBackend *g_audioBackendInstance = nullptr;
+
+    void adxAudioCallbackImpl(AdxStream *s, void *bufferData, unsigned int frames)
+    {
+        int16_t *out = static_cast<int16_t *>(bufferData);
+        if (!s || !out)
+            return;
+
+        const size_t channels = static_cast<size_t>(s->streamChannels > 0 ? s->streamChannels : 2);
+        const size_t need = static_cast<size_t>(frames) * channels;
+        const size_t read = s->readPos.load(std::memory_order_relaxed);
+        const size_t write = s->writePos.load(std::memory_order_acquire);
+        size_t avail = write - read;
+        if (avail > need)
+            avail = need;
+
+        if (avail != 0u)
+        {
+            const size_t ringSize = s->ring.size();
+            size_t pos = read % ringSize;
+            size_t first = std::min(avail, ringSize - pos);
+            std::memcpy(out, s->ring.data() + pos, first * sizeof(int16_t));
+            if (first < avail)
+                std::memcpy(out + first, s->ring.data(), (avail - first) * sizeof(int16_t));
+            s->readPos.store(read + avail, std::memory_order_release);
+        }
+        if (avail < need)
+        {
+            std::memset(out + avail, 0, (need - avail) * sizeof(int16_t));
+            s->underruns.fetch_add(1u, std::memory_order_relaxed);
+        }
+    }
+
+    void movieAdxAudioCallback(void *bufferData, unsigned int frames)
+    {
+        adxAudioCallbackImpl(g_movieStream, bufferData, frames);
+    }
+
+    // 停掉 BGM 输出。调用方不能持有 b.mutex（m_mutex 可以持有）。
+    bool stopBgmPlayer(BgmPlayer &b)
+    {
+        bool wasPlaying = false;
+        {
+            std::lock_guard<std::mutex> bl(b.mutex);
+            wasPlaying = b.ready;
+            b.ready = false;
+            b.carrySize = 0u;
+            b.carryPos = 0u;
+        }
+        if (wasPlaying && b.streamReady && IsAudioDeviceReady())
+            StopAudioStream(b.stream);
+        return wasPlaying;
+    }
+
+    // 直接在音频线程里按需解码；拿不到锁或没准备好就补零，不阻塞混音。
+    void bgmAdxAudioCallback(void *bufferData, unsigned int frames)
+    {
+        BgmPlayer *p = g_bgmPlayer;
+        int16_t *out = static_cast<int16_t *>(bufferData);
+        if (!p || !out)
+            return;
+
+        const size_t channels = p->streamChannels == 1 ? 1u : 2u;
+        const size_t need = static_cast<size_t>(frames) * channels;
+        std::unique_lock<std::mutex> lock(p->mutex, std::try_to_lock);
+        if (!lock.owns_lock() || !p->ready || p->data.empty())
+        {
+            std::memset(out, 0, need * sizeof(int16_t));
+            ++p->underruns;
+            return;
+        }
+
+        const size_t frameBytes = 18u * channels;
+        const size_t blockSamples = 32u * channels;
+        size_t written = 0u;
+
+        // 1) 先把上次剩的半块吐出去
+        while (written < need && p->carryPos < p->carrySize)
+            out[written++] = p->carry[p->carryPos++];
+        if (p->carryPos >= p->carrySize)
+            p->carryPos = p->carrySize = 0u;
+
+        // 2) 整块解到输出缓冲
+        while (written + blockSamples <= need)
+        {
+            if (p->offset + frameBytes > p->data.size())
+            {
+                if (p->data.size() < frameBytes)
+                    break;
+                p->offset = 0u;
+                p->decoder.reset();
+                ++p->loops;
+            }
+            const uint8_t *src = p->data.data() + p->offset;
+            p->decoder.decodeBlock(src, 0u, p->blockL);
+            if (channels == 2u)
+                p->decoder.decodeBlock(src + 18u, 1u, p->blockR);
+            p->offset += frameBytes;
+            for (size_t i = 0u; i < 32u; ++i)
+            {
+                out[written++] = p->blockL[i];
+                if (channels == 2u)
+                    out[written++] = p->blockR[i];
+            }
+        }
+
+        // 3) 不足一块：整块解进 carry，吐出这次需要的部分，剩下的留给下次
+        if (written < need)
+        {
+            if (p->offset + frameBytes > p->data.size() && p->data.size() >= frameBytes)
+            {
+                p->offset = 0u;
+                p->decoder.reset();
+                ++p->loops;
+            }
+            if (p->offset + frameBytes <= p->data.size())
+            {
+                const uint8_t *src = p->data.data() + p->offset;
+                p->decoder.decodeBlock(src, 0u, p->blockL);
+                if (channels == 2u)
+                    p->decoder.decodeBlock(src + 18u, 1u, p->blockR);
+                p->offset += frameBytes;
+
+                size_t n = 0u;
+                for (size_t i = 0u; i < 32u; ++i)
+                {
+                    p->carry[n++] = p->blockL[i];
+                    if (channels == 2u)
+                        p->carry[n++] = p->blockR[i];
+                }
+                p->carrySize = n;
+                p->carryPos = 0u;
+                while (written < need && p->carryPos < p->carrySize)
+                    out[written++] = p->carry[p->carryPos++];
+                if (p->carryPos >= p->carrySize)
+                    p->carryPos = p->carrySize = 0u;
+            }
+        }
+
+        if (written < need)
+        {
+            std::memset(out + written, 0, (need - written) * sizeof(int16_t));
+            ++p->underruns;
+        }
+    }
+
+    // 按 ADX 头的采样率/声道建立（或重建）raylib 输出流。调用方需持有音频锁。
+    bool ensureAdxOutputStream(AdxStream &m, const ps2_adx::Info &info, const char *tag,
+                               void (*callback)(void *, unsigned int))
+    {
+        if (m.streamReady && m.streamChannels == static_cast<int>(info.channels) &&
+            m.sampleRate == info.sampleRate)
+        {
+            return true;
+        }
+        if (m.streamReady)
+        {
+            StopAudioStream(m.stream);
+            UnloadAudioStream(m.stream);
+            m.streamReady = false;
+        }
+        m.stream = LoadAudioStream(info.sampleRate, 16u, info.channels);
+        if (!IsAudioStreamValid(m.stream))
+        {
+            std::fprintf(stderr, "[%s] InitAudioStream failed rate=%u ch=%u\n",
+                         tag, info.sampleRate, info.channels);
+            std::fflush(stderr);
+            return false;
+        }
+        m.streamChannels = static_cast<int>(info.channels);
+        m.sampleRate = info.sampleRate;
+        m.readPos.store(0u, std::memory_order_relaxed);
+        m.writePos.store(0u, std::memory_order_relaxed);
+        SetAudioStreamCallback(m.stream, callback);
+        SetAudioStreamVolume(m.stream, 0.9f);
+        PlayAudioStream(m.stream);
+        m.streamReady = true;
+        return true;
+    }
+
+    // 把 pending 里完整的 18/36 字节块解成 PCM 写入环形缓冲。调用方需持有音频锁。
+    void decodePendingAdx(AdxStream &m)
+    {
+        const uint32_t channels = m.decoder.info().channels;
+        const size_t frameBytes = 18u * static_cast<size_t>(channels);
+        size_t consumed = 0u;
+        while (m.pending.size() - consumed >= frameBytes)
+        {
+            const uint8_t *p = m.pending.data() + consumed;
+            m.decoder.decodeBlock(p, 0u, m.blockL.data());
+            if (channels == 2u)
+                m.decoder.decodeBlock(p + 18u, 1u, m.blockR.data());
+            consumed += frameBytes;
+
+            const size_t samplesPerBlock = 32u * channels;
+            size_t w = m.writePos.load(std::memory_order_relaxed);
+            const size_t r = m.readPos.load(std::memory_order_acquire);
+            const size_t room = m.ring.size() - (w - r);
+            const size_t n = std::min(samplesPerBlock, room);
+            for (size_t i = 0u; i < 32u && i * channels < n; ++i)
+            {
+                m.ring[(w + i * channels) % m.ring.size()] = m.blockL[i];
+                if (channels == 2u && i * channels + 1u < n)
+                    m.ring[(w + i * channels + 1u) % m.ring.size()] = m.blockR[i];
+            }
+            w += n;
+            m.writePos.store(w, std::memory_order_release);
+            if (n < samplesPerBlock)
+                m.droppedSamples += samplesPerBlock - n;
+            m.decodedFrames += 32u;
+        }
+        if (consumed != 0u)
+            m.pending.erase(m.pending.begin(), m.pending.begin() + consumed);
+    }
+
+    void reportAdxStream(AdxStream &m, const char *tag)
+    {
+        const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+        if (m.lastReportNs == 0)
+        {
+            m.lastReportNs = nowNs;
+            return;
+        }
+        if (nowNs - m.lastReportNs < 2000000000LL)
+            return;
+        const size_t w = m.writePos.load(std::memory_order_relaxed);
+        const size_t r = m.readPos.load(std::memory_order_acquire);
+        const int channels = m.streamChannels > 0 ? m.streamChannels : 2;
+        m.lastReportNs = nowNs;
+        m.reportedBytes = m.fedBytes;
+        std::fprintf(stderr,
+                     "[%s] bytes=%llu frames=%llu queuedMs=%.1f underruns=%llu dropped=%llu\n",
+                     tag, (unsigned long long)m.fedBytes, (unsigned long long)m.decodedFrames,
+                     static_cast<double>(w - r) / (static_cast<double>(m.sampleRate) *
+                                                   static_cast<double>(channels)) * 1000.0,
+                     (unsigned long long)m.underruns.load(), (unsigned long long)m.droppedSamples);
+        std::fflush(stderr);
+    }
+
+}
+
 struct PS2AudioBackend::Impl
 {
     struct TrackedSound
@@ -146,16 +462,47 @@ struct PS2AudioBackend::Impl
         uint32_t sampleKey;
     };
     std::vector<TrackedSound> activeSounds;
+    AdxStream movie;
+    BgmPlayer bgm;
 };
 
 PS2AudioBackend::PS2AudioBackend() : m_impl(std::make_unique<Impl>())
 {
+    AdxStream &movie = m_impl->movie;
+    movie.ring.assign(AdxStream::kRingSamples, 0);
+    movie.blockL.resize(32);
+    movie.blockR.resize(32);
+    movie.pending.reserve(8192);
+    g_movieStream = &movie;
+    g_bgmPlayer = &m_impl->bgm;
+    g_audioBackendInstance = this;
 }
 
 PS2AudioBackend::~PS2AudioBackend()
 {
     if (m_impl)
         stopAll();
+#if !defined(PLATFORM_VITA)
+    if (m_impl)
+    {
+        if (m_impl->movie.streamReady && IsAudioDeviceReady())
+        {
+            StopAudioStream(m_impl->movie.stream);
+            UnloadAudioStream(m_impl->movie.stream);
+        }
+        m_impl->movie.streamReady = false;
+
+        if (m_impl->bgm.streamReady && IsAudioDeviceReady())
+        {
+            StopAudioStream(m_impl->bgm.stream);
+            UnloadAudioStream(m_impl->bgm.stream);
+        }
+        m_impl->bgm.streamReady = false;
+    }
+    g_movieStream = nullptr;
+    g_bgmPlayer = nullptr;
+    g_audioBackendInstance = nullptr;
+#endif
 }
 
 void PS2AudioBackend::onVagTransfer(const uint8_t *rdram, uint32_t srcAddr, uint32_t sizeBytes)
@@ -225,6 +572,105 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
         return;
 
     ++g_audioProbe.sdCommands;
+
+    // [audio-probe] libsd 到底在调哪些函数号（每个号打印前 4 次，带前 4 个参数）。
+    // 用来找真正的 voice transfer / keyon / 音量控制，现有实现只认 0x8010。
+    {
+        static std::mutex s_fnMutex;
+        static std::unordered_map<uint32_t, uint32_t> s_fnCalls;
+        static std::unordered_map<uint32_t, uint32_t> s_fnWindow;
+        static int64_t s_lastReportNs = 0;
+        std::lock_guard<std::mutex> lock(s_fnMutex);
+
+        // 每 2 秒汇总一次函数号调用次数，避免只看得到"前 4 次"。
+        const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+        if (s_lastReportNs == 0)
+        {
+            s_lastReportNs = nowNs;
+        }
+        else if (nowNs - s_lastReportNs >= 2000000000LL)
+        {
+            s_lastReportNs = nowNs;
+            std::fprintf(stderr, "[libsd:sum]");
+            for (const auto &entry : s_fnWindow)
+            {
+                if (entry.second != 0u)
+                    std::fprintf(stderr, " %04x:%u", entry.first, entry.second);
+            }
+            std::fprintf(stderr, "\n");
+            std::fflush(stderr);
+            s_fnWindow.clear();
+        }
+        ++s_fnWindow[rpcNum];
+
+        uint32_t &calls = s_fnCalls[rpcNum];
+        if (calls < 4u)
+        {
+            uint32_t args[4] = {0u, 0u, 0u, 0u};
+            if (sendBuf != nullptr && sendSize != 0u)
+            {
+                const size_t bytes = sendSize < sizeof(args) ? sendSize : sizeof(args);
+                std::memcpy(args, sendBuf, bytes);
+            }
+            std::fprintf(stderr,
+                         "[libsd] fn=0x%04x n=%u send=%u recv=%u a=[%08x %08x %08x %08x]\n",
+                         rpcNum, calls, sendSize, recvSize,
+                         args[0], args[1], args[2], args[3]);
+            std::fflush(stderr);
+        }
+        ++calls;
+
+        // 命令一旦变化就打印（带相对时间和与上次调用的间隔），用来找"停止 BGM"这种
+        // 可能和旧轮询包逐字节相同、但出现在关键时刻的命令。
+        static std::string s_lastPayload;
+        static int64_t s_lastCallNs = 0;
+        static const int64_t s_t0Ns = nowNs;
+        if (sendBuf != nullptr && sendSize != 0u)
+        {
+            if (s_lastCallNs != 0)
+            {
+                const double gapMs = static_cast<double>(nowNs - s_lastCallNs) / 1e6;
+                if (gapMs > 500.0)
+                {
+                    std::fprintf(stderr, "[sdcmd] gap=%.0fms t=%.2f\n",
+                                 gapMs, static_cast<double>(nowNs - s_t0Ns) / 1e9);
+                    std::fflush(stderr);
+                }
+            }
+            s_lastCallNs = nowNs;
+
+            std::string payload(reinterpret_cast<const char *>(sendBuf), sendSize);
+            if (payload != s_lastPayload)
+            {
+                s_lastPayload = payload;
+                std::fprintf(stderr, "[sdcmd] t=%.2f rpc=%04x send=%u w=",
+                             static_cast<double>(nowNs - s_t0Ns) / 1e9, rpcNum, sendSize);
+                for (uint32_t w = 0u; w + 4u <= sendSize && w < 64u; w += 4u)
+                {
+                    uint32_t v = 0u;
+                    std::memcpy(&v, sendBuf + w, sizeof(v));
+                    std::fprintf(stderr, " %08x", v);
+                }
+                std::fprintf(stderr, "\n");
+                std::fflush(stderr);
+            }
+        }
+    }
+
+    // SDRDRV 0x90F0 的“流结束”包：word1==2 且 word6==0xffffffff。
+    // 游戏离开标题进入 logo 时就是发这个包让 IOP 停掉 ADX 流；我们没有 IOP，
+    // 只能按这个包的语义停掉宿主侧的 BGM。
+    if (rpcNum == 0x90F0u && sendBuf != nullptr && sendSize >= 28u)
+    {
+        uint32_t w1 = 0u;
+        uint32_t w6 = 0u;
+        std::memcpy(&w1, sendBuf + 4u, sizeof(w1));
+        std::memcpy(&w6, sendBuf + 24u, sizeof(w6));
+        if (w1 == 2u && w6 == 0xFFFFFFFFu)
+            stopBgmAdx();
+    }
 
     if ((rpcNum == LIBSD_CMD_SET_VOICE || (rpcNum & 0xFF00u) == 0x8100u) &&
         sendBuf && sendSize >= 20)
@@ -403,4 +849,304 @@ void PS2AudioBackend::stopAll()
     }
     m_impl->activeSounds.clear();
 #endif
+}
+
+void PS2AudioBackend::resetMovieAdx()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    AdxStream &m = m_impl->movie;
+    // 只停止“继续喂数据”，已经解出的 PCM 留在环形缓冲里自然放完。
+    m.decoderReady = false;
+    m.haveStreamId = false;
+    m.streamId = 0xFFu;
+    std::memset(m.rejected, 0, sizeof(m.rejected));
+    m.pending.clear();
+    m.decoder.reset();
+}
+
+void PS2AudioBackend::feedMovieAdx(uint8_t streamId, const uint8_t *data, size_t size)
+{
+    if (!data || size == 0u)
+        return;
+#if defined(PLATFORM_VITA)
+    (void)streamId;
+    return;
+#else
+    if (!m_audioReady)
+        return;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    AdxStream &m = m_impl->movie;
+
+    if (m.decoderReady)
+    {
+        if (streamId != m.streamId)
+            return;
+    }
+    else
+    {
+        // 头还没解析成功：只跟一条流走；解析失败就把这条流拉黑，换下一条。
+        if (m.rejected[streamId])
+            return;
+        if (!m.haveStreamId)
+        {
+            m.haveStreamId = true;
+            m.streamId = streamId;
+        }
+        else if (streamId != m.streamId)
+        {
+            return;
+        }
+    }
+
+    // 同一个 stream id 里又出现完整 ADX 头：说明换片了但没 reset，
+    // 若不重新开始，头部会被当成 ADPCM 解码成爆音。
+    if (m.decoderReady)
+    {
+        ps2_adx::Decoder probe;
+        if (probe.init(data, size))
+        {
+            std::fprintf(stderr, "[movie:adx] restart id=0x%02x\n", streamId);
+            std::fflush(stderr);
+            m.decoderReady = false;
+            m.pending.clear();
+            m.decoder.reset();
+        }
+    }
+
+    m.fedBytes += size;
+    m.pending.insert(m.pending.end(), data, data + size);
+
+    if (!m.decoderReady)
+    {
+        if (m.pending.size() < 4u)
+            return;
+        // 非 ADX 的音频流（例如 MPEG 音频）直接放弃，避免无限堆积。
+        if (m.pending[0] != 0x80u || m.pending[1] != 0x00u)
+        {
+            std::fprintf(stderr, "[movie:adx] skip stream=0x%02x head=%02x%02x\n",
+                         streamId, m.pending[0], m.pending[1]);
+            std::fflush(stderr);
+            m.rejected[streamId] = true;
+            m.pending.clear();
+            m.streamId = 0xFFu;
+            m.haveStreamId = false;
+            return;
+        }
+        const uint32_t headerEnd =
+            (static_cast<uint32_t>(m.pending[2]) << 8 | static_cast<uint32_t>(m.pending[3])) + 4u;
+        if (m.pending.size() < headerEnd)
+            return;
+        if (!m.decoder.init(m.pending.data(), m.pending.size()))
+        {
+            std::fprintf(stderr, "[movie:adx] header rejected stream=0x%02x\n", streamId);
+            std::fflush(stderr);
+            m.rejected[streamId] = true;
+            m.pending.clear();
+            m.streamId = 0xFFu;
+            m.haveStreamId = false;
+            return;
+        }
+
+        const ps2_adx::Info &info = m.decoder.info();
+        if (!ensureAdxOutputStream(m, info, "movie:adx", movieAdxAudioCallback))
+        {
+            m.pending.clear();
+            return;
+        }
+
+        m.pending.erase(m.pending.begin(), m.pending.begin() + headerEnd);
+        m.decoderReady = true;
+
+        // 播片开始：菜单/标题 BGM 必须先停，否则两路叠在一起会削波成爆音。
+        if (stopBgmPlayer(m_impl->bgm))
+        {
+            std::fprintf(stderr, "[bgm:adx] stop (movie start)\n");
+            std::fflush(stderr);
+        }
+
+        std::fprintf(stderr, "[movie:adx] start id=0x%02x rate=%u ch=%u frames=%u dataOff=%u\n",
+                     streamId, info.sampleRate, info.channels, info.frames, info.dataOffset);
+        std::fflush(stderr);
+    }
+
+    decodePendingAdx(m);
+    reportAdxStream(m, "movie:adx");
+#endif
+}
+
+// BGM：调用方（光盘读取层）已经把整首 ADX 读进内存，这里只保留压缩数据，
+// 由音频回调按需解码。不再依赖游戏续读，因此不会因为游戏停止读盘而断音。
+void PS2AudioBackend::startBgmAdx(const char *key, uint64_t fileOffset,
+                                  std::vector<uint8_t> &&adxBytes)
+{
+    if (!key || adxBytes.size() < 0x20u)
+        return;
+#if defined(PLATFORM_VITA)
+    return;
+#else
+    if (!m_audioReady)
+        return;
+
+    ps2_adx::Decoder probe;
+    if (!probe.init(adxBytes.data(), adxBytes.size()))
+        return;
+    const ps2_adx::Info &info = probe.info();
+    if (adxBytes.size() <= info.dataOffset)
+        return;
+
+    // [bgm:dump] 设 PS2X_DUMP_BGM=1 时，把开头 3 秒 PCM 原样写到 /tmp，供离线比对解码正确性。
+    if (std::getenv("PS2X_DUMP_BGM") != nullptr)
+    {
+        ps2_adx::Decoder d = probe;
+        const size_t ch = info.channels;
+        const size_t fb = 18u * ch;
+        const size_t maxBlocks = (static_cast<size_t>(info.sampleRate) * 3u) / 32u;
+        int16_t bl[32]{};
+        int16_t br[32]{};
+        std::vector<int16_t> pcm;
+        pcm.reserve(maxBlocks * 32u * ch);
+        size_t pos = info.dataOffset;
+        for (size_t b = 0u; b < maxBlocks && pos + fb <= adxBytes.size(); ++b, pos += fb)
+        {
+            d.decodeBlock(adxBytes.data() + pos, 0u, bl);
+            if (ch == 2u)
+                d.decodeBlock(adxBytes.data() + pos + 18u, 1u, br);
+            for (size_t i = 0u; i < 32u; ++i)
+            {
+                pcm.push_back(bl[i]);
+                if (ch == 2u)
+                    pcm.push_back(br[i]);
+            }
+        }
+        char path[64];
+        std::snprintf(path, sizeof(path), "/tmp/bgm_%06llx.s16",
+                      static_cast<unsigned long long>(fileOffset & 0xffffffu));
+        if (FILE *f = std::fopen(path, "wb"))
+        {
+            std::fwrite(pcm.data(), sizeof(int16_t), pcm.size(), f);
+            std::fclose(f);
+            std::fprintf(stderr, "[bgm:dump] %s rate=%u ch=%u samples=%zu\n",
+                         path, info.sampleRate, info.channels, pcm.size());
+            std::fflush(stderr);
+        }
+    }
+
+    BgmPlayer &p = m_impl->bgm;
+    std::lock_guard<std::mutex> backendLock(m_mutex);
+
+    // 游戏重读同一首（循环/回放）时不重复载入。
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        if (p.ready && p.key == key && p.fileOffset == fileOffset && p.streamReady)
+            return;
+    }
+
+    if (!p.streamReady || p.streamChannels != static_cast<int>(info.channels) ||
+        p.sampleRate != info.sampleRate)
+    {
+        if (p.streamReady)
+        {
+            StopAudioStream(p.stream);
+            UnloadAudioStream(p.stream);
+            p.streamReady = false;
+        }
+        p.stream = LoadAudioStream(info.sampleRate, 16u, info.channels);
+        if (!IsAudioStreamValid(p.stream))
+        {
+            std::fprintf(stderr, "[bgm:adx] InitAudioStream failed rate=%u ch=%u\n",
+                         info.sampleRate, info.channels);
+            std::fflush(stderr);
+            return;
+        }
+        p.streamChannels = static_cast<int>(info.channels);
+        p.sampleRate = info.sampleRate;
+        SetAudioStreamCallback(p.stream, bgmAdxAudioCallback);
+        SetAudioStreamVolume(p.stream, 0.8f);
+        p.streamReady = true;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        p.ready = false;
+        p.data.assign(adxBytes.begin() + info.dataOffset, adxBytes.end());
+        p.offset = 0u;
+        p.carrySize = 0u;
+        p.carryPos = 0u;
+        p.decoder = probe;
+        p.frames = info.frames;
+        p.key = key;
+        p.fileOffset = fileOffset;
+        p.underruns.store(0u, std::memory_order_relaxed);
+        p.loops.store(0u, std::memory_order_relaxed);
+        p.ready = true;
+    }
+    PlayAudioStream(p.stream);
+
+    std::fprintf(stderr,
+                 "[bgm:adx] start %s off=0x%llx rate=%u ch=%u frames=%u pcmBytes=%zu\n",
+                 key, (unsigned long long)fileOffset, info.sampleRate, info.channels,
+                 info.frames, p.data.size());
+    std::fflush(stderr);
+#endif
+}
+
+void PS2AudioBackend::stopBgmAdx()
+{
+#if defined(PLATFORM_VITA)
+    return;
+#else
+    if (!m_audioReady)
+        return;
+    if (stopBgmPlayer(m_impl->bgm))
+    {
+        std::fprintf(stderr, "[bgm:adx] stop\n");
+        std::fflush(stderr);
+    }
+#endif
+}
+
+namespace ps2x
+{
+    namespace movie_audio
+    {
+        void feed(uint8_t streamId, const uint8_t *data, size_t size)
+        {
+            if (g_audioBackendInstance)
+                g_audioBackendInstance->feedMovieAdx(streamId, data, size);
+        }
+
+        void reset()
+        {
+            if (g_audioBackendInstance)
+                g_audioBackendInstance->resetMovieAdx();
+        }
+    }
+
+    namespace bgm_audio
+    {
+        bool probeAdx(const uint8_t *header, size_t avail, uint64_t *totalBytes)
+        {
+            ps2_adx::Decoder probe;
+            if (!probe.init(header, avail))
+                return false;
+            const ps2_adx::Info &info = probe.info();
+            const uint64_t blocks = (static_cast<uint64_t>(info.frames) + 31u) / 32u;
+            if (totalBytes)
+                *totalBytes = info.dataOffset + blocks * 18u * info.channels;
+            return true;
+        }
+
+        void startAdx(const char *key, uint64_t fileOffset, std::vector<uint8_t> &&adxBytes)
+        {
+            if (g_audioBackendInstance)
+                g_audioBackendInstance->startBgmAdx(key, fileOffset, std::move(adxBytes));
+        }
+
+        void stop()
+        {
+            if (g_audioBackendInstance)
+                g_audioBackendInstance->stopBgmAdx();
+        }
+    }
 }

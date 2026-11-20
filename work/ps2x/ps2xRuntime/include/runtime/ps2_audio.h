@@ -1,6 +1,7 @@
 #ifndef PS2_AUDIO_H
 #define PS2_AUDIO_H
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -25,6 +26,16 @@ public:
     void stopAll();
     void setAudioReady(bool ready) { m_audioReady = ready; }
 
+    // PSS/SFD 里的私有音频流（CRI ADX）由宿主直接解码播放。
+    // 只取第一条音频流，直到 reset() 为止。
+    void feedMovieAdx(uint8_t streamId, const uint8_t *data, size_t size);
+    void resetMovieAdx();
+
+    // 光盘流里的 BGM（bgm.cvm 中的 ADX）：整首压缩数据驻留内存，由音频回调按需解码。
+    void startBgmAdx(const char *key, uint64_t fileOffset, std::vector<uint8_t> &&adxBytes);
+    // 停掉当前 BGM（进播片时用）。
+    void stopBgmAdx();
+
 private:
     struct DecodedSample
     {
@@ -45,5 +56,24 @@ private:
                           bool isBgm = false);
     void pruneFinishedSounds();
 };
+
+// 给 MPEG 解复用器用的免 runtime 指针入口（内部转发到唯一后端实例）。
+namespace ps2x
+{
+    namespace movie_audio
+    {
+        void feed(uint8_t streamId, const uint8_t *data, size_t size);
+        void reset();
+    }
+
+    namespace bgm_audio
+    {
+        // 校验 p 处是否是 ADX 头；成功时返回整首（含头）的字节数。
+        bool probeAdx(const uint8_t *header, size_t avail, uint64_t *totalBytes);
+        // 整首 ADX 数据（从文件头开始）交给后端播放。
+        void startAdx(const char *key, uint64_t fileOffset, std::vector<uint8_t> &&adxBytes);
+        void stop();
+    }
+}
 
 #endif

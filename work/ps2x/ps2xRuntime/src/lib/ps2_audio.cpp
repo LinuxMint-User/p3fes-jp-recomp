@@ -621,42 +621,6 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
             std::fflush(stderr);
         }
         ++calls;
-
-        // 命令一旦变化就打印（带相对时间和与上次调用的间隔），用来找"停止 BGM"这种
-        // 可能和旧轮询包逐字节相同、但出现在关键时刻的命令。
-        static std::string s_lastPayload;
-        static int64_t s_lastCallNs = 0;
-        static const int64_t s_t0Ns = nowNs;
-        if (sendBuf != nullptr && sendSize != 0u)
-        {
-            if (s_lastCallNs != 0)
-            {
-                const double gapMs = static_cast<double>(nowNs - s_lastCallNs) / 1e6;
-                if (gapMs > 500.0)
-                {
-                    std::fprintf(stderr, "[sdcmd] gap=%.0fms t=%.2f\n",
-                                 gapMs, static_cast<double>(nowNs - s_t0Ns) / 1e9);
-                    std::fflush(stderr);
-                }
-            }
-            s_lastCallNs = nowNs;
-
-            std::string payload(reinterpret_cast<const char *>(sendBuf), sendSize);
-            if (payload != s_lastPayload)
-            {
-                s_lastPayload = payload;
-                std::fprintf(stderr, "[sdcmd] t=%.2f rpc=%04x send=%u w=",
-                             static_cast<double>(nowNs - s_t0Ns) / 1e9, rpcNum, sendSize);
-                for (uint32_t w = 0u; w + 4u <= sendSize && w < 64u; w += 4u)
-                {
-                    uint32_t v = 0u;
-                    std::memcpy(&v, sendBuf + w, sizeof(v));
-                    std::fprintf(stderr, " %08x", v);
-                }
-                std::fprintf(stderr, "\n");
-                std::fflush(stderr);
-            }
-        }
     }
 
     // SDRDRV 0x90F0 的“流结束”包：word1==2 且 word6==0xffffffff。

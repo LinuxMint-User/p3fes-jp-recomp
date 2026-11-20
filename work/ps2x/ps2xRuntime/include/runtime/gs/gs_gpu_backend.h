@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class GSCpuBackend;
@@ -166,6 +167,14 @@ private:
     uint64_t m_droppedFrames = 0u;
     // 队列里命令携带的像素数据总量（纹理/区域快照），用于避免渲染线程落后时内存无界增长。
     uint64_t m_queuedBytes = 0u;
+    // 已计入 m_queuedBytes 的纹理快照（按 shared_ptr 身份去重）：同一条纹理被多条
+    // Submit 引用时只计一次，否则 512² 纹理在第 256 条就会误触 256MB 上限。
+    std::unordered_set<const void *> m_countedTextures;
+    // 诊断：上次统计窗口内的队列峰值与丢弃原因（条数 / 字节）。
+    size_t m_peakQueueDepth = 0u;
+    uint64_t m_peakQueuedBytes = 0u;
+    uint64_t m_droppedByCount = 0u;
+    uint64_t m_droppedByBytes = 0u;
     // 当前传输命令（游戏线程）。用于在传输完成时把目标区域快照入队。
     GSTransferCommand m_transfer{};
     bool m_transferActive = false;

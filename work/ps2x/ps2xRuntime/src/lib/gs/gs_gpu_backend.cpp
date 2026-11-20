@@ -2339,6 +2339,15 @@ void GSGpuBackend::Reset()
     m_textureSnapshots.clear();
     m_textureSnapshotOrder.clear();
     {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        m_queuedBytes = 0u;
+        m_countedTextures.clear();
+        m_peakQueueDepth = 0u;
+        m_peakQueuedBytes = 0u;
+        m_droppedByCount = 0u;
+        m_droppedByBytes = 0u;
+    }
+    {
         std::lock_guard<std::mutex> lock(m_flipMutex);
         m_hasCachedPresent = false;
         m_flipSerial = 0u;
@@ -2485,26 +2494,32 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
 
 void GSGpuBackend::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
 {
-    Command command;
-    command.kind = Command::Kind::LoadClut;
-    command.tex0 = tex0;
-    command.texclut = texclut;
-    Enqueue(std::move(command));
+    // CLUT 只影响 CPU 侧的解码缓存（调色板展开）；GL 线程不消费这条命令，
+    // 入队只会白占队列槽位，3D 场景里每秒几十上百条就是纯浪费。
     m_cpu->LoadClut(tex0, texclut);
 }
 
 void GSGpuBackend::Enqueue(Command &&command)
 {
     std::lock_guard<std::mutex> lock(m_queueMutex);
-    const uint64_t cost = static_cast<uint64_t>(command.region.rgba.size()) +
-                          (command.texturePixels ? command.texturePixels->size() : 0u);
+    // 纹理快照是 shared_ptr：同一帧里几千条 Submit 引用同一张纹理时只能计一次，
+    // 否则 512²(1MB) 纹理在第 256 条就撞上 256MB 上限，整队被清空。
+    uint64_t textureBytes = 0u;
+    if (command.texturePixels && m_countedTextures.insert(command.texturePixels.get()).second)
+        textureBytes = static_cast<uint64_t>(command.texturePixels->size());
+    const uint64_t cost = static_cast<uint64_t>(command.region.rgba.size()) + textureBytes;
     // 命令数或携带的数据量任一超限都整体丢弃：渲染线程已经明显落后，
     // 继续堆积只会把内存吃光（纹理/区域快照是 MB 级的）。
     if (m_queue.size() >= kMaxQueuedCommands ||
         (cost != 0u && m_queuedBytes + cost > (256ull << 20)))
     {
+        if (m_queue.size() >= kMaxQueuedCommands)
+            ++m_droppedByCount;
+        else
+            ++m_droppedByBytes;
         m_queue.clear();
         m_queuedBytes = 0u;
+        m_countedTextures.clear();
         m_frameDropped = true;
         ++m_droppedFrames;
         // Present 本身如果撞上溢出，之前画的东西也已经丢了，必须标记为不完整。
@@ -2513,6 +2528,8 @@ void GSGpuBackend::Enqueue(Command &&command)
     }
     m_queuedBytes += cost;
     m_queue.push_back(std::move(command));
+    m_peakQueueDepth = std::max(m_peakQueueDepth, m_queue.size());
+    m_peakQueuedBytes = std::max(m_peakQueuedBytes, m_queuedBytes);
 }
 
 uint32_t GSGpuBackend::ExecutePendingCommands()
@@ -2521,6 +2538,7 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_renderQueue.swap(m_queue);
         m_queuedBytes = 0u;
+        m_countedTextures.clear();
     }
     if (m_renderQueue.empty())
         return 0u;
@@ -2595,9 +2613,29 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
             // 3D 场景里 rec/s 很小说明几何根本没到 GS（VU1/VIF1 侧），不是渲染问题。
             const uint64_t drawn = m_gl->drawnPrimitives;
             const uint64_t recorded = m_recordedPrimitives;
+            // 队列峰值与丢弃原因：区分"条数先到"还是"字节先到"，是判断要不要合批的依据。
+            size_t peakDepth = 0u;
+            uint64_t peakBytes = 0u;
+            uint64_t dropByCount = 0u;
+            uint64_t dropByBytes = 0u;
+            {
+                std::lock_guard<std::mutex> lock(m_queueMutex);
+                peakDepth = m_peakQueueDepth;
+                peakBytes = m_peakQueuedBytes;
+                dropByCount = m_droppedByCount;
+                dropByBytes = m_droppedByBytes;
+                m_peakQueueDepth = 0u;
+                m_peakQueuedBytes = 0u;
+                m_droppedByCount = 0u;
+                m_droppedByBytes = 0u;
+            }
             RUNTIME_LOG("[gpu:gl] rec/s=" << (recorded - s_lastRecorded)
                                           << " drawn/s=" << (drawn - s_lastDrawn)
                                           << " drawn=" << drawn
+                                          << " qPeak=" << peakDepth
+                                          << " qPeakMB=" << (peakBytes >> 20)
+                                          << " dropN=" << dropByCount
+                                          << " dropB=" << dropByBytes
                                           << " texUpload=" << m_gl->textureUploads
                                           << " fbUpload=" << m_gl->targetUploads
                                           << " clears=" << m_gl->clearCount

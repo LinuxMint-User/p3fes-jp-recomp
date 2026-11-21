@@ -1,15 +1,19 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_audio_adx.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_se.h"
 #include "ps2_host_backend.h"
+#include "ps2_runtime.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -248,6 +252,85 @@ namespace
     AdxStream *g_movieStream = nullptr;
     BgmPlayer *g_bgmPlayer = nullptr;
     PS2AudioBackend *g_audioBackendInstance = nullptr;
+
+    // SE（按键音效）：音序器与 voice 都在 PS2SeEngine 里，这里只负责一条
+    // 48kHz 立体声 raylib 输出流和惰性载入 COMSE。
+    PS2SeEngine *g_seEngine = nullptr;
+    AudioStream g_seStream{};
+    bool g_seStreamReady = false;
+
+    void seAudioCallback(void *bufferData, unsigned int frames)
+    {
+        if (g_seEngine != nullptr)
+        {
+            g_seEngine->render(static_cast<int16_t *>(bufferData), frames);
+            return;
+        }
+        if (bufferData != nullptr)
+            std::memset(bufferData, 0, static_cast<size_t>(frames) * 2u * sizeof(int16_t));
+    }
+
+    // 首次触发时建立单条 SE 输出流；失败时不重试（避免每个按键都刷日志）。
+    bool ensureSeOutputStream()
+    {
+        if (g_seStreamReady)
+            return true;
+        if (!IsAudioDeviceReady())
+            return false;
+        g_seStream = LoadAudioStream(PS2SeEngine::kSampleRate, 16u, 2u);
+        if (!IsAudioStreamValid(g_seStream))
+        {
+            std::fprintf(stderr, "[se:warn] LoadAudioStream 失败，SE 禁用\n");
+            std::fflush(stderr);
+            return false;
+        }
+        SetAudioStreamCallback(g_seStream, seAudioCallback);
+        SetAudioStreamVolume(g_seStream, 0.9f);
+        PlayAudioStream(g_seStream);
+        g_seStreamReady = true;
+        return true;
+    }
+
+    // 在 cdRoot/hostRoot 下按现有资源约定找 COMSE 三件套。
+    // 找不到时只警告一次并返回 false（调用方据此禁用 SE）。
+    bool loadSeComse(PS2SeEngine &engine)
+    {
+        const PS2Runtime::IoPaths &io = PS2Runtime::getIoPaths();
+        std::error_code ec;
+        std::filesystem::path roots[3];
+        roots[0] = io.cdRoot;
+        roots[1] = io.hostRoot;
+        // 本地开发布局：work/game 的兄弟目录 assets/data/SOUND/SPU。
+        if (!io.cdRoot.empty())
+            roots[2] = io.cdRoot.parent_path() / "assets";
+
+        const char *subs[2] = {"data/SOUND/SPU", "SOUND/SPU"};
+        for (const auto &root : roots)
+        {
+            if (root.empty())
+                continue;
+            for (const char *sub : subs)
+            {
+                const std::filesystem::path base = root / sub;
+                if (!std::filesystem::exists(base / "COMSE.HD", ec))
+                    continue;
+                const std::string hd = (base / "COMSE.HD").string();
+                const std::string bd = (base / "COMSE.BD").string();
+                const std::string sq = (base / "COMSE.SQ").string();
+                if (engine.loadBank(0u, hd.c_str(), bd.c_str(), sq.c_str()))
+                {
+                    std::fprintf(stderr, "[se:bank] COMSE 载入自 %s\n", base.string().c_str());
+                    std::fflush(stderr);
+                    return true;
+                }
+            }
+        }
+
+        std::fprintf(stderr, "[se:warn] 找不到 COMSE.HD（cdRoot=%s），SE 禁用\n",
+                     io.cdRoot.string().c_str());
+        std::fflush(stderr);
+        return false;
+    }
 
     void adxAudioCallbackImpl(AdxStream *s, void *bufferData, unsigned int frames)
     {
@@ -547,6 +630,11 @@ struct PS2AudioBackend::Impl
     std::vector<TrackedSound> activeSounds;
     AdxStream movie;
     BgmPlayer bgm;
+    // SE：宿主侧音效引擎（SIF 0x90F0 触发），首次触发时才载入 COMSE。
+    PS2SeEngine se;
+    bool seLoadTried = false;
+    bool seReady = false;
+    bool seEntryWarned = false;
     // 从任意带 rdram 的调用里记下来，供 [bgm:slot] 探针读取 EE 内存中的 CRI ADXT 槽位。
     const uint8_t *rdram = nullptr;
     // 宿主侧 BGM 与游戏侧 ADXT 槽位的绑定（只在 EE 线程读写）。
@@ -564,6 +652,7 @@ PS2AudioBackend::PS2AudioBackend() : m_impl(std::make_unique<Impl>())
     g_movieStream = &movie;
     g_bgmPlayer = &m_impl->bgm;
     g_audioBackendInstance = this;
+    g_seEngine = &m_impl->se;
 }
 
 PS2AudioBackend::~PS2AudioBackend()
@@ -586,10 +675,22 @@ PS2AudioBackend::~PS2AudioBackend()
             UnloadAudioStream(m_impl->bgm.stream);
         }
         m_impl->bgm.streamReady = false;
+
+        // SE 回调读 g_seEngine，必须先停流再置空。
+        if (g_seStreamReady)
+        {
+            if (IsAudioDeviceReady())
+            {
+                StopAudioStream(g_seStream);
+                UnloadAudioStream(g_seStream);
+            }
+            g_seStreamReady = false;
+        }
     }
     g_movieStream = nullptr;
     g_bgmPlayer = nullptr;
     g_audioBackendInstance = nullptr;
+    g_seEngine = nullptr;
 #endif
 }
 
@@ -775,6 +876,60 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
                 std::fprintf(stderr, " %08x", v);
             }
             std::fprintf(stderr, "\n");
+            std::fflush(stderr);
+        }
+    }
+
+    // [se:play] SE 触发命令：64 字节命令包按 u32 排列，
+    // w0>>24 == 4 && w1 == 2 && w3 == 0 表示播放一条 SE；
+    // entry = w2（音色库槽位，COMSE = 0）、seq = w6 低字节、track = w7 低字节。
+    // w1==2 && w3==2 是停止/释放，w1==3 && w3==1 是查询，本阶段都忽略。
+    if (rpcNum == 0x90F0u && sendBuf != nullptr && sendSize >= 32u)
+    {
+        uint32_t w[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        std::memcpy(w, sendBuf, sizeof(w));
+        // [se:cmd] 所有 SKSOUND 类命令（w0 高字节 4）都打出来，用来区分“方向键”与“确认键”
+        // 到底差在哪个字——目前两者的播放包一模一样（seq=1/track=0），说明 SE 号不在包里。
+        if ((w[0] >> 24) == 4u)
+        {
+            static uint32_t s_seCmdLines = 0u;
+            if (s_seCmdLines < 300u)
+            {
+                ++s_seCmdLines;
+                std::fprintf(stderr,
+                             "[se:cmd] w1=%u w2=%u w3=%u w4=%x w5=%u w6=%08x w7=%u\n",
+                             w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+                std::fflush(stderr);
+            }
+        }
+        if ((w[0] >> 24) == 4u && w[1] == 2u && w[3] == 0u)
+        {
+            const uint32_t entry = w[2];
+            const uint32_t seq = w[6] & 0xFFu;
+            const uint32_t track = w[7] & 0xFFu;
+#if !defined(PLATFORM_VITA)
+            if (entry != 0u)
+            {
+                // 本阶段只做了 COMSE；其它槽位先忽略并只警告一次。
+                if (!m_impl->seEntryWarned)
+                {
+                    m_impl->seEntryWarned = true;
+                    std::fprintf(stderr, "[se:warn] entry=%u 暂不支持（只载入 COMSE）\n", entry);
+                    std::fflush(stderr);
+                }
+            }
+            else
+            {
+                if (!m_impl->seLoadTried)
+                {
+                    m_impl->seLoadTried = true;
+                    m_impl->seReady = loadSeComse(m_impl->se);
+                }
+                if (m_impl->seReady && ensureSeOutputStream())
+                    m_impl->se.play(entry, seq, track);
+            }
+#endif
+            std::fprintf(stderr, "[se:play] entry=%u seq=%u track=%u\n", entry, seq, track);
             std::fflush(stderr);
         }
     }
@@ -1073,6 +1228,8 @@ void PS2AudioBackend::stop(uint32_t voiceId)
 void PS2AudioBackend::stopAll()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_impl)
+        m_impl->se.stopAll();
 #if defined(PLATFORM_VITA)
     return;
 #else

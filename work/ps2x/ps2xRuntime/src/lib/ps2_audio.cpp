@@ -881,32 +881,20 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
     }
 
     // [se:play] SE 触发命令：64 字节命令包按 u32 排列，
-    // w0>>24 == 4 && w1 == 2 && w3 == 0 表示播放一条 SE；
-    // entry = w2（音色库槽位，COMSE = 0）、seq = w6 低字节、track = w7 低字节。
+    // w0>>24 == 4 && w1 == 2 && w3 == 0 表示播放一条 SE（sksesq 0xcfc）：
+    // w2 = entry 句柄、w4 = 类型（0x0A）、w5 = seq、w6 = track，w7 不参与。
     // w1==2 && w3==2 是停止/释放，w1==3 && w3==1 是查询，本阶段都忽略。
     if (rpcNum == 0x90F0u && sendBuf != nullptr && sendSize >= 32u)
     {
-        uint32_t w[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
-        std::memcpy(w, sendBuf, sizeof(w));
-        // [se:cmd] 所有 SKSOUND 类命令（w0 高字节 4）都打出来，用来区分“方向键”与“确认键”
-        // 到底差在哪个字——目前两者的播放包一模一样（seq=1/track=0），说明 SE 号不在包里。
-        if ((w[0] >> 24) == 4u)
-        {
-            static uint32_t s_seCmdLines = 0u;
-            if (s_seCmdLines < 300u)
-            {
-                ++s_seCmdLines;
-                std::fprintf(stderr,
-                             "[se:cmd] w1=%u w2=%u w3=%u w4=%x w5=%u w6=%08x w7=%u\n",
-                             w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-                std::fflush(stderr);
-            }
-        }
+        // 包是 64 字节（16 字），实际只有前 8 字有效。
+        uint32_t w[8] = {};
+        const size_t words = std::min<size_t>(sendSize / 4u, 8u);
+        std::memcpy(w, sendBuf, words * sizeof(uint32_t));
         if ((w[0] >> 24) == 4u && w[1] == 2u && w[3] == 0u)
         {
             const uint32_t entry = w[2];
-            const uint32_t seq = w[6] & 0xFFu;
-            const uint32_t track = w[7] & 0xFFu;
+            const uint32_t seq = w[5] & 0xFFu;
+            const uint32_t track = w[6] & 0xFFu;
 #if !defined(PLATFORM_VITA)
             if (entry != 0u)
             {
@@ -926,7 +914,9 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
                     m_impl->seReady = loadSeComse(m_impl->se);
                 }
                 if (m_impl->seReady && ensureSeOutputStream())
+                {
                     m_impl->se.play(entry, seq, track);
+                }
             }
 #endif
             std::fprintf(stderr, "[se:play] entry=%u seq=%u track=%u\n", entry, seq, track);

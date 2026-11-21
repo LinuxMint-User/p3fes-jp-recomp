@@ -12,8 +12,9 @@
 
 namespace
 {
-    // SQ 时间轴：240 tick/s（4167us/tick），48kHz 下 1 tick 正好 200 帧。
-    constexpr double kTicksPerSecond = 240.0;
+    // SQ 时间轴：序列头和轨道头里都写着 1000，即每秒 1000 tick（48kHz 下 1 tick = 48 帧）。
+    // 之前按 240 tick/s 猜的，导致第二、三个音比真机晚了一大截，听起来像重复/回音。
+    constexpr double kTicksPerSecond = 1000.0;
 
     // 音色库解析上限，防止坏文件把宿主撑爆。
     constexpr uint32_t kMaxSamples = 4096u;
@@ -95,7 +96,18 @@ namespace
     void decodeSpuAdpcm(const uint8_t *data, size_t size, std::vector<int16_t> &pcm)
     {
         pcm.clear();
-        const size_t frames = size / 16u;
+        size_t frames = size / 16u;
+        // 每个采样的最后一个块都是 16 字节的结束标记（00 07 77 …）。按 ADPCM 解出来
+        // 是满幅直流（约 +28672），放在结尾就是一声爆音，真机由驱动/包络吃掉。
+        if (frames > 0u)
+        {
+            const uint8_t *last = data + (frames - 1u) * 16u;
+            bool terminator = last[0] == 0x00u && last[1] == 0x07u;
+            for (size_t i = 2u; terminator && i < 16u; ++i)
+                terminator = last[i] == 0x77u;
+            if (terminator)
+                --frames;
+        }
         pcm.reserve(frames * 28u);
 
         int32_t s1 = 0;
@@ -167,9 +179,9 @@ struct PS2SeEngine::Impl
     {
         uint32_t tick = 0u;
         const Sample *sample = nullptr;
-        uint8_t pitch = 0u;   // SQ 的第二个参数字节，暂未参与速率换算
-        uint8_t vel = 0u;
-        int8_t tune = 0;      // Setb 程序条目的转调（半音）
+        uint8_t key = 0u;     // SQ 的第二个参数字节（Setb 组内键号）
+        uint8_t vel = 0u;     // 已按 Setb 条目 velMax 限幅后的力度
+        int8_t tune = 0;      // Setb 条目的转调（半音）
     };
 
     struct Track
@@ -182,11 +194,15 @@ struct PS2SeEngine::Impl
         std::vector<Track> tracks;
     };
 
-    // Setb 程序条目：SQ 音符的第一个字节是程序号，要先查这张表才知道采样与转调。
+    // Setb 条目：音符的 (组, 键) 用来查这张表，才知道采样、转调、力度上限。
+    // 组 = 音符第一个字节（COMSE 只有 0/1 两组），键 = 第二个字节。
     struct Program
     {
         uint8_t sample = 0u;
         int8_t tune = 0;
+        uint8_t velMax = 127u;
+        uint8_t vol = 64u;
+        uint8_t pan = 0u;
     };
 
     struct Bank
@@ -219,6 +235,8 @@ struct PS2SeEngine::Impl
     const Bank *byEntry[kMaxBanks] = {};
     Player players[kMaxPlayers];
     Voice voices[kMaxVoices];
+    // 运行时合成的采样（琶音等）：只增不减，保证 voice 持有的 Sample* 永远有效。
+    std::vector<std::unique_ptr<Sample>> synthSamples;
     uint64_t voiceClock = 0u;
 
     std::atomic<bool> spinning{false};
@@ -233,7 +251,7 @@ struct PS2SeEngine::Impl
 
     bool tryLock() { return !spinning.exchange(true, std::memory_order_acquire); }
 
-    // 解析一条轨道的命令流。0x90/0xa0 = note-on（3 字节参数），0xff = 结束。
+    // 解析一条轨道的命令流。0x90/0xa0 = note（3 字节参数：组、键、力度），0xff = 结束。
     // 其它命令（0xb0/0xc0 等）暂不支持：停止解析本轨，第一个未知操作码经 firstUnknownOp 返回。
     static void parseTrackData(const uint8_t *data, size_t len, const Bank &bank,
                                std::vector<Note> &notes, int *firstUnknownOp)
@@ -266,23 +284,25 @@ struct PS2SeEngine::Impl
             {
                 if (i + 3u > len)
                     break;
-                const uint8_t program = data[i];
-                const uint8_t pitch = data[i + 1u];
+                const uint8_t set = data[i];
+                const uint8_t key = data[i + 1u];
                 const uint8_t vel = data[i + 2u];
                 i += 3u;
                 // vel 为 0 的 note-on 不发声（实测 0xa0 全是 vel=0，等价于松键）。
                 if (vel == 0u)
                     continue;
-                // 注：SQ 第二个参数字节是「键号」，不是程序下标。真机上的键位映射由
-                // 驱动在内存里建立（Setb 记录 +0x0D/+0x10 的二级音高参数），尚未逆向出来；
-                // 这里先只用第一个字节（程序号）取音色，保证方向键（程序 0、采样 0、+8 半音）
-                // 正确，其他按键暂时与方向键同音。
-                uint8_t sampleIdx = program;
+                // 音符 = (组, 键)：组选择 Setb 的哪一张表（COMSE 有 0/1 两组），
+                // 键是组内条目号，条目给出采样、转调、力度上限。
+                uint8_t sampleIdx = key;
                 int8_t tune = 0;
-                if (!bank.programSets.empty() && program < bank.programSets[0].size())
+                uint8_t noteVel = vel;
+                if (set < bank.programSets.size() && key < bank.programSets[set].size())
                 {
-                    sampleIdx = bank.programSets[0][program].sample;
-                    tune = bank.programSets[0][program].tune;
+                    const Program &pr = bank.programSets[set][key];
+                    sampleIdx = pr.sample;
+                    tune = pr.tune;
+                    if (noteVel > pr.velMax)
+                        noteVel = pr.velMax;
                 }
                 if (sampleIdx >= bank.samples.size())
                     continue;
@@ -292,8 +312,8 @@ struct PS2SeEngine::Impl
                 Note note;
                 note.tick = tick;
                 note.sample = &sample;
-                note.pitch = pitch;
-                note.vel = vel;
+                note.key = key;
+                note.vel = noteVel;
                 note.tune = tune;
                 notes.push_back(note);
                 continue;
@@ -440,6 +460,10 @@ bool PS2SeEngine::loadBank(uint32_t entry, const char *hdPath, const char *bdPat
                     const uint8_t *entry = hd.data() + pos + 8u + i * entrySize;
                     bank->programSets[s][i].sample = entry[0];
                     bank->programSets[s][i].tune = static_cast<int8_t>(entry[5]);
+                    bank->programSets[s][i].velMax = entry[3];
+                    bank->programSets[s][i].vol = entry[4];
+                    if (entrySize > 6u)
+                        bank->programSets[s][i].pan = entry[6];
                 }
             }
         }
@@ -539,8 +563,8 @@ bool PS2SeEngine::play(uint32_t entry, uint32_t seq, uint32_t track)
     {
         // [se:dbg] 打印首个音符实际解析到的采样与参数，用来定位“有触发但没声”的问题。
         const Impl::Note &first = bank->seqs[seq].tracks[track].notes.front();
-        std::fprintf(stderr, "[se:dbg] seq=%u trk=%u notes=%zu pcm=%zu rate=%u tune=%d vel=%u\n",
-                     seq, track, bank->seqs[seq].tracks[track].notes.size(),
+        std::fprintf(stderr, "[se:dbg] seq=%u trk=%u notes=%zu key=%u pcm=%zu rate=%u tune=%d vel=%u\n",
+                     seq, track, bank->seqs[seq].tracks[track].notes.size(), first.key,
                      first.sample ? first.sample->pcm.size() : 0u,
                      first.sample ? first.sample->rate : 0u,
                      static_cast<int>(first.tune), first.vel);
@@ -574,6 +598,110 @@ bool PS2SeEngine::play(uint32_t entry, uint32_t seq, uint32_t track)
     player->framesToNext = static_cast<double>(target.notes.front().tick) *
                            (static_cast<double>(kSampleRate) / kTicksPerSecond);
     player->active = true;
+    d.unlockSpin();
+    return true;
+}
+
+bool PS2SeEngine::playArpeggio(uint32_t entry, const int8_t *tunes, const uint16_t *onsetMs, uint32_t count,
+                               uint32_t noteMs)
+{
+    if (entry >= Impl::kMaxBanks || tunes == nullptr || onsetMs == nullptr || count == 0u)
+        return false;
+
+    Impl &d = *m_impl;
+    d.lockSpin();
+    const Impl::Bank *bank = d.byEntry[entry];
+    if (bank == nullptr || bank->samples.empty() || bank->samples.front().pcm.size() < 2u)
+    {
+        d.unlockSpin();
+        return false;
+    }
+
+    // 把 sample0 按各音的转调重采样、叠加成一条 48kHz 采样，之后当普通 voice 播放。
+    // noteMs = 0 时每个音都播完采样本身（真机就是这么响的），相邻音的尾音自然叠在
+    // 一起，形成确认音特有的延音；noteMs > 0 时截断到该时长。
+    const Impl::Sample &src = bank->samples.front();
+    const double outRate = static_cast<double>(kSampleRate);
+    const double maxNoteFrames =
+        noteMs == 0u ? 0.0 : static_cast<double>(noteMs) / 1000.0 * outRate;
+
+    std::vector<uint32_t> onsets(count);
+    std::vector<double> steps(count);
+    std::vector<uint32_t> durations(count);
+    uint32_t total = 0u;
+    for (uint32_t n = 0u; n < count; ++n)
+    {
+        onsets[n] = static_cast<uint32_t>(static_cast<double>(onsetMs[n]) / 1000.0 * outRate);
+        steps[n] = (static_cast<double>(src.rate) / outRate) *
+                   std::exp2(static_cast<double>(tunes[n]) / 12.0);
+        double dur = static_cast<double>(src.pcm.size() - 1u) / steps[n];
+        if (maxNoteFrames > 0.0 && maxNoteFrames < dur)
+            dur = maxNoteFrames;
+        durations[n] = static_cast<uint32_t>(dur);
+        total = std::max(total, onsets[n] + durations[n]);
+    }
+
+    std::vector<int16_t> pcm(total, 0);
+    for (uint32_t n = 0u; n < count; ++n)
+    {
+        const uint32_t dur = durations[n];
+        const uint32_t fade =
+            std::min<uint32_t>(dur / 4u, static_cast<uint32_t>(outRate * 0.006));
+        double pos = 0.0;
+        for (uint32_t j = 0u; j < dur; ++j)
+        {
+            const size_t i0 = static_cast<size_t>(pos);
+            if (i0 + 1u >= src.pcm.size())
+                break;
+            const float frac = static_cast<float>(pos - static_cast<double>(i0));
+            const float s = static_cast<float>(src.pcm[i0]) +
+                            (static_cast<float>(src.pcm[i0 + 1u]) - static_cast<float>(src.pcm[i0])) * frac;
+            float g = 1.0f;
+            if (fade > 0u && dur - j <= fade)
+                g = static_cast<float>(dur - j) / static_cast<float>(fade);
+            // 多个音会重叠：叠加后限幅，而不是互相覆盖（覆盖会把前一个音的尾音切掉）。
+            pcm[onsets[n] + j] = clamp16(static_cast<int32_t>(pcm[onsets[n] + j]) +
+                                         static_cast<int32_t>(s * g * 0.8f));
+            pos += steps[n];
+        }
+    }
+
+    auto synth = std::make_unique<Impl::Sample>();
+    synth->rate = kSampleRate;
+    synth->pcm = std::move(pcm);
+    Impl::Sample *sp = synth.get();
+    d.synthSamples.push_back(std::move(synth));
+
+    Impl::Voice *v = nullptr;
+    for (auto &c : d.voices)
+    {
+        if (!c.active)
+        {
+            v = &c;
+            break;
+        }
+    }
+    if (v == nullptr)
+    {
+        uint64_t oldest = ~0ull;
+        for (auto &c : d.voices)
+        {
+            if (c.age < oldest)
+            {
+                oldest = c.age;
+                v = &c;
+            }
+        }
+    }
+    v->sample = sp;
+    v->pos = 0.0;
+    v->step = 1.0;
+    v->gain = 0.75f * kGlobalGain;
+    v->age = ++d.voiceClock;
+    v->active = true;
+
+    std::fprintf(stderr, "[se:arp] count=%u frames=%u\n", count, total);
+    std::fflush(stderr);
     d.unlockSpin();
     return true;
 }

@@ -31,6 +31,13 @@ public:
     // 从序列 seq 的起点开始播放第 track 条轨道（两者都是 0 起始索引）。
     // 越界、未载入或轨道为空时返回 false。
     bool play(uint32_t entry, uint32_t seq, uint32_t track);
+    // 用音色库的第 0 号采样合成一条多音琶音并立即播放。
+    // 用于确认/start 这类音：它们在 SE 数据里只有一条单音，真实的琶音是引擎侧
+    // 用「采样基底 + 音高宏」派生的，数据里没有显式定义；这里按实测参数直接合成。
+    // tunes 为每个音相对采样原始音高的半音数，onsetMs 为各音起点（毫秒），
+    // noteMs 为每个音的发声时长（毫秒）；0 = 播完采样本身，各音尾音自然叠加。
+    bool playArpeggio(uint32_t entry, const int8_t *tunes, const uint16_t *onsetMs, uint32_t count,
+                      uint32_t noteMs);
     void stopAll();
 
     // 交错立体声 int16 输出。render 会先清零整个缓冲再混音。

@@ -12,9 +12,9 @@
 
 namespace
 {
-    // SQ 时间轴：序列头和轨道头里都写着 1000，即每秒 1000 tick（48kHz 下 1 tick = 48 帧）。
-    // 之前按 240 tick/s 猜的，导致第二、三个音比真机晚了一大截，听起来像重复/回音。
-    constexpr double kTicksPerSecond = 1000.0;
+    // SQ 时间轴：400 tick/s（2.5ms/tick）。由 PCSX2 录音实测反推：确认音相邻 note
+    // 的等待字节是 20 tick，录音里正好相隔 ~50ms；序列头里的 1000 不是 tick/s。
+    constexpr double kTicksPerSecond = 400.0;
 
     // 音色库解析上限，防止坏文件把宿主撑爆。
     constexpr uint32_t kMaxSamples = 4096u;
@@ -251,35 +251,45 @@ struct PS2SeEngine::Impl
 
     bool tryLock() { return !spinning.exchange(true, std::memory_order_acquire); }
 
-    // 解析一条轨道的命令流。0x90/0xa0 = note（3 字节参数：组、键、力度），0xff = 结束。
+    // 解析一条轨道的命令流。时间轴由「单字节等待 + 事件」组成：
+    //   - 等待是 0..127 的单字节；
+    //   - 如果等待位置直接出现状态字节（bit7 置位），说明省略了等待，沿用上一次的增量
+    //     （running delta）；方向键轨道就是 0 + 0，两个音同时触发，听感是一声；
+    //   - 0x80-0x8f 是控制/释放类事件（如 0x81 xx），带 1 字节参数，不发声；
+    //   - 0x90/0xa0 = note（3 字节参数：组、键、力度），0xff = 结束。
+    // 之前把等待当成 VLQ（0x81 xx = 128+xx），方向键第二个音会被推迟 150 tick，
+    // 听起来就是同一个音"响了两次"；确认音的间隔也因此错乱。
     // 其它命令（0xb0/0xc0 等）暂不支持：停止解析本轨，第一个未知操作码经 firstUnknownOp 返回。
     static void parseTrackData(const uint8_t *data, size_t len, const Bank &bank,
                                std::vector<Note> &notes, int *firstUnknownOp)
     {
         size_t i = 0u;
         uint32_t tick = 0u;
+        uint32_t delta = 0u;
         while (i < len && notes.size() < kMaxNotesPerTrack)
         {
-            // VLQ 时间增量（大端 7bit 分组）。
-            uint32_t delta = 0u;
-            bool complete = false;
-            for (int k = 0; k < 4 && i < len; ++k)
+            bool hasDelta = false;
+            if ((data[i] & 0x80u) == 0u)
             {
-                const uint8_t b = data[i++];
-                delta = (delta << 7) | (b & 0x7Fu);
-                if ((b & 0x80u) == 0u)
-                {
-                    complete = true;
+                delta = data[i++];
+                hasDelta = true;
+                if (i >= len)
                     break;
-                }
             }
-            if (!complete || i >= len)
-                break;
-            tick += delta;
 
             const uint8_t op = data[i++];
             if (op == 0xFFu)
                 break;
+            if ((op & 0xF0u) == 0x80u)
+            {
+                // 控制/释放事件：吃掉 1 字节参数；只有显式等待才推进时间。
+                if (hasDelta)
+                    tick += delta;
+                if (i < len)
+                    ++i;
+                continue;
+            }
+            tick += delta;
             if (op == 0x90u || op == 0xA0u)
             {
                 if (i + 3u > len)

@@ -449,10 +449,11 @@ namespace
             const uint64_t relativeLbn = static_cast<uint64_t>(lbn - entry.baseLbn);
             const uint64_t offset = relativeLbn * kCdSectorSize;
             const bool ok = readHostRange(entry.hostPath, offset, dst, byteCount);
-            if (ok && key.find("bgm") != std::string::npos)
+            if (ok)
             {
-                // bgm.cvm 里的音频都是 ADX，头落在扇区边界上。
-                // 游戏只读开头一小段就把流交给 IOP（我们 HLE 掉了），所以这里顺手把整首读进内存。
+                // ADX 的头落在扇区边界上。游戏只读开头一小段就把流交给 IOP（我们 HLE 掉了），
+                // 所以这里顺手把整首读进内存。不能只看文件名里的 "bgm"：有些场景的 BGM
+                // 是从 data.cvm/btl.cvm 的其它条目里读出来的。
                 for (size_t off = 0u; off + 0x20u <= byteCount; off += kCdSectorSize)
                 {
                     uint64_t totalBytes = 0u;

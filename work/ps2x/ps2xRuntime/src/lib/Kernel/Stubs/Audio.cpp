@@ -117,6 +117,8 @@ namespace ps2_stubs
 
     void sceSdRemote(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        if (runtime && rdram != nullptr)
+            runtime->audioBackend().attachMemory(rdram);
         const uint32_t modeArg = getRegU32(ctx, 4);
         const uint32_t cmd = getRegU32(ctx, 5);
         const uint32_t cmdArg0 = getRegU32(ctx, 6);
@@ -154,6 +156,32 @@ namespace ps2_stubs
                 if (bufAddr + i * 4u + 4u > PS2_RAM_SIZE)
                     break;
                 std::memcpy(&words[i], rdram + bufAddr + i * 4u, sizeof(uint32_t));
+            }
+
+            // [se:slot] SE 命令（首字非 0）出现时，dump 游戏侧音效槽位表
+            // （0x835690 起、0x44 字节/槽，前 8 槽）。用来找"SE 编号 / 采样地址 /
+            // 音高"到底存在哪个字段——命令块里前几个字都是 0 或常量。
+            if (words[0] != 0u)
+            {
+                constexpr uint32_t kSeSlotBase = 0x835690u;
+                constexpr uint32_t kSeSlotStride = 0x44u;
+                constexpr uint32_t kSeSlotCount = 8u;
+                std::fprintf(stderr, "[se:slot] w0=%08x\n", words[0]);
+                for (uint32_t s = 0u; s < kSeSlotCount; ++s)
+                {
+                    const uint32_t base = kSeSlotBase + s * kSeSlotStride;
+                    if (base + kSeSlotStride > PS2_RAM_SIZE)
+                        break;
+                    std::fprintf(stderr, "  %08x:", base);
+                    for (uint32_t k = 0u; k < kSeSlotStride; k += 4u)
+                    {
+                        uint32_t v = 0u;
+                        std::memcpy(&v, rdram + base + k, sizeof(v));
+                        std::fprintf(stderr, " %08x", v);
+                    }
+                    std::fprintf(stderr, "\n");
+                }
+                std::fflush(stderr);
             }
 
             const uint32_t ra = getRegU32(ctx, 31);
@@ -248,7 +276,7 @@ namespace ps2_stubs
                 request.mode = modeArg;
                 request.send = {sendAddress, sendSize};
                 request.receive = {0u, 0u};
-                runtime->forwardIopRpc(rdram, ctx, request);
+                (void)runtime->forwardIopRpc(rdram, ctx, request);
             }
         }
 
@@ -356,8 +384,8 @@ namespace ps2_stubs
 
     void sceSdRemoteInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        (void)rdram;
-        (void)runtime;
+        if (runtime && rdram != nullptr)
+            runtime->audioBackend().attachMemory(rdram);
 
         std::lock_guard<std::mutex> lock(g_audio_stub_mutex);
         resetAudioStubStateUnlocked();

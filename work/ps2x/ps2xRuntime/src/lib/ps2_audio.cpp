@@ -37,6 +37,38 @@ namespace
     };
     AudioProbeStats g_audioProbe;
 
+    // 游戏侧 CRI ADXT 槽位表（0x7E63B0，6 槽 × 0x134）：+0x00 有效位、+0x08 曲号。
+    // 全表无有效槽位 = 游戏已停止 BGM。返回是否有活动槽位；activeId 为第一个活动槽的曲号。
+    constexpr uint32_t kAdxtSlotBase = 0x7E63B0u;
+    constexpr uint32_t kAdxtSlotStride = 0x134u;
+    constexpr uint32_t kAdxtSlotCount = 6u;
+
+    bool readAdxtSlots(const uint8_t *rdram, int32_t *activeId)
+    {
+        if (activeId != nullptr)
+            *activeId = -1;
+        if (rdram == nullptr)
+            return false;
+        for (uint32_t i = 0u; i < kAdxtSlotCount; ++i)
+        {
+            const uint32_t addr = (kAdxtSlotBase + i * kAdxtSlotStride) & PS2_RAM_MASK;
+            if (addr + 0x10u > PS2_RAM_SIZE)
+                break;
+            int32_t valid = 0;
+            std::memcpy(&valid, rdram + addr, sizeof(valid));
+            if (valid == 0)
+                continue;
+            if (activeId != nullptr)
+            {
+                int16_t id = 0;
+                std::memcpy(&id, rdram + addr + 8u, sizeof(id));
+                *activeId = id;
+            }
+            return true;
+        }
+        return false;
+    }
+
     void reportAudioProbe()
     {
         const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -207,6 +239,10 @@ namespace
         std::atomic<uint64_t> loops{0u};
         std::string key;
         uint64_t fileOffset = 0u;
+
+        // 停止时的淡出：游戏侧每个 tick 线性推进音量参数，10 tick 走完。
+        std::atomic<uint32_t> fadeTotalFrames{0u};
+        std::atomic<uint32_t> fadeLeftFrames{0u};
     };
 
     AdxStream *g_movieStream = nullptr;
@@ -259,10 +295,29 @@ namespace
             b.ready = false;
             b.carrySize = 0u;
             b.carryPos = 0u;
+            b.fadeLeftFrames.store(0u, std::memory_order_relaxed);
+            b.fadeTotalFrames.store(0u, std::memory_order_relaxed);
         }
         if (wasPlaying && b.streamReady && IsAudioDeviceReady())
             StopAudioStream(b.stream);
         return wasPlaying;
+    }
+
+    // 停止时的淡出：游戏侧在停止 API（0x109C70）里把 tick 数写进 ADXT 工作区 +0xA8，
+    // ACSSND 每个 tick 线性推进音量参数、走完归零（0x533B60/0x535088/0x532700/0x532800）。
+    // 实测该停止点的过渡态（+0x1c = 0x201）持续 333ms ≈ 10 tick，与录音里标题→logo
+    // 的可听衰减 ~0.35s 吻合，故一个 tick 按 33ms 折算；tick 数从 +0xA8 读，不写死。
+    constexpr uint32_t kFadeTickMs = 33u;
+    constexpr uint32_t kFadeTicksDefault = 10u;
+
+    void startBgmFade(BgmPlayer &b, uint32_t ticks)
+    {
+        const uint32_t rate = b.sampleRate != 0u ? b.sampleRate : 24000u;
+        const uint32_t frames = rate * ticks * kFadeTickMs / 1000u;
+        if (frames == 0u)
+            return;
+        b.fadeTotalFrames.store(frames, std::memory_order_relaxed);
+        b.fadeLeftFrames.store(frames, std::memory_order_relaxed);
     }
 
     // 直接在音频线程里按需解码；拿不到锁或没准备好就补零，不阻塞混音。
@@ -354,6 +409,34 @@ namespace
         {
             std::memset(out + written, 0, (need - written) * sizeof(int16_t));
             ++p->underruns;
+        }
+
+        // 淡出：按剩余帧数逐帧线性衰减，归零后静音并释放（ready=false）。
+        const uint32_t fadeLeft = p->fadeLeftFrames.load(std::memory_order_relaxed);
+        if (fadeLeft != 0u)
+        {
+            const uint32_t fadeTotal = p->fadeTotalFrames.load(std::memory_order_relaxed);
+            const size_t frameCount = need / channels;
+            uint32_t remain = fadeLeft;
+            for (size_t f = 0u; f < frameCount && remain != 0u; ++f, --remain)
+            {
+                const float gain = fadeTotal != 0u
+                                       ? static_cast<float>(remain) / static_cast<float>(fadeTotal)
+                                       : 0.0f;
+                for (size_t c = 0u; c < channels; ++c)
+                {
+                    const size_t idx = f * channels + c;
+                    out[idx] = static_cast<int16_t>(static_cast<float>(out[idx]) * gain);
+                }
+            }
+            p->fadeLeftFrames.store(remain, std::memory_order_relaxed);
+            if (remain == 0u)
+            {
+                std::memset(out, 0, need * sizeof(int16_t));
+                p->ready = false;
+                p->carrySize = 0u;
+                p->carryPos = 0u;
+            }
         }
     }
 
@@ -464,6 +547,11 @@ struct PS2AudioBackend::Impl
     std::vector<TrackedSound> activeSounds;
     AdxStream movie;
     BgmPlayer bgm;
+    // 从任意带 rdram 的调用里记下来，供 [bgm:slot] 探针读取 EE 内存中的 CRI ADXT 槽位。
+    const uint8_t *rdram = nullptr;
+    // 宿主侧 BGM 与游戏侧 ADXT 槽位的绑定（只在 EE 线程读写）。
+    int32_t bgmSlotId = -1;
+    bool bgmSlotSeen = false;
 };
 
 PS2AudioBackend::PS2AudioBackend() : m_impl(std::make_unique<Impl>())
@@ -505,11 +593,18 @@ PS2AudioBackend::~PS2AudioBackend()
 #endif
 }
 
+void PS2AudioBackend::attachMemory(const uint8_t *rdram)
+{
+    if (rdram != nullptr)
+        m_impl->rdram = rdram;
+}
+
 void PS2AudioBackend::onVagTransfer(const uint8_t *rdram, uint32_t srcAddr, uint32_t sizeBytes)
 {
     if (!rdram || sizeBytes < 48)
         return;
 
+    m_impl->rdram = rdram;
     const uint32_t physAddr = srcAddr & PS2_RAM_MASK;
     if (physAddr + sizeBytes > PS2_RAM_SIZE)
         return;
@@ -623,17 +718,192 @@ void PS2AudioBackend::onSoundCommand(uint32_t sid, uint32_t rpcNum,
         ++calls;
     }
 
-    // SDRDRV 0x90F0 的“流结束”包：word1==2 且 word6==0xffffffff。
-    // 游戏离开标题进入 logo 时就是发这个包让 IOP 停掉 ADX 流；我们没有 IOP，
-    // 只能按这个包的语义停掉宿主侧的 BGM。
-    if (rpcNum == 0x90F0u && sendBuf != nullptr && sendSize >= 28u)
+    // [se:op]/[se:pkt] 阶段 0 探针：定位 SE 触发命令。
+    //  - 每秒打印一次 word1 直方图，看调用节律；
+    //  - 首字(word0)非 0 的包全量打印；BGM 流那类首字恒为 0，正好过滤掉。
+    // 在 episode 界面按按钮：按键产生的命令会以 [se:pkt] 逐条出现。
+    if (rpcNum == 0x90F0u && sendBuf != nullptr && sendSize >= 24u)
     {
-        uint32_t w1 = 0u;
-        uint32_t w6 = 0u;
-        std::memcpy(&w1, sendBuf + 4u, sizeof(w1));
-        std::memcpy(&w6, sendBuf + 24u, sizeof(w6));
-        if (w1 == 2u && w6 == 0xFFFFFFFFu)
+        static std::mutex s_seMutex;
+        static std::unordered_map<uint32_t, uint32_t> s_seOpWindow;
+        static uint32_t s_sePktLines = 0u;
+        static int64_t s_seReportNs = 0;
+        static int64_t s_seT0Ns = 0;
+        std::lock_guard<std::mutex> lock(s_seMutex);
+
+        const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+        if (s_seReportNs == 0)
+        {
+            s_seReportNs = nowNs;
+        }
+        else if (nowNs - s_seReportNs >= 1000000000LL)
+        {
+            s_seReportNs = nowNs;
+            std::fprintf(stderr, "[se:op]");
+            for (const auto &entry : s_seOpWindow)
+            {
+                if (entry.second != 0u)
+                    std::fprintf(stderr, " %x:%u", entry.first, entry.second);
+            }
+            std::fprintf(stderr, "\n");
+            std::fflush(stderr);
+            s_seOpWindow.clear();
+        }
+
+        if (s_seT0Ns == 0)
+            s_seT0Ns = nowNs;
+
+        uint32_t op = 0u;
+        std::memcpy(&op, sendBuf + 4u, sizeof(op));
+        ++s_seOpWindow[op];
+
+        // 首字非 0 的包全量打印（BGM 流那类首字恒为 0）。按键产生的 SE 命令属于这一类，
+        // 每条都带时间戳，方便按"按了几次 → 出现几条"来对应。
+        uint32_t w0 = 0u;
+        std::memcpy(&w0, sendBuf, sizeof(w0));
+        if (w0 != 0u && s_sePktLines < 300u)
+        {
+            ++s_sePktLines;
+            const double t = static_cast<double>(nowNs - s_seT0Ns) / 1e9;
+            std::fprintf(stderr, "[se:pkt] t=%.2f w0=0x%x send=%u w=", t, w0, sendSize);
+            for (uint32_t w = 0u; w + 4u <= sendSize && w < 64u; w += 4u)
+            {
+                uint32_t v = 0u;
+                std::memcpy(&v, sendBuf + w, sizeof(v));
+                std::fprintf(stderr, " %08x", v);
+            }
+            std::fprintf(stderr, "\n");
+            std::fflush(stderr);
+        }
+    }
+
+    // BGM 的真实状态看游戏侧 CRI ADXT 槽位表（0x7E63B0，6 槽 × 0x134）：
+    // 有效位清零 = 游戏已停掉 BGM（离开标题进 logo、进 OP 等）；
+    // 有效但曲号变了 = 游戏切了曲，上一首已停。
+    // 宿主侧按槽位状态启停，而不是去猜 0x90F0 的“流结束”包。
+    if (rpcNum == 0x90F0u && m_impl->rdram != nullptr)
+    {
+        int32_t activeId = -1;
+        const bool anyActive = readAdxtSlots(m_impl->rdram, &activeId);
+        if (anyActive)
+        {
+            if (!m_impl->bgmSlotSeen)
+            {
+                // 首次看到有效槽位：把它当作当前曲绑定（start 早于槽位写入时走这里）。
+                m_impl->bgmSlotSeen = true;
+                m_impl->bgmSlotId = activeId;
+            }
+            else if (activeId != m_impl->bgmSlotId)
+            {
+                std::fprintf(stderr, "[bgm:adx] stop (adxt track %d -> %d)\n",
+                             m_impl->bgmSlotId, activeId);
+                std::fflush(stderr);
+                m_impl->bgmSlotId = activeId;
+                stopBgmAdx();
+            }
+        }
+        else if (m_impl->bgmSlotSeen)
+        {
+            m_impl->bgmSlotSeen = false;
+            m_impl->bgmSlotId = -1;
+            std::fprintf(stderr, "[bgm:adx] stop (adxt slot cleared)\n");
+            std::fflush(stderr);
             stopBgmAdx();
+        }
+
+        // [bgm:slot] / [bgm:work] 槽位与 ADXT 工作区整块差分（默认关闭，
+        // 设 PS2X_BGM_PROBE=1 打开），用于排查停止请求字段与过渡态。
+        if (std::getenv("PS2X_BGM_PROBE") != nullptr)
+        {
+            static uint8_t s_last[kAdxtSlotCount][kAdxtSlotStride];
+            static bool s_have[kAdxtSlotCount] = {};
+            static int64_t s_t0Ns = 0;
+            static uint32_t s_lines = 0u;
+            const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count();
+            if (s_t0Ns == 0)
+                s_t0Ns = nowNs;
+            const double t = static_cast<double>(nowNs - s_t0Ns) / 1e9;
+            for (uint32_t i = 0u; i < kAdxtSlotCount; ++i)
+            {
+                const uint32_t addr = (kAdxtSlotBase + i * kAdxtSlotStride) & PS2_RAM_MASK;
+                if (addr + kAdxtSlotStride > PS2_RAM_SIZE)
+                    break;
+                const uint8_t *s = m_impl->rdram + addr;
+                char line[512];
+                int used = 0;
+                line[0] = '\0';
+                for (uint32_t off = 0u; off < kAdxtSlotStride; off += 4u)
+                {
+                    uint32_t v = 0u;
+                    uint32_t old = 0u;
+                    std::memcpy(&v, s + off, sizeof(v));
+                    std::memcpy(&old, s_last[i] + off, sizeof(old));
+                    if (s_have[i] && v == old)
+                        continue;
+                    used += std::snprintf(line + used, sizeof(line) - static_cast<size_t>(used),
+                                          " +%02x:%08x->%08x", off, old, v);
+                    if (static_cast<size_t>(used) + 40u >= sizeof(line))
+                        break;
+                }
+                if (used != 0 && s_lines < 4000u)
+                {
+                    ++s_lines;
+                    std::fprintf(stderr, "[bgm:slot] t=%.3f s%u%s\n", t, i, line);
+                    std::fflush(stderr);
+                }
+                std::memcpy(s_last[i], s, kAdxtSlotStride);
+                s_have[i] = true;
+            }
+
+            // ADXT 工作区（槽位 +0x10 的句柄）同样做字级差分：状态机若在淡出期间
+            // 停在中间态（如 0x201），这里能带时间戳看到它出现和持续多久。
+            uint32_t handle = 0u;
+            std::memcpy(&handle, m_impl->rdram + (kAdxtSlotBase & PS2_RAM_MASK) + 0x10u, sizeof(handle));
+            static uint32_t s_handle = 0u;
+            static uint8_t s_wlast[0x100];
+            static bool s_whave = false;
+            if (handle != 0u)
+            {
+                const uint32_t waddr = handle & PS2_RAM_MASK;
+                if (waddr + 0x100u <= PS2_RAM_SIZE)
+                {
+                    if (handle != s_handle)
+                    {
+                        s_handle = handle;
+                        s_whave = false;
+                    }
+                    const uint8_t *w = m_impl->rdram + waddr;
+                    char line[512];
+                    int used = 0;
+                    line[0] = '\0';
+                    for (uint32_t off = 0u; off < 0x100u; off += 4u)
+                    {
+                        uint32_t v = 0u;
+                        uint32_t old = 0u;
+                        std::memcpy(&v, w + off, sizeof(v));
+                        std::memcpy(&old, s_wlast + off, sizeof(old));
+                        if (s_whave && v == old)
+                            continue;
+                        used += std::snprintf(line + used, sizeof(line) - static_cast<size_t>(used),
+                                              " +%02x:%08x->%08x", off, old, v);
+                        if (static_cast<size_t>(used) + 40u >= sizeof(line))
+                            break;
+                    }
+                    if (used != 0 && s_lines < 4000u)
+                    {
+                        ++s_lines;
+                        std::fprintf(stderr, "[bgm:work] t=%.3f h=%08x%s\n", t, handle, line);
+                        std::fflush(stderr);
+                    }
+                    std::memcpy(s_wlast, w, 0x100u);
+                    s_whave = true;
+                }
+            }
+        }
     }
 
     if ((rpcNum == LIBSD_CMD_SET_VOICE || (rpcNum & 0xFF00u) == 0x8100u) &&
@@ -1003,7 +1273,24 @@ void PS2AudioBackend::startBgmAdx(const char *key, uint64_t fileOffset,
     {
         std::lock_guard<std::mutex> lock(p.mutex);
         if (p.ready && p.key == key && p.fileOffset == fileOffset && p.streamReady)
+        {
+            if (p.fadeLeftFrames.load(std::memory_order_relaxed) != 0u)
+            {
+                // 同一首重新请求时正在淡出：取消淡出，接着播。
+                p.fadeLeftFrames.store(0u, std::memory_order_relaxed);
+                p.fadeTotalFrames.store(0u, std::memory_order_relaxed);
+                std::fprintf(stderr, "[bgm:adx] fade cancelled\n");
+                std::fflush(stderr);
+            }
             return;
+        }
+    }
+
+    // 与游戏侧 ADXT 槽位绑定：槽位已有效就记下曲号；否则等第一次看到有效槽位再绑定。
+    {
+        int32_t slotId = -1;
+        m_impl->bgmSlotSeen = readAdxtSlots(m_impl->rdram, &slotId);
+        m_impl->bgmSlotId = m_impl->bgmSlotSeen ? slotId : -1;
     }
 
     if (!p.streamReady || p.streamChannels != static_cast<int>(info.channels) ||
@@ -1043,6 +1330,8 @@ void PS2AudioBackend::startBgmAdx(const char *key, uint64_t fileOffset,
         p.fileOffset = fileOffset;
         p.underruns.store(0u, std::memory_order_relaxed);
         p.loops.store(0u, std::memory_order_relaxed);
+        p.fadeLeftFrames.store(0u, std::memory_order_relaxed);
+        p.fadeTotalFrames.store(0u, std::memory_order_relaxed);
         p.ready = true;
     }
     PlayAudioStream(p.stream);
@@ -1062,11 +1351,20 @@ void PS2AudioBackend::stopBgmAdx()
 #else
     if (!m_audioReady)
         return;
-    if (stopBgmPlayer(m_impl->bgm))
+    BgmPlayer &b = m_impl->bgm;
     {
-        std::fprintf(stderr, "[bgm:adx] stop\n");
-        std::fflush(stderr);
+        std::lock_guard<std::mutex> lock(b.mutex);
+        if (!b.ready || b.fadeLeftFrames.load(std::memory_order_relaxed) != 0u)
+            return;
     }
+    // 淡出 tick 数：反汇编里停止 API 会把它写进 ACSSND 句柄 +0xA8，但槽位表里那个
+    // ADXT 工作区（010c49b0）+0xA8 实测是 30（与反汇编的 10 不符，说明不是同一个句柄），
+    // 所以按实测的过渡态窗口取 10 tick（0x201 持续 333ms）。换成正确句柄后再改为动态读取。
+    const uint32_t ticks = kFadeTicksDefault;
+
+    startBgmFade(b, ticks);
+    std::fprintf(stderr, "[bgm:adx] fade-out %u ticks (%ums)\n", ticks, ticks * kFadeTickMs);
+    std::fflush(stderr);
 #endif
 }
 

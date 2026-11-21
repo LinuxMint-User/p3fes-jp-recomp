@@ -14,6 +14,8 @@ public:
     PS2AudioBackend();
     ~PS2AudioBackend();
 
+    // 记录 EE 主存基址，供音频侧探针读取游戏内存（不走 VAG 传输时也能读）。
+    void attachMemory(const uint8_t *rdram);
     void onVagTransfer(const uint8_t *rdram, uint32_t srcAddr, uint32_t sizeBytes);
     void onVagTransferFromBuffer(const uint8_t *data, uint32_t sizeBytes, uint32_t keyAddr);
     void onSoundCommand(uint32_t sid, uint32_t rpcNum,

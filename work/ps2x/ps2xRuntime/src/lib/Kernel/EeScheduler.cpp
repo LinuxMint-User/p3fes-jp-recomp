@@ -1,6 +1,8 @@
 #include "runtime/ee_scheduler.h"
 
 #include "ps2_log.h"
+#include "ps2_runtime.h"
+#include "ps2_runtime_impl.h"
 #include "ps2_runtime_macros.h"
 
 #include <algorithm>

@@ -1,5 +1,6 @@
 #include "ps2_debug_panel.h"
 #include "ps2_runtime.h"
+#include "ps2_runtime_impl.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_log.h"
 #include "runtime/ee_scheduler.h"

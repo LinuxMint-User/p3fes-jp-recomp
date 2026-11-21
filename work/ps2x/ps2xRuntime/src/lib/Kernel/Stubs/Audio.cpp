@@ -1,5 +1,6 @@
 #include "Common.h"
 #include "Audio.h"
+#include "ps2_runtime_impl.h"
 
 #include <algorithm>
 #include <array>

@@ -1,5 +1,6 @@
 #include "Common.h"
 #include "System.h"
+#include "ps2_runtime_impl.h"
 
 namespace ps2_syscalls
 {

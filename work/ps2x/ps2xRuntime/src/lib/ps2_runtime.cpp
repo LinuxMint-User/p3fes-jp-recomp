@@ -1,4 +1,5 @@
 #include "ps2_runtime.h"
+#include "ps2_runtime_impl.h"
 #include "ps2_log.h"
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
@@ -587,6 +588,14 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
 
 PS2Runtime::PS2Runtime()
 {
+    m_gs = std::make_unique<GS>();
+    m_vu0 = std::make_unique<VU1Interpreter>(VU1Interpreter::Unit::VU0);
+    m_vu1 = std::make_unique<VU1Interpreter>(VU1Interpreter::Unit::VU1);
+    m_audioBackend = std::make_unique<PS2AudioBackend>();
+    m_padBackend = std::make_unique<PSPadBackend>();
+    m_romDevice = std::make_unique<PS2RomDevice>();
+    m_vfs = std::make_unique<PS2Vfs>();
+
     m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
     m_iopHeap = std::make_unique<ps2x::iop::IopHeap>();
     m_hostServices = std::make_unique<ps2x::iop::HostServices>(*m_iopHost);
@@ -642,13 +651,13 @@ PS2Runtime::~PS2Runtime()
         m_iopHeap.reset();
         m_iopHost.reset();
 #if defined(PLATFORM_VITA)
-        m_audioBackend.stopAll();
-        m_audioBackend.setAudioReady(false);
+        m_audioBackend->stopAll();
+        m_audioBackend->setAudioReady(false);
 #else
         if (IsAudioDeviceReady())
         {
             CloseAudioDevice();
-            m_audioBackend.setAudioReady(false);
+            m_audioBackend->setAudioReady(false);
         }
 #endif
         if (m_debugUiInitialized && m_debugUiShutdownCallback)
@@ -774,9 +783,9 @@ bool PS2Runtime::syncCoreSubsystems()
         return true;
     }
 
-    m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
+    m_gs->init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
-                                    { m_gs.processGIFPacket(data, size); });
+                                    { m_gs->processGIFPacket(data, size); });
     m_memory.setGifArbiter(&m_gifArbiter);
     m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
                                  {
@@ -785,17 +794,17 @@ bool PS2Runtime::syncCoreSubsystems()
                                      {
                                          cpuContext = &m_cpuContext;
                                      }
-                                     m_vu1.state().dBitEnabled =
+                                     m_vu1->state().dBitEnabled =
                                          (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
-                                     m_vu1.state().tBitEnabled =
+                                     m_vu1->state().tBitEnabled =
                                          (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
-                                     m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                     m_vu1->execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                   m_gs, &m_memory, startPC, top, itop, 65536);
+                                                   *m_gs, &m_memory, startPC, top, itop, 65536);
                                      cpuContext->vu0_vpu_stat =
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+                                         (m_vu1->state().stoppedByD ? 0x0200u : 0u) |
+                                         (m_vu1->state().stoppedByT ? 0x0400u : 0u); });
     m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
                                  {
                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
@@ -803,20 +812,20 @@ bool PS2Runtime::syncCoreSubsystems()
                                      {
                                          cpuContext = &m_cpuContext;
                                      }
-                                     m_vu1.state().dBitEnabled =
+                                     m_vu1->state().dBitEnabled =
                                          (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
-                                     m_vu1.state().tBitEnabled =
+                                     m_vu1->state().tBitEnabled =
                                          (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
-                                     m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                     m_vu1->resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                  m_gs, &m_memory, top, itop, 65536);
+                                                  *m_gs, &m_memory, top, itop, 65536);
                                      cpuContext->vu0_vpu_stat =
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+                                         (m_vu1->state().stoppedByD ? 0x0200u : 0u) |
+                                         (m_vu1->state().stoppedByT ? 0x0400u : 0u); });
     resetIop();
-    m_vu0.reset();
-    m_vu1.reset();
+    m_vu0->reset();
+    m_vu1->reset();
 
     m_boundRdram = rdram;
     m_boundGSVram = gsVram;
@@ -849,7 +858,7 @@ bool PS2Runtime::initialize(const char *title)
         // ESC 用作 ○ 键别名，不要让 raylib 把它当退出键
         SetExitKey(KEY_NULL);
         InitAudioDevice();
-        m_audioBackend.setAudioReady(IsAudioDeviceReady());
+        m_audioBackend->setAudioReady(IsAudioDeviceReady());
 #endif
         // 宿主呈现帧率只影响画面刷新，不再作为游戏节拍源（VBlank 已按真实时间推进）。
         // PS2X_HOST_FPS 可覆盖，用于压测“只掉帧不减速”。
@@ -1116,7 +1125,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
     identity.entryPoint = m_cpuContext.pc;
     identity.crc32 = elfCrc32;
     std::string romError;
-    if (!m_romDevice.configure(identity, &romError))
+    if (!m_romDevice->configure(identity, &romError))
     {
         std::cerr << "[ROM0] failed to configure profile: " << romError << std::endl;
         return false;
@@ -1694,13 +1703,13 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
         return;
     }
 
-    m_vu0.reset();
-    copyVu0ContextToState(ctx, m_vu0.state());
-    m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
+    m_vu0->reset();
+    copyVu0ContextToState(ctx, m_vu0->state());
+    m_vu0->execute(vu0Code, PS2_VU0_CODE_SIZE,
                   vu0Data, PS2_VU0_DATA_SIZE,
-                  m_gs, &m_memory,
+                  *m_gs, &m_memory,
                   startPC, 0u, ctx->vu0_itop, 4096);
-    copyVu0StateToContext(m_vu0.state(), ctx);
+    copyVu0StateToContext(m_vu0->state(), ctx);
 }
 
 void PS2Runtime::vu0StartMicroProgram(uint8_t *rdram, R5900Context *ctx, uint32_t address)
@@ -2422,12 +2431,12 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
     ps2TraceGuestWrite(rdram, GIF_TADR, 4u, tadr, 0u, "WRITE32", ctx);
     m_memory.writeIORegister(GIF_TADR, tadr);
     ps2TraceGuestWrite(rdram, GIF_CHCR, 4u, chcr, 0u, "WRITE32", ctx);
-    if (m_memory.tryProcessNativeGifImageUploadChain(m_gs, tadr, chcr))
+    if (m_memory.tryProcessNativeGifImageUploadChain(*m_gs, tadr, chcr))
     {
         drainCompletedDmacHandlers(rdram);
         return;
     }
-    if (m_memory.tryProcessNativeGifPackedChain(m_gs, tadr, chcr))
+    if (m_memory.tryProcessNativeGifPackedChain(*m_gs, tadr, chcr))
     {
         drainCompletedDmacHandlers(rdram);
         return;

@@ -1,5 +1,6 @@
 #include "Common.h"
 #include "GS.h"
+#include "ps2_runtime_impl.h"
 #include "ps2_log.h"
 #include "runtime/gs/ps2_gs_common.h"
 #include "runtime/gs/ps2_gs_psmct16.h"

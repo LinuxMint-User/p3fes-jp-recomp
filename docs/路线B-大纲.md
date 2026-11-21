@@ -985,3 +985,43 @@ SE 主干（包 → SQ → Setb → 采样 → 混音）已通，覆盖面尚未
 
 移植计划已作废，以上风险不再适用；保留仅为记录。
 
+## 18. 构建依赖优化：拆掉运行时重头（2026-11-21）
+
+**问题**：改一个运行时头就触发全量重编译（11,799 个重编译 cpp / 369 个 unity 批次）。
+
+**根因（实测）**：
+- 生成 cpp 的 include 块固定包含 `ps2_runtime.h` / `ps2_stubs.h` / `ps2_syscalls.h` / `ps2_log.h`，
+  11,112 个文件（94%）直接包含；
+- `ps2_runtime.h` 内是 `PS2Runtime` 完整定义（108 个方法 + 按值持有 memory/GS/audio/pad/ROM/VFS/VU1×2），
+  闭包 14 个运行时头；单个生成 TU 要打开 473 个头、预处理 19.7 万行；
+- `ps2_runtime_macros.h` 反向包含 `ps2_runtime.h`；`ps2_stubs.h` 拉 `ps2_call_list.h` 与 `ps2_memory.h`，
+  并与 `Unimplemented.h` 成环；
+- unity 每批 32 个：一个头变化 → 369 个批次全部重编。
+
+**已做（运行时行为零改动）**：
+1. 新增 `ps2_context.h`：`R5900Context` / `PS2Exception` / `getRegU32` / `setReturn*` 独立；
+   宏头只依赖它 + `ps2_address.h`，9 处 `PS2Runtime::isSpecialAddress` 改为直接调用 `Ps2IsSpecialAddress`。
+2. 新增 `ps2_runtime_impl.h`：运行时内部专用，聚齐 GS / VU1 / 音频 / 手柄 / ROM / VFS 完整类型；
+   只有真正调用 accessor 的运行时 cpp 和测试包含它。
+3. `ps2_runtime.h`：7 个重成员改为 `unique_ptr` + 前置声明（`PS2Memory` / `GifArbiter` 保持按值，
+   它们的头本来就在生成闭包内）；访问器改为 `*m_xxx`；构造函数 `make_unique`，析构保持 out-of-line。
+4. 生成产物与生成器模板均未改动。
+
+**结果（实测）**：
+
+| 指标 | 改前 | 改后 |
+|---|---|---|
+| 单个生成 TU 依赖头文件 | 512 | 377 |
+| 依赖 `ps2_audio.h` 的 object | 381 | 25 |
+| 依赖 `gs_frontend.h` / `ps2_vu1.h` / `ps2_vfs.h` / `ps2_pad.h` / `ps2_rom_device.h` | 385–388 | 0 |
+| 依赖 `ps2_runtime.h` 的 object | 381 | 381 |
+
+结论：高频头（音频 / GS / VU1 / VFS / 手柄 / ROM）改动不再触发全量；`ps2_runtime.h` 仍是契约头，
+改动会全量，但已变薄且改动频率低。冒烟（标题 → episode → 按键 → 跳过 OP）无回退。
+
+**未做（后续可选）**：`ps2_stubs.h` / `ps2_syscalls.h` 瘦身；`ps2_log.h` 的 `<iostream>` 移出公共路径；
+PCH（当前两个构建均为 OFF）、ccache 的 preprocessing 失败、`-flto` 对 `ps2_runtime` 的影响；
+彻底移除 `ps2_runtime.h` 依赖需要改生成模板并重新生成 11,800 个文件。
+
+**约束**：必须保持全局单一 `PS2Runtime` 定义；不允许给生成 TU 另写精简版类（ODR 违例）。
+

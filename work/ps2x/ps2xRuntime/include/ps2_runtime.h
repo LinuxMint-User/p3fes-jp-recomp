@@ -23,17 +23,19 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "ps2_context.h"
 #include "ps2_log.h"
 #include "runtime/ps2_address.h"
-#include "runtime/gs/ps2_gif_arbiter.h"
-#include "runtime/ps2_memory.h"
-#include "runtime/gs/gs_frontend.h"
-#include "runtime/ps2_vu1.h"
-#include "runtime/ps2_audio.h"
-#include "runtime/ps2_pad.h"
-#include "runtime/ps2_rom_device.h"
-#include "runtime/ps2_vfs.h"
+#include "runtime/ps2_memory.h" // PS2Memory 按值持有；同时提供 PS2_RAM_SIZE / PS2_RAM_MASK
 #include "ps2x/iop/iop_types.h"
+
+// 这些类型只以指针/引用出现在接口里；完整定义由 ps2_runtime_impl.h 提供给运行时内部。
+class GS;
+class VU1Interpreter;
+class PS2AudioBackend;
+class PSPadBackend;
+class PS2RomDevice;
+class PS2Vfs;
 
 namespace ps2x::iop
 {
@@ -46,179 +48,7 @@ class PS2IopTransport;
 class EeScheduler;
 struct EeEvent;
 
-enum PS2Exception
-{
-    EXCEPTION_TLB_REFILL = 0x02,          // TLB refill/load exception
-    EXCEPTION_ADDRESS_ERROR_LOAD = 0x04,  // Address error on load
-    EXCEPTION_ADDRESS_ERROR_STORE = 0x05, // Address error on store
-    EXCEPTION_SYSCALL = 0x08,             // SYSCALL instruction
-    EXCEPTION_BREAKPOINT = 0x09,          // BREAK instruction
-    EXCEPTION_RESERVED_INSTRUCTION = 0x0A,
-    EXCEPTION_INTEGER_OVERFLOW = 0x0C, // From MIPS spec
-    EXCEPTION_TRAP = 0x0D,             // Trap instruction condition met
-};
-
-// PS2 CPU context (R5900)
-struct alignas(16) R5900Context
-{
-    // General Purpose Registers (128-bit)
-    __m128i r[32]; // Main registers
-
-    // Control registers
-    uint32_t pc;         // Program counter
-    uint64_t insn_count; // Instruction counter
-    uint64_t hi, lo;     // HI/LO registers for mult/div results
-    uint64_t hi1, lo1;   // Secondary HI/LO registers for MULT1/DIV1
-    uint32_t sa;         // Shift amount register
-
-    // VU0 registers (when used in macro mode)
-    __m128 vu0_vf[32];        // VU0 vector float registers
-    uint16_t vi[16];          // VU0 vector integer registers
-    float vu0_q;              // VU0 Q register (quotient)
-    float vu0_p;              // VU0 P register (EFU result)
-    float vu0_i;              // VU0 I register (integer value)
-    __m128 vu0_r;             // VU0 R register
-    __m128 vu0_acc;           // VU0 ACC accumulator register
-    uint16_t vu0_status;      // VU0 status register
-    uint32_t vu0_mac_flags;   // VU0 MAC flags
-    uint32_t vu0_clip_flags;  // VU0 clipping flags
-    uint32_t vu0_clip_flags2; // VU0 clipping flags
-    uint32_t vu0_cmsar0;      // VU0 microprogram start address
-    uint32_t vu0_cmsar1;      // VU0 microprogram start address
-    uint32_t vu0_cmsar2;      // VU0 microprogram start address
-    uint32_t vu0_cmsar3;      // VU0 microprogram start address
-    uint32_t vu0_vpu_stat;
-    uint32_t vu0_vpu_stat2; // extra VPU status (used by CR_VPU_STAT2)
-    uint32_t vu0_vpu_stat3; // extra VPU status 3
-    uint32_t vu0_vpu_stat4; // extra VPU status 4
-    uint32_t vu0_tpc;       // TPC (VU0 PC)
-    uint32_t vu0_tpc2;      // second TPC
-    uint32_t vu0_fbrst;     // VIF/VU reset register
-    uint32_t vu0_fbrst2;    // FBRST2
-    uint32_t vu0_fbrst3;    // FBRST3
-    uint32_t vu0_fbrst4;    // FBRST4
-    uint32_t vu0_itop;
-    uint32_t vu0_top;
-    uint32_t vu0_info;
-    uint32_t vu0_xitop; // VU0 XITOP - input ITOP for VIF/VU sync
-    uint32_t vu0_pc;
-
-    float vu0_cf[4]; // VU0 FMAC control floating-point registers
-
-    // COP0 System control registers
-    uint32_t cop0_index;
-    uint32_t cop0_random;
-    uint32_t cop0_entrylo0;
-    uint32_t cop0_entrylo1;
-    uint32_t cop0_context;
-    uint32_t cop0_pagemask;
-    uint32_t cop0_wired;
-    uint32_t cop0_badvaddr;
-    uint32_t cop0_count;
-    uint32_t cop0_entryhi;
-    uint32_t cop0_compare;
-    uint32_t cop0_status;
-    uint32_t cop0_cause;
-    uint32_t cop0_epc;
-    uint32_t cop0_prid;
-    uint32_t cop0_config;
-    uint32_t cop0_badpaddr;
-    uint32_t cop0_debug;
-    uint32_t cop0_perf;
-    uint32_t cop0_taglo;
-    uint32_t cop0_taghi;
-    uint32_t cop0_errorepc;
-
-    // LL/SC reservation state (not part of COP0 Status bits).
-    uint32_t llbit;
-    uint32_t lladdr;
-
-    // Delay slot state tracking
-    bool in_delay_slot;
-    uint32_t branch_pc;
-
-    // COP2 control registers (VU0 integer + control)
-    uint32_t cop2_ccr[32];
-
-    // FPU registers (COP1)
-    float f[32];
-    float f_acc;    // FPU accumulator
-    uint32_t fcr31; // Control/status register
-
-    R5900Context()
-    {
-        std::memset(this, 0, sizeof(*this));
-
-        // Initialize VU0 registers
-        vu0_q = 1.0f; // Q register usually initialized to 1.0
-
-        // Reset COP0 registers
-        cop0_random = 47; // Start at maximum value
-        // Status as the EE kernel leaves it at handoff. IE (bit 0) and EIE
-        // (bit 16) are separate enables and guest code reads both; libkernel's
-        // StartThread refuses to run while IE is clear.
-        cop0_status = 0x00010001; // EIE | IE
-        cop0_prid = 0x00002e20; // CPU ID for R5900
-
-        in_delay_slot = false;
-        branch_pc = 0;
-    }
-
-    void dump() const
-    {
-        std::ios_base::fmtflags flags = std::cout.flags();
-        std::cout << std::hex << std::setfill('0');
-        std::cout << "--- R5900 Context Dump ---\n";
-        std::cout << "PC: 0x" << std::setw(8) << pc << "\n";
-        std::cout << "HI: 0x" << std::setw(8) << hi << " LO: 0x" << std::setw(8) << lo << "\n";
-        std::cout << "HI1:0x" << std::setw(8) << hi1 << " LO1:0x" << std::setw(8) << lo1 << "\n";
-        std::cout << "SA: 0x" << std::setw(8) << sa << "\n";
-        for (int i = 0; i < 32; ++i)
-        {
-            std::cout << "R" << std::setw(2) << std::dec << i << ": 0x" << std::hex
-                      << std::setw(8) << static_cast<uint32_t>(_mm_extract_epi32(r[i], 3))
-                      << std::setw(8) << static_cast<uint32_t>(_mm_extract_epi32(r[i], 2)) << "_"
-                      << std::setw(8) << static_cast<uint32_t>(_mm_extract_epi32(r[i], 1))
-                      << std::setw(8) << static_cast<uint32_t>(_mm_extract_epi32(r[i], 0)) << "\n";
-        }
-        std::cout << "Status: 0x" << std::setw(8) << cop0_status
-                  << " Cause: 0x" << std::setw(8) << cop0_cause
-                  << " EPC: 0x" << std::setw(8) << cop0_epc << "\n";
-        std::cout << "--- End Context Dump ---\n";
-        std::cout.flags(flags); // Restore format flags
-    }
-
-    ~R5900Context() = default;
-};
-
-inline uint32_t getRegU32(const R5900Context *ctx, int reg)
-{
-    // Check if reg is valid (0-31)
-    if (reg < 0 || reg > 31)
-        return 0;
-    if (reg == 0)
-        return 0;
-    return static_cast<uint32_t>(_mm_extract_epi32(ctx->r[reg], 0));
-}
-
-inline void setReturnU32(R5900Context *ctx, uint32_t value)
-{
-    // R5900 sign-extends 32-bit results into 64-bit GPR, even for unsigned values.
-    ctx->r[2] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(value))); // $v0
-}
-
-inline void setReturnS32(R5900Context *ctx, int32_t value)
-{
-    // Signed 32-bit return should be sign-extended when observed as 64-bit.
-    ctx->r[2] = _mm_set_epi64x(0, static_cast<int64_t>(value)); // $v0
-}
-
-inline void setReturnU64(R5900Context *ctx, uint64_t value)
-{
-    // Keep both conventions: full 64-bit value in $v0 and high 32-bit in $v1.
-    ctx->r[2] = _mm_set_epi64x(0, static_cast<int64_t>(value));
-    ctx->r[3] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<uint32_t>(value >> 32)));
-}
+// PS2Exception 与 R5900Context 定义已移到 ps2_context.h（见顶部 include）。
 
 inline constexpr uint32_t PS2_PATH_WATCH_ADDR = 0x01EFFFA0u;
 inline constexpr uint32_t PS2_PATH_WATCH_BYTES = 0x200u;
@@ -482,23 +312,23 @@ public:
     inline PS2Memory &memory() { return m_memory; }
     inline const PS2Memory &memory() const { return m_memory; }
 
-    inline GS &gs() { return m_gs; }
-    inline const GS &gs() const { return m_gs; }
+    inline GS &gs() { return *m_gs; }
+    inline const GS &gs() const { return *m_gs; }
     inline GifArbiter &gifArbiter() { return m_gifArbiter; }
     inline const GifArbiter &gifArbiter() const { return m_gifArbiter; }
-    inline VU1Interpreter &vu0() { return m_vu0; }
-    inline const VU1Interpreter &vu0() const { return m_vu0; }
-    inline VU1Interpreter &vu1() { return m_vu1; }
-    inline const VU1Interpreter &vu1() const { return m_vu1; }
+    inline VU1Interpreter &vu0() { return *m_vu0; }
+    inline const VU1Interpreter &vu0() const { return *m_vu0; }
+    inline VU1Interpreter &vu1() { return *m_vu1; }
+    inline const VU1Interpreter &vu1() const { return *m_vu1; }
 
-    inline PS2AudioBackend &audioBackend() { return m_audioBackend; }
-    inline const PS2AudioBackend &audioBackend() const { return m_audioBackend; }
-    inline PSPadBackend &padBackend() { return m_padBackend; }
-    inline const PSPadBackend &padBackend() const { return m_padBackend; }
-    inline PS2RomDevice &romDevice() { return m_romDevice; }
-    inline const PS2RomDevice &romDevice() const { return m_romDevice; }
-    inline PS2Vfs &vfs() { return m_vfs; }
-    inline const PS2Vfs &vfs() const { return m_vfs; }
+    inline PS2AudioBackend &audioBackend() { return *m_audioBackend; }
+    inline const PS2AudioBackend &audioBackend() const { return *m_audioBackend; }
+    inline PSPadBackend &padBackend() { return *m_padBackend; }
+    inline const PSPadBackend &padBackend() const { return *m_padBackend; }
+    inline PS2RomDevice &romDevice() { return *m_romDevice; }
+    inline const PS2RomDevice &romDevice() const { return *m_romDevice; }
+    inline PS2Vfs &vfs() { return *m_vfs; }
+    inline const PS2Vfs &vfs() const { return *m_vfs; }
 
     // 供 HLE 桩（如 sceSdRemote）按 SifCallRpc 的路径把命令转发给 IOP。
     [[nodiscard]] ps2x::iop::RpcResult forwardIopRpc(uint8_t *rdram, R5900Context *ctx, ps2x::iop::RpcRequest request)
@@ -539,16 +369,17 @@ private:
 private:
     PS2Memory m_memory;
     GifArbiter m_gifArbiter;
-    GS m_gs;
+    // 完整类型在 ps2_runtime_impl.h；指针成员避免把头文件的重依赖带进生成 TU。
+    std::unique_ptr<GS> m_gs;
     std::unique_ptr<PS2IopHostAdapter> m_iopHost;
     std::unique_ptr<ps2x::iop::HostServices> m_hostServices;
     std::unique_ptr<ps2x::iop::IopHeap> m_iopHeap;
-    PS2AudioBackend m_audioBackend;
-    PSPadBackend m_padBackend;
-    PS2RomDevice m_romDevice;
-    PS2Vfs m_vfs;
-    VU1Interpreter m_vu0{VU1Interpreter::Unit::VU0};
-    VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};
+    std::unique_ptr<PS2AudioBackend> m_audioBackend;
+    std::unique_ptr<PSPadBackend> m_padBackend;
+    std::unique_ptr<PS2RomDevice> m_romDevice;
+    std::unique_ptr<PS2Vfs> m_vfs;
+    std::unique_ptr<VU1Interpreter> m_vu0;
+    std::unique_ptr<VU1Interpreter> m_vu1;
     R5900Context m_cpuContext;
     std::unique_ptr<EeScheduler> m_eeScheduler;
     mutable std::mutex m_eeKernelStateMutex;

@@ -1,6 +1,7 @@
 #include "ps2_iop_host.h"
 
 #include "ps2_runtime.h"
+#include "ps2_runtime_impl.h"
 #include "ps2_stubs.h"
 #include "Kernel/Stubs/SIF.h"
 #include "runtime/ps2_memory.h"

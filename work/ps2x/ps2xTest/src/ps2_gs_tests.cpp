@@ -1,6 +1,6 @@
 #include "MiniTest.h"
 #include "runtime/ps2_memory.h"
-#include "ps2_runtime.h"
+#include "ps2_runtime_impl.h"
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
 #include "runtime/gs/gs_frontend.h"

@@ -1,5 +1,5 @@
 #include "MiniTest.h"
-#include "ps2_runtime.h"
+#include "ps2_runtime_impl.h"
 #include "ps2_syscalls.h"
 #include "runtime/ee_scheduler.h"
 

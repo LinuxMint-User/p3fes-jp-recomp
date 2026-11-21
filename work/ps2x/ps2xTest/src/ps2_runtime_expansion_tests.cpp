@@ -3,7 +3,7 @@
 #include "ps2recomp/instructions.h"
 #include "ps2recomp/r5900_decoder.h"
 #include "ps2recomp/types.h"
-#include "ps2_runtime.h"
+#include "ps2_runtime_impl.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_syscalls.h"
 #include "ps2_stubs.h"

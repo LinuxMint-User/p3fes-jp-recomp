@@ -1,5 +1,6 @@
 #include "Common.h"
 #include "Pad.h"
+#include "ps2_runtime_impl.h"
 
 #include <atomic>
 

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "runtime/ps2_audio.h"
+#include "ps2_runtime_impl.h"
 
 namespace
 {

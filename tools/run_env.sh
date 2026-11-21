@@ -7,6 +7,14 @@ set -a
 ENV_FILE="$(dirname "$0")/run.env"
 [ -f "$ENV_FILE" ] && . "$ENV_FILE"
 set +a
+case "${1:-}" in
+    -h|--help)
+        echo "用法: bash tools/run_env.sh [gl33|es2]"
+        echo "  读取 tools/run.env 里的调试环境变量后调用 run.sh；缺省 gl33"
+        echo "  RUN_SECONDS>0 时自动超时退出（当前 RUN_SECONDS=${RUN_SECONDS:-0}）"
+        exit 0
+        ;;
+esac
 BACKEND="${1:-gl33}"
 [ -n "$1" ] && unset PS2X_RUNNER_BIN
 cd "$(dirname "$0")/.." || exit 1

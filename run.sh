@@ -8,6 +8,13 @@ BACKEND="${1:-gl33}"
 case "$BACKEND" in
     gl33) RUNNER="../ps2x-build/ps2xRuntime/ps2EntryRunner" ;;
     es2)  RUNNER="../ps2x-build-es2/ps2xRuntime/ps2EntryRunner" ;;
+    -h|--help)
+        echo "用法: bash run.sh [gl33|es2]"
+        echo "  不带参数缺省 gl33；日志写到 /tmp/run_user.log"
+        echo "  键位：←/→ 移动光标；C 或 ESC = ○；X/空格 = ×；回车 = Start"
+        echo "  需要调试环境变量时改用 bash tools/run_env.sh [gl33|es2]"
+        exit 0
+        ;;
     *)
         echo "用法: bash run.sh [gl33|es2]" >&2
         exit 1

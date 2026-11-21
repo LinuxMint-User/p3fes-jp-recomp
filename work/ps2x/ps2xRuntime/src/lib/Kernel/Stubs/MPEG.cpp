@@ -2532,6 +2532,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             g_mpeg_stub_state.playbackByMpeg.erase(mpegAddr);
         }
         runtime->eeScheduler().completeExternalWait(kMpegPictureWaitType, mpegAddr, KE_WAIT_DELETE);
+        // 视频对象被销毁时，音轨也必须立刻停；否则跳过播放后已解码的 PCM 会继续放。
+        ps2x::movie_audio::reset();
         setReturnU32(ctx, 0u);
     }
 
@@ -3112,6 +3114,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
             playback = std::move(resetState);
         }
+        // 重置视频对象即视为这次播放结束：立即掐掉仍然缓冲着的音轨。
+        ps2x::movie_audio::reset();
         uint8_t *base = getMemPtr(rdram, param_1);
         if (!base)
         {

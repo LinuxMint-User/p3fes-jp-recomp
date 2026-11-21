@@ -208,6 +208,8 @@ namespace
         std::vector<int16_t> ring;
         std::atomic<size_t> readPos{0u};
         std::atomic<size_t> writePos{0u};
+        // 置位后回调立即静音并丢弃未播出的 PCM（视频被跳过/流被重置时用）。
+        std::atomic<bool> stop{false};
         std::atomic<uint64_t> underruns{0u};
         uint64_t decodedFrames = 0u;
         uint64_t droppedSamples = 0u;
@@ -340,6 +342,13 @@ namespace
 
         const size_t channels = static_cast<size_t>(s->streamChannels > 0 ? s->streamChannels : 2);
         const size_t need = static_cast<size_t>(frames) * channels;
+        if (s->stop.load(std::memory_order_acquire))
+        {
+            std::memset(out, 0, need * sizeof(int16_t));
+            // 丢弃已解码但还没播出的 PCM。readPos 只有音频回调线程会写，这里不会与生产者竞争。
+            s->readPos.store(s->writePos.load(std::memory_order_acquire), std::memory_order_release);
+            return;
+        }
         const size_t read = s->readPos.load(std::memory_order_relaxed);
         const size_t write = s->writePos.load(std::memory_order_acquire);
         size_t avail = write - read;
@@ -1236,7 +1245,14 @@ void PS2AudioBackend::resetMovieAdx()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     AdxStream &m = m_impl->movie;
-    // 只停止“继续喂数据”，已经解出的 PCM 留在环形缓冲里自然放完。
+    // 视频被跳过/流被重置时，已经解出的 PCM 也必须立刻停掉，不能留在环形缓冲里继续播。
+    m.stop.store(true, std::memory_order_release);
+    static uint32_t s_movieResetLogs = 0u;
+    if (s_movieResetLogs++ < 20u)
+    {
+        std::fprintf(stderr, "[movie:adx] stop (reset)\n");
+        std::fflush(stderr);
+    }
     m.decoderReady = false;
     m.haveStreamId = false;
     m.streamId = 0xFFu;
@@ -1338,6 +1354,8 @@ void PS2AudioBackend::feedMovieAdx(uint8_t streamId, const uint8_t *data, size_t
 
         m.pending.erase(m.pending.begin(), m.pending.begin() + headerEnd);
         m.decoderReady = true;
+        // 只有真正解析到新的 ADX 头才解除静音；跳过旧视频后残留的同一路数据不能把声音放回来。
+        m.stop.store(false, std::memory_order_release);
 
         // 播片开始：菜单/标题 BGM 必须先停，否则两路叠在一起会削波成爆音。
         if (stopBgmPlayer(m_impl->bgm))

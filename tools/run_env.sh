@@ -1,0 +1,16 @@
+#!/bin/bash
+# 带调试环境变量运行：bash tools/run_env.sh [gl33|es2]
+# 环境变量统一写在 tools/run.env（一次只改一行），不需要每次在命令行拼一长串变量。
+# 后端缺省 gl33；显式传参时忽略 env 里的 PS2X_RUNNER_BIN。
+# RUN_SECONDS > 0 时自动超时退出（0 或缺省 = 一直运行，手动关窗）。
+set -a
+ENV_FILE="$(dirname "$0")/run.env"
+[ -f "$ENV_FILE" ] && . "$ENV_FILE"
+set +a
+BACKEND="${1:-gl33}"
+[ -n "$1" ] && unset PS2X_RUNNER_BIN
+cd "$(dirname "$0")/.." || exit 1
+if [ "${RUN_SECONDS:-0}" -gt 0 ] 2>/dev/null; then
+    exec timeout "$RUN_SECONDS" bash run.sh "$BACKEND"
+fi
+exec bash run.sh "$BACKEND"

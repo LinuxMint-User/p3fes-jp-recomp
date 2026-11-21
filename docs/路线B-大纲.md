@@ -137,7 +137,7 @@ EE 侧真正发出的 RPC 只有 **2 个服务、9 个函数**：
 下文的“跳过 IRX”是 2026-11-17 的中间形态，仅作历史记录；当时解释器/传输/SPU2 模型
 仍随产物编译并运行，所以那一轮不能算 M0 关闭。
 
-**历史做法（2026-11-17）**：`run_user.sh` 里 `export PS2X_SKIP_IRX=1`，所有 `sceSifLoadModule`
+**历史做法（2026-11-17）**：当时的运行脚本（现 `run.sh`）里 `export PS2X_SKIP_IRX=1`，所有 `sceSifLoadModule`
 都直接返回成功但不加载；`sceSdRemote` 不转发到 IOP。该开关已在第 4 步删除。
 
 **结果**：15 个 IRX 全部跳过，`DTX_Create` / `SJX_Init` 零报错，游戏正常进标题 → episode 界面并切换焦点，
@@ -1024,4 +1024,18 @@ PCH（当前两个构建均为 OFF）、ccache 的 preprocessing 失败、`-flto
 彻底移除 `ps2_runtime.h` 依赖需要改生成模板并重新生成 11,800 个文件。
 
 **约束**：必须保持全局单一 `PS2Runtime` 定义；不允许给生成 TU 另写精简版类（ODR 违例）。
+
+## 19. 脚本统一（2026-11-21）
+
+| 命令 | 作用 |
+|---|---|
+| `bash tools/build.sh [gl33\|es2] [--configure] [目标...]` | 构建（缺省 gl33；日志 `/tmp/ps2x-build-<后端>.log`；缺省目标 `ps2EntryRunner`） |
+| `bash run.sh [gl33\|es2]` | 裸运行，日志 `/tmp/run_user.log`（由用户手动操作窗口） |
+| `bash tools/run_env.sh [gl33\|es2]` | 带 `tools/run.env` 的调试环境变量运行；`RUN_SECONDS` 控制自动退出 |
+| `bash tools/build_status.sh` | 查看最近一次构建的进度 |
+
+- 原 `tools/build_gl33.sh` / `tools/build_es2.sh` 合并为 `tools/build.sh`，两者仅构建目录与 `PS2X_GLES2` 不同；
+- 原 `run_user.sh` 改名为 `run.sh`；原 `tools/gpu_probe.sh` / `gpu_probe.env` 改名为 `tools/run_env.sh` / `run.env`，
+  不再限定为 GPU 探针，后续调试开关统一加在 `run.env`；
+- `.gitignore` 对 `tools/` 只放行 `*.sh` / `*.env`，ghidra / jdk 等本地工具链仍不入库。
 

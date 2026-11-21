@@ -35,8 +35,9 @@ public:
 
     // 光盘流里的 BGM（bgm.cvm 中的 ADX）：整首压缩数据驻留内存，由音频回调按需解码。
     void startBgmAdx(const char *key, uint64_t fileOffset, std::vector<uint8_t> &&adxBytes);
-    // 停掉当前 BGM（进播片时用）。
-    void stopBgmAdx();
+    // 停掉当前 BGM。ticks = 0 表示从 ACSSND 句柄 +0xA8 动态读取淡出时长，
+    // 读不到时回退 10 tick；非 0 则按调用方给的值。
+    void stopBgmAdx(uint32_t ticks = 0u);
 
 private:
     struct DecodedSample

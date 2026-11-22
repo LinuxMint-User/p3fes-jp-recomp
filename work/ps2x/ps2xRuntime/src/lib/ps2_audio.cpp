@@ -1597,6 +1597,14 @@ namespace ps2x
     {
         void feed(uint8_t streamId, const uint8_t *data, size_t size)
         {
+            static uint32_t s_callDbg = 0u;
+            if (s_callDbg < 6u)
+            {
+                std::fprintf(stderr, "[movie:feed-call] n=%u inst=%p size=%zu\n",
+                             s_callDbg, static_cast<void *>(g_audioBackendInstance), size);
+                std::fflush(stderr);
+                ++s_callDbg;
+            }
             if (g_audioBackendInstance)
                 g_audioBackendInstance->feedMovieAdx(streamId, data, size);
         }

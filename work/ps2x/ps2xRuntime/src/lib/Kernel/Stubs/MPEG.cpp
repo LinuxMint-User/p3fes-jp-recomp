@@ -317,10 +317,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
             const uint32_t headerSize = (static_cast<uint32_t>(p[2]) << 8) | p[3];
             const uint8_t encoding = p[4];
-            const uint8_t blockSize = p[6];
-            const uint8_t bits = p[8];
-            const uint8_t channels = p[10];
-            const uint32_t rate = (static_cast<uint32_t>(p[12]) << 8) | p[13];
+            const uint8_t blockSize = p[5];
+            const uint8_t bits = p[6];
+            const uint8_t channels = p[7];
+            const uint32_t rate = (static_cast<uint32_t>(p[10]) << 8) | p[11];
             return headerSize >= 0x10u && headerSize <= 0x1000u &&
                    encoding >= 2u && encoding <= 4u &&
                    blockSize >= 0x10u && blockSize <= 0x40u &&

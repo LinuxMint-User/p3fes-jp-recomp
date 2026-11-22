@@ -1298,24 +1298,11 @@ void PS2AudioBackend::feedMovieAdx(uint8_t streamId, const uint8_t *data, size_t
     (void)streamId;
     return;
 #else
-    std::lock_guard<std::mutex> lock(m_mutex);
-    AdxStream &m = m_impl->movie;
-    // 调试：确认 feed 被静默吞掉是不是这些前置状态导致的。
-    static uint32_t s_feedDbg = 0u;
-    if (s_feedDbg < 6u)
-    {
-        std::fprintf(stderr,
-                     "[movie:feed-dbg] n=%u sid=0x%02x size=%zu audioReady=%d ready=%d haveId=%d streamId=0x%02x rejected=%d pending=%zu\n",
-                     s_feedDbg, static_cast<unsigned>(streamId), size,
-                     m_audioReady ? 1 : 0,
-                     m.decoderReady ? 1 : 0, m.haveStreamId ? 1 : 0,
-                     static_cast<unsigned>(m.streamId), m.rejected[streamId] ? 1 : 0,
-                     m.pending.size());
-        std::fflush(stderr);
-        ++s_feedDbg;
-    }
     if (!m_audioReady)
         return;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    AdxStream &m = m_impl->movie;
 
     if (m.decoderReady)
     {
@@ -1597,14 +1584,6 @@ namespace ps2x
     {
         void feed(uint8_t streamId, const uint8_t *data, size_t size)
         {
-            static uint32_t s_callDbg = 0u;
-            if (s_callDbg < 6u)
-            {
-                std::fprintf(stderr, "[movie:feed-call] n=%u inst=%p size=%zu\n",
-                             s_callDbg, static_cast<void *>(g_audioBackendInstance), size);
-                std::fflush(stderr);
-                ++s_callDbg;
-            }
             if (g_audioBackendInstance)
                 g_audioBackendInstance->feedMovieAdx(streamId, data, size);
         }

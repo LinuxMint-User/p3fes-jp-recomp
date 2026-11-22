@@ -306,6 +306,23 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     off = 0u;
                 }
             }
+            // 调试：前几次投递打印实际取到的窗口头，确认偏移/长度语义。
+            static std::atomic<uint32_t> s_debug{0u};
+            if (s_debug.fetch_add(1u) < 6u)
+            {
+                char head[3u * 32u + 1u] = {};
+                const uint32_t capped = len < 32u ? len : 32u;
+                for (uint32_t i = 0u; i < capped; ++i)
+                {
+                    std::snprintf(head + i * 3u, 4u, "%02x ", s_window[i]);
+                }
+                RUNTIME_LOG("[audio-feed] n=" << std::dec << (s_debug.load() - 1u)
+                                             << " base=0x" << std::hex << base
+                                             << " size=0x" << size
+                                             << " off=0x" << (oldOff % size)
+                                             << std::dec << " len=" << len
+                                             << " bytes=" << head << std::endl);
+            }
             // 每窗都在开头找一次 ADX 头（0x8000 + 合理的头长度），兼容换片重启。
             size_t headerAt = s_window.size();
             const size_t scanLimit = s_window.size() < 1024u ? s_window.size() : 1024u;
@@ -370,6 +387,16 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpPublish, static_cast<int>(mode), len);
                 if (isAudio && mode == 1u && len != 0u && movieAudioFromRing())
                 {
+                    static std::atomic<uint32_t> s_pubDbg{0u};
+                    if (s_pubDbg.fetch_add(1u) < 6u)
+                    {
+                        RUNTIME_LOG("[audio-pub] n=" << std::dec << (s_pubDbg.load() - 1u)
+                                                     << " len=" << len
+                                                     << " oldWp=0x" << std::hex << oldWp
+                                                     << " newWp=0x" << FAST_READ32(ring + 0x18u)
+                                                     << " availB=0x" << FAST_READ32(ring + 0x0Cu)
+                                                     << std::dec << std::endl);
+                    }
                     movieAudioFeedWindow(rdram, ring, oldWp, len);
                 }
             }

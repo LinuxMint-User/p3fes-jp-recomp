@@ -278,13 +278,17 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             return s_enabled;
         }
 
-        // 从环里取出 [oldOff, oldOff+len) 这段刚写入的数据，跳过流开头的非 ADX
+        // 从环里取出 [src, src+len) 这段刚投递的数据，跳过流开头的非 ADX
         // 前缀后交给宿主的影片音频解码器。
-        void movieAudioFeedWindow(uint8_t *rdram, uint32_t ring, uint32_t oldOff, uint32_t len)
+        // 依据 0x5634D0 反编译：mode1 的 a2 描述符 {ptr,len}，ptr 是环内源地址，
+        // 函数把窗口“镜像”成连续数据；+0x18 不参与，不能用它当写游标。
+        void movieAudioFeedWindow(uint8_t *rdram, uint32_t ring, uint32_t src, uint32_t len)
         {
             const uint32_t base = FAST_READ32(ring + 0x1Cu);
             const uint32_t size = FAST_READ32(ring + 0x20u);
-            if (size == 0u || len == 0u)
+            // 0x7AE860 这个对象在启动阶段还被当作文件镜像环用过（size=0x800），
+            // 只接受真正的音频环窗口。
+            if (size != 0x5DCCu || len == 0u || src < base || src >= base + size)
             {
                 return;
             }
@@ -292,7 +296,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             static std::vector<uint8_t> s_prefix;
             static bool s_headerSeen = false;
             s_window.resize(len);
-            uint32_t off = oldOff % size;
+            uint32_t off = src - base;
             for (uint32_t i = 0u; i < len; ++i)
             {
                 const uint8_t *p = getMemPtr(rdram, base + off);
@@ -318,8 +322,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 }
                 RUNTIME_LOG("[audio-feed] n=" << std::dec << (s_debug.load() - 1u)
                                              << " base=0x" << std::hex << base
+                                             << " src=0x" << src
                                              << " size=0x" << size
-                                             << " off=0x" << (oldOff % size)
+                                             << " off=0x" << (src - base)
                                              << std::dec << " len=" << len
                                              << " bytes=" << head << std::endl);
             }
@@ -377,6 +382,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t mode = freshEntry ? getRegU32(ctx, 5) : 0u;
             const uint32_t desc = freshEntry ? getRegU32(ctx, 6) : 0u;
             const uint32_t len = (desc != 0u) ? FAST_READ32(desc + 4u) : 0u;
+            const uint32_t src = (desc != 0u) ? FAST_READ32(desc + 0u) : 0u;
             const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
             const uint32_t oldWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
 
@@ -392,12 +398,14 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     {
                         RUNTIME_LOG("[audio-pub] n=" << std::dec << (s_pubDbg.load() - 1u)
                                                      << " len=" << len
-                                                     << " oldWp=0x" << std::hex << oldWp
+                                                     << " src=0x" << std::hex << src
+                                                     << " oldWp=0x" << oldWp
                                                      << " newWp=0x" << FAST_READ32(ring + 0x18u)
                                                      << " availB=0x" << FAST_READ32(ring + 0x0Cu)
+                                                     << " size=0x" << FAST_READ32(ring + 0x20u)
                                                      << std::dec << std::endl);
                     }
-                    movieAudioFeedWindow(rdram, ring, oldWp, len);
+                    movieAudioFeedWindow(rdram, ring, src, len);
                 }
             }
         }

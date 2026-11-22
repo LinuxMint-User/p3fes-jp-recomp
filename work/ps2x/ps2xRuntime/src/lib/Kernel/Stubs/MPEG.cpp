@@ -278,6 +278,36 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             return s_enabled;
         }
 
+        // PS2X_MOVIE_ADX_DUMP=1：把实际喂给解码器的 ADX 字节落盘，
+        // 旁路记录每个窗口的环内偏移，便于离线定位爆音对应的数据段。
+        void movieAdxDump(const uint8_t *data, size_t size, uint32_t src)
+        {
+            static bool s_enabled = std::getenv("PS2X_MOVIE_ADX_DUMP") != nullptr;
+            if (!s_enabled)
+            {
+                return;
+            }
+            static FILE *s_bin = nullptr;
+            static FILE *s_meta = nullptr;
+            static uint64_t s_index = 0u;
+            if (s_bin == nullptr)
+            {
+                s_bin = std::fopen("/tmp/movie_ring_adx.bin", "wb");
+                s_meta = std::fopen("/tmp/movie_ring_adx.txt", "w");
+            }
+            if (s_bin != nullptr && size != 0u)
+            {
+                std::fwrite(data, 1u, size, s_bin);
+                std::fflush(s_bin);
+            }
+            if (s_meta != nullptr)
+            {
+                std::fprintf(s_meta, "%llu src=0x%x len=%zu\n",
+                             static_cast<unsigned long long>(s_index++), src, size);
+                std::fflush(s_meta);
+            }
+        }
+
         // 从环里取出 [src, src+len) 这段刚投递的数据，跳过流开头的非 ADX
         // 前缀后交给宿主的影片音频解码器。
         // 依据 0x5634D0 反编译：mode1 的 a2 描述符 {ptr,len}，ptr 是环内源地址，
@@ -391,11 +421,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 s_headerSeen = true;
                 s_prefix.clear();
+                movieAdxDump(s_window.data() + headerAt, s_window.size() - headerAt, src);
                 ps2x::movie_audio::feed(0x7Au, s_window.data() + headerAt, s_window.size() - headerAt);
                 return;
             }
             if (s_headerSeen)
             {
+                movieAdxDump(s_window.data(), s_window.size(), src);
                 ps2x::movie_audio::feed(0x7Au, s_window.data(), s_window.size());
                 return;
             }
@@ -406,6 +438,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 if (s_prefix[i] == 0x80u && s_prefix[i + 1u] == 0x00u)
                 {
                     s_headerSeen = true;
+                    movieAdxDump(s_prefix.data() + i, s_prefix.size() - i, src);
                     ps2x::movie_audio::feed(0x7Au, s_prefix.data() + i, s_prefix.size() - i);
                     s_prefix.clear();
                     return;

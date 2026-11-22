@@ -28,17 +28,6 @@ namespace
         return enabled;
     }
 
-    // PS2X_IPUWATCH=1：逐条观测 IPU 相关访问（CPU 寄存器、IN/OUT FIFO、IPU DMA 通道）。
-    bool ipuWatchEnabled()
-    {
-        static const bool enabled = []
-        {
-            const char *value = std::getenv("PS2X_IPUWATCH");
-            return value != nullptr && value[0] == '1';
-        }();
-        return enabled;
-    }
-
     inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)
     {
         if (static_cast<uint64_t>(offset) + static_cast<uint64_t>(bytes) > static_cast<uint64_t>(regionSize))
@@ -1232,7 +1221,12 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
         {
             static std::atomic<uint32_t> s_ipuw{0u};
             const uint32_t n = s_ipuw.fetch_add(1u);
-            if (ipuWatchEnabled() ? (n < 400u) : ((n % 32u) == 0u))
+            static const bool s_ipuWatch = []
+            {
+                const char *v = std::getenv("PS2X_IPUWATCH");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (s_ipuWatch ? (n < 400u) : ((n % 32u) == 0u))
             {
                 RUNTIME_LOG("[ipuw] n=" << std::dec << n
                                         << " reg=0x" << std::hex << address
@@ -1255,32 +1249,6 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
             m_ioRegisters[address] = value;
         }
         return true;
-    }
-
-    // PS2X_IPUWATCH=1 的扩展观测：IN/OUT FIFO 与 IPU 的 DMA 通道。
-    // 回答“guest 到底有没有把码流喂给 IPU 解码”，只记录、不改行为。
-    if (ipuWatchEnabled() && address >= 0x10007000u && address < 0x10007020u)
-    {
-        static std::atomic<uint32_t> s_ipufw{0u};
-        const uint32_t n = s_ipufw.fetch_add(1u);
-        if (n < 64u || (n % 1024u) == 0u)
-        {
-            RUNTIME_LOG("[ipuf] n=" << std::dec << n << " w reg=0x" << std::hex << address
-                                    << " val=0x" << value << std::dec << std::endl);
-        }
-    }
-
-    if (ipuWatchEnabled() &&
-        ((address >= 0x1000B000u && address < 0x1000B030u) ||
-         (address >= 0x1000B400u && address < 0x1000B430u)))
-    {
-        static std::atomic<uint32_t> s_ipudw{0u};
-        const uint32_t n = s_ipudw.fetch_add(1u);
-        if (n < 64u || (n % 256u) == 0u)
-        {
-            RUNTIME_LOG("[ipud] n=" << std::dec << n << " w reg=0x" << std::hex << address
-                                    << " val=0x" << value << std::dec << std::endl);
-        }
     }
 
     if (address == 0x1000E010u)
@@ -2431,7 +2399,12 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
         const uint32_t rn = s_ipur.fetch_add(1u);
         // PS2X_IPUWATCH=1：逐次打印 IPU 寄存器访问（上限 400 条），
         // 用来确认游戏到底有没有在轮询 IPU 硬件。默认仍按 1/64 采样。
-        if (ipuWatchEnabled() ? (rn < 400u) : ((rn % 64u) == 0u))
+        static const bool s_ipuWatch = []
+        {
+            const char *v = std::getenv("PS2X_IPUWATCH");
+            return v != nullptr && v[0] == '1';
+        }();
+        if (s_ipuWatch ? (rn < 400u) : ((rn % 64u) == 0u))
         {
             RUNTIME_LOG("[ipur] n=" << std::dec << rn
                                     << " reg=0x" << std::hex << address
@@ -2455,32 +2428,6 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
             break;
         }
         return val;
-    }
-
-    if (ipuWatchEnabled() && address >= 0x10007000u && address < 0x10007020u)
-    {
-        static std::atomic<uint32_t> s_ipufr{0u};
-        const uint32_t n = s_ipufr.fetch_add(1u);
-        if (n < 64u || (n % 1024u) == 0u)
-        {
-            RUNTIME_LOG("[ipuf] n=" << std::dec << n << " r reg=0x" << std::hex << address
-                                    << " val=0x" << (m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u)
-                                    << std::dec << std::endl);
-        }
-    }
-
-    if (ipuWatchEnabled() &&
-        ((address >= 0x1000B000u && address < 0x1000B030u) ||
-         (address >= 0x1000B400u && address < 0x1000B430u)))
-    {
-        static std::atomic<uint32_t> s_ipudr{0u};
-        const uint32_t n = s_ipudr.fetch_add(1u);
-        if (n < 64u || (n % 256u) == 0u)
-        {
-            RUNTIME_LOG("[ipud] n=" << std::dec << n << " r reg=0x" << std::hex << address
-                                    << " val=0x" << (m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u)
-                                    << std::dec << std::endl);
-        }
     }
 
     if (address == 0x10003020u) // GIF_STAT

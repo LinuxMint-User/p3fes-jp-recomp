@@ -94,6 +94,20 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             return s_enabled;
         }
 
+        // 判定实验开关：默认 1 = 宿主把解码后的 RGBA 写进 guest 影像缓冲（现状）。
+        // PS2X_MOVIE_HOST_WRITE=0 时跳过整段写入，其余流程（解复用/解码/回帧计数/唤醒）不变。
+        // 判据：关闭后画面若仍然动，说明 guest 自己也在解码并写同一块缓冲；
+        // 若画面停住/黑屏，说明宿主是画面的唯一来源。
+        bool movieHostWriteEnabled()
+        {
+            static const bool s_enabled = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_HOST_WRITE");
+                return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+            }();
+            return s_enabled;
+        }
+
         void movieRingProbeRecord(uint8_t *rdram, PS2Runtime *runtime, uint32_t ring, int op, int side, uint32_t bytes)
         {
             if (!isMovieRing(ring))
@@ -282,6 +296,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                         << " rollback=" << releaseOk
                         << " sink=" << sinkOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
+                        << " hostWrite=" << (movieHostWriteEnabled() ? 1 : 0)
                         << std::dec << std::endl);
         }
     }
@@ -2051,6 +2066,20 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         {
             if (!rdram || destAddr == 0u || frame.rgba.empty() || frame.width <= 0 || frame.height <= 0)
             {
+                return;
+            }
+
+            if (!movieHostWriteEnabled())
+            {
+                static std::atomic<uint32_t> s_skipped{0u};
+                const uint32_t n = s_skipped.fetch_add(1u);
+                if (n < 4u || (n % 256u) == 0u)
+                {
+                    RUNTIME_LOG("[host-write] skip n=" << std::dec << n
+                                << " dst=0x" << std::hex << destAddr
+                                << std::dec << " " << frame.width << "x" << frame.height
+                                << std::endl);
+                }
                 return;
             }
 

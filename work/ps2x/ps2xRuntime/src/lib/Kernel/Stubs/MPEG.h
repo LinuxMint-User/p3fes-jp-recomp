@@ -9,7 +9,8 @@ namespace ps2_stubs
     void notifyMpegCdStreamStart(PS2Runtime *runtime = nullptr);
     void notifyMpegCdStreamDataProduced(uint32_t byteCount, bool endOfStream);
     void notifyMpegCdStreamEof(PS2Runtime *runtime = nullptr);
-    void notifyMpegPssData(uint8_t *rdram, uint32_t guestAddr, uint32_t byteCount, uint32_t lbn, uint32_t sectors, PS2Runtime *runtime);
+    // viaStread: 数据来自 sceCdStRead（流式读），仅用于日志区分喂数来源。
+    void notifyMpegPssData(uint8_t *rdram, uint32_t guestAddr, uint32_t byteCount, uint32_t lbn, uint32_t sectors, PS2Runtime *runtime, bool viaStread = false);
     bool notifyMpegGuestSemaWait(uint32_t semaId, uint32_t ra, PS2Runtime *runtime);
     void sceMpegFlush(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
     void sceMpegAddBs(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);

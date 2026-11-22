@@ -889,6 +889,8 @@ namespace ps2_stubs
 
                 const bool hitStreamEnd = g_cdStreamingEndLbn != 0xFFFFFFFFu && g_cdStreamingLbn >= g_cdStreamingEndLbn;
                 notifyMpegCdStreamDataProduced(static_cast<uint32_t>(readBytes), hitStreamEnd);
+                // 流式读同样可能承载影片数据（过场 CG 走的就是这条路）：交给 MPEG 侧嗅探并喂解码器。
+                notifyMpegPssData(rdram, destination, static_cast<uint32_t>(readBytes), readLbn, sectors, runtime, true);
 
                 if (g_cdStReadTraceCount < 32u)
                 {

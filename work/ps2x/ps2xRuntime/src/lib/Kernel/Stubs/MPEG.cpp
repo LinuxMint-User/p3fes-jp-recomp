@@ -1,6 +1,7 @@
 #include "Common.h"
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
+#include <ps2_recompiled_functions.h>
 
 #if !defined(PS2X_HAS_FFMPEG)
 #define PS2X_HAS_FFMPEG 1
@@ -19,8 +20,11 @@ extern "C"
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
+#include <map>
 #include <memory>
+#include <tuple>
 
 #include "Syscalls/Helpers/State.h"
 #include "runtime/ps2_audio.h"
@@ -31,6 +35,256 @@ namespace ps2_stubs
 bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t byteCount);
 
 #define PS2X_STUB_ONCE(tag) do { static bool s_once = false; if (!s_once) { s_once = true; RUNTIME_LOG("[stub-once] " tag); } } while (0)
+
+    namespace
+    {
+        // 影片流环形缓冲的音频槽。guest 的 CRI 库固定分配，地址在 0x7AE860
+        // （音频环长 0x5DCC；视频槽 0x7AE820 环长 0x4C400），见 docs §20.19/§20.20。
+        constexpr uint32_t kMovieAudioRingAddr = 0x7AE860u;
+        constexpr uint32_t kMovieVideoRingAddr = 0x7AE820u;
+
+        // 环形缓冲事件的运行期探针：只记录、不改 guest 行为。
+        // 目的：用一轮运行确定两组环各自的“领取/投递/回滚”由哪条线程发起、字节量多少，
+        // 以及环字段随时间怎么变（+0x0C/+0x10/+0x14/+0x18）。
+        // 0x5632E0 = 领取窗口（立即扣账）；0x5634D0 = 投递；0x5636A0/0x563650 = 回滚领取。
+        struct MovieRingProbe
+        {
+            std::mutex mutex;
+            uint64_t events = 0u;
+            std::map<std::tuple<uint32_t, int, int, int>, std::pair<uint64_t, uint64_t>> window;
+        };
+
+        MovieRingProbe g_movieRingProbe;
+
+        enum MovieRingOp
+        {
+            kRingOpClaim = 0,
+            kRingOpPublish = 1,
+            kRingOpRollback = 2,
+        };
+
+        bool isMovieRing(uint32_t ring)
+        {
+            return ring == kMovieAudioRingAddr || ring == kMovieVideoRingAddr;
+        }
+
+        const char *movieRingOpName(int op)
+        {
+            switch (op)
+            {
+            case kRingOpClaim:
+                return "claim";
+            case kRingOpPublish:
+                return "publish";
+            default:
+                return "rollback";
+            }
+        }
+
+        // 临时补丁开关：默认开启（与之前行为一致）。
+        // PS2X_MOVIE_RING_PATCH=0 时只保留探针、不做记账修正，用于 A/B 验证这两个 hook
+        // 是否仍是影片能播放的唯一支撑。
+        bool movieRingPatchEnabled()
+        {
+            static const bool s_enabled = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_RING_PATCH");
+                return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+            }();
+            return s_enabled;
+        }
+
+        void movieRingProbeRecord(uint8_t *rdram, PS2Runtime *runtime, uint32_t ring, int op, int side, uint32_t bytes)
+        {
+            if (!isMovieRing(ring))
+            {
+                return;
+            }
+            const int tid = runtime != nullptr ? runtime->eeScheduler().currentThreadId() : 0;
+            std::map<std::tuple<uint32_t, int, int, int>, std::pair<uint64_t, uint64_t>> snapshot;
+            uint64_t events = 0u;
+            bool firstFew = false;
+            {
+                std::lock_guard<std::mutex> lock(g_movieRingProbe.mutex);
+                auto &entry = g_movieRingProbe.window[std::make_tuple(ring, op, tid, side)];
+                entry.first += 1u;
+                entry.second += bytes;
+                events = ++g_movieRingProbe.events;
+                firstFew = (events <= 8u);
+                if (!firstFew && (events % 512u) != 0u)
+                {
+                    return;
+                }
+                if (!firstFew)
+                {
+                    snapshot.swap(g_movieRingProbe.window);
+                }
+            }
+            if (firstFew)
+            {
+                // 短跑也要有数据：前 8 个事件逐条打印。
+                RUNTIME_LOG("[ring-e] job=0x" << std::hex << ring
+                                              << " op=" << movieRingOpName(op)
+                                              << " tid=" << std::dec << tid
+                                              << " side=" << side
+                                              << " bytes=" << bytes
+                                              << std::hex
+                                              << " c=0x" << FAST_READ32(ring + 0x0Cu)
+                                              << " f10=0x" << FAST_READ32(ring + 0x10u)
+                                              << " f14=0x" << FAST_READ32(ring + 0x14u)
+                                              << " f18=0x" << FAST_READ32(ring + 0x18u)
+                                              << std::dec << std::endl);
+                return;
+            }
+            RUNTIME_LOG("[ring] ev=" << std::dec << events << std::endl);
+            for (const auto &[key, value] : snapshot)
+            {
+                RUNTIME_LOG("[ring-c] job=0x" << std::hex << std::get<0>(key) << std::dec
+                                              << " op=" << movieRingOpName(std::get<1>(key))
+                                              << " tid=" << std::get<2>(key)
+                                              << " side=" << std::get<3>(key)
+                                              << " n=" << value.first
+                                              << " bytes=" << value.second << std::endl);
+            }
+            for (uint32_t job : {kMovieVideoRingAddr, kMovieAudioRingAddr})
+            {
+                RUNTIME_LOG("[ring-f] job=0x" << std::hex << job
+                                              << " c=0x" << FAST_READ32(job + 0x0Cu)
+                                              << " f10=0x" << FAST_READ32(job + 0x10u)
+                                              << " f14=0x" << FAST_READ32(job + 0x14u)
+                                              << " f18=0x" << FAST_READ32(job + 0x18u)
+                                              << " size=0x" << FAST_READ32(job + 0x20u)
+                                              << " blk=0x" << FAST_READ32(job + 0x24u)
+                                              << " t28=0x" << FAST_READ32(job + 0x28u)
+                                              << " t2c=0x" << FAST_READ32(job + 0x2Cu)
+                                              << " t30=0x" << FAST_READ32(job + 0x30u)
+                                              << " t34=0x" << FAST_READ32(job + 0x34u)
+                                              << std::dec << std::endl);
+            }
+        }
+
+        // 宿主接管了影片音频解码，guest 的音频消费端不再推进环形缓冲的读侧记账。
+        // 这里在 guest 的写侧提交/释放点上补回“可读量”（+0x10），等价于原先生成物里的
+        // EXPERIMENT-E 临时补丁，但改由运行时接管，重新生成重编译产物不会丢失。
+        void movieAudioRingSubmitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            // ctx->pc 不在入口地址时表示从挂起点恢复执行，此时 a0 已不是 job 参数。
+            const bool freshEntry = (ctx->pc == 0x5632E0u);
+            const uint32_t ring = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t side = freshEntry ? getRegU32(ctx, 5) : 0u;
+            const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
+            const uint32_t oldWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
+
+            sub_005632E0_0x5632e0(rdram, ctx, runtime);
+
+            if (freshEntry)
+            {
+                movieRingProbeRecord(rdram, runtime, ring, kRingOpClaim, static_cast<int>(side), getRegU32(ctx, 2));
+            }
+            if (!isAudio || !movieRingPatchEnabled())
+            {
+                return;
+            }
+            const uint32_t size = FAST_READ32(ring + 0x20u);
+            const uint32_t newWp = FAST_READ32(ring + 0x18u);
+            if (size == 0u || newWp == oldWp)
+            {
+                return;
+            }
+            const uint32_t produced = (newWp > oldWp) ? (newWp - oldWp) : (size - oldWp + newWp);
+            const uint32_t available = FAST_READ32(ring + 0x10u);
+            const uint32_t toppedUp = available + produced;
+            FAST_WRITE32(ring + 0x10u, toppedUp > size ? size : toppedUp);
+        }
+
+        // 音频槽在释放路径上不再回退写指针（原 0x56380C 的临时补丁）。
+        // 该函数写入 +0x18 后不再读取它，所以在返回后恢复旧值等价于跳过那次写入。
+        void movieAudioRingReleaseHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x5636A0u);
+            const uint32_t ring = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t mode = freshEntry ? getRegU32(ctx, 5) : 0u;
+            const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
+            const uint32_t savedWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
+
+            sub_005636A0_0x5636a0(rdram, ctx, runtime);
+
+            if (freshEntry)
+            {
+                movieRingProbeRecord(rdram, runtime, ring, kRingOpRollback, static_cast<int>(mode), 0u);
+            }
+            if (isAudio && movieRingPatchEnabled())
+            {
+                FAST_WRITE32(ring + 0x18u, savedWp);
+            }
+        }
+
+        // 投递入口（0x5634D0）。这里只做记录，不改行为；a2 指向 {pos, len} 描述符。
+        void movieRingPublishHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x5634D0u);
+            const uint32_t ring = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t mode = freshEntry ? getRegU32(ctx, 5) : 0u;
+            const uint32_t desc = freshEntry ? getRegU32(ctx, 6) : 0u;
+            const uint32_t len = (desc != 0u) ? FAST_READ32(desc + 4u) : 0u;
+
+            sub_005634D0_0x5634d0(rdram, ctx, runtime);
+
+            if (freshEntry)
+            {
+                movieRingProbeRecord(rdram, runtime, ring, kRingOpPublish, static_cast<int>(mode), len);
+            }
+        }
+
+        // 音频泵的出口是 0x5570E0：它把 obj->vtable[+0x20] 的返回值原样返回。
+        // 该槽的实现体在只读数据里，静态定位不到。这里只在运行期解析并打印，
+        // 用来确定"音频出口"这个平台边界的真实地址（之后可换成宿主桩）。
+        void movieAudioSinkHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (ctx->pc == 0x5570E0u)
+            {
+                const uint32_t obj = getRegU32(ctx, 4);
+                const uint32_t vt = obj != 0u ? FAST_READ32(obj) : 0u;
+                const uint32_t slot18 = vt != 0u ? FAST_READ32(vt + 0x18u) : 0u;
+                const uint32_t slot20 = vt != 0u ? FAST_READ32(vt + 0x20u) : 0u;
+                static std::atomic<uint32_t> s_count{0u};
+                const uint32_t n = s_count.fetch_add(1u);
+                if (n < 16u || (n % 256u) == 0u)
+                {
+                    RUNTIME_LOG("[sink] n=" << std::dec << n
+                                            << " obj=0x" << std::hex << obj
+                                            << " vt=0x" << vt
+                                            << " slot18=0x" << slot18
+                                            << " slot20=0x" << slot20
+                                            << " a1=0x" << getRegU32(ctx, 5)
+                                            << " a2=0x" << getRegU32(ctx, 6)
+                                            << std::dec << std::endl);
+                }
+            }
+            sub_005570E0_0x5570e0(rdram, ctx, runtime);
+        }
+
+        void installMovieAudioRingHooks(PS2Runtime *runtime)
+        {
+            static std::atomic<bool> s_installed{false};
+            bool expected = false;
+            if (!s_installed.compare_exchange_strong(expected, true))
+            {
+                return;
+            }
+            const bool submitOk = runtime->replaceFunction(0x5632E0u, &movieAudioRingSubmitHook);
+            const bool releaseOk = runtime->replaceFunction(0x5636A0u, &movieAudioRingReleaseHook);
+            const bool publishOk = runtime->replaceFunction(0x5634D0u, &movieRingPublishHook);
+            const bool sinkOk = runtime->replaceFunction(0x5570E0u, &movieAudioSinkHook);
+            RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
+                        << " claim=" << submitOk
+                        << " publish=" << publishOk
+                        << " rollback=" << releaseOk
+                        << " sink=" << sinkOk
+                        << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
+                        << std::dec << std::endl);
+        }
+    }
 
     namespace
     {
@@ -1981,7 +2235,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
     // [pssfeed] 该游戏的影片播放器自行解析 PSS，从不调用 sceMpegDemuxPss(Ring) /
     // sceMpegAddBs，因此在这里直接从 sceCdRead 落入 guest 的读缓冲里嗅探 PSS/MPEG
     // 码流并喂给 HLE 解码器，避免 sceMpegGetPicture 永远等不到帧。
-    void notifyMpegPssData(uint8_t *rdram, uint32_t guestAddr, uint32_t byteCount, uint32_t lbn, uint32_t sectors, PS2Runtime *runtime)
+    void notifyMpegPssData(uint8_t *rdram, uint32_t guestAddr, uint32_t byteCount, uint32_t lbn, uint32_t sectors, PS2Runtime *runtime, bool viaStread)
     {
         if (!rdram || byteCount == 0u)
         {
@@ -2102,6 +2356,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                             << " lbn=0x" << std::hex << lbn
                             << " pss=" << isPss << " es=" << isEs
                             << " hit=" << regionHit
+                            << " via=" << (viaStread ? "stread" : "read")
                             << " states=" << std::dec << g_mpeg_stub_state.playbackByMpeg.size()
                             << std::endl);
             }
@@ -2444,6 +2699,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
     void sceMpegCreate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         PS2X_STUB_ONCE("sceMpegCreate");
+        installMovieAudioRingHooks(runtime);
         const uint32_t param_1 = getRegU32(ctx, 4); // a0
         const uint32_t param_2 = getRegU32(ctx, 5); // a1
         const uint32_t param_3 = getRegU32(ctx, 6); // a2
@@ -3029,6 +3285,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
     void sceMpegInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         PS2X_STUB_ONCE("sceMpegInit");
+        installMovieAudioRingHooks(runtime);
         (void)rdram;
         std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
         const uint64_t cdStreamGeneration = g_mpeg_stub_state.cdStreamGeneration;
@@ -3070,6 +3327,23 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             presentationEnd == std::numeric_limits<uint64_t>::max() ||
             currentTickQ32 >= presentationEnd;
 
+        // [EXPERIMENT] CG 不播时，guest 是否在轮询 IsEnd（等"影片结束"而不是取图）。
+        {
+            static std::atomic<uint32_t> s_probe{0u};
+            const uint32_t np = s_probe.fetch_add(1u, std::memory_order_relaxed);
+            if (np < 60u || (np % 50u) == 0u)
+            {
+                RUNTIME_LOG("[mpegend] n=" << std::dec << np
+                            << " mpeg=0x" << std::hex << mpegAddr
+                            << " q=" << std::dec << playback.decodedFrames.size()
+                            << " eof=" << g_mpeg_stub_state.currentCdStreamEofSeen
+                            << " ended=" << playback.streamEnded
+                            << " sawIn=" << playback.sawInput
+                            << " ret=" << ((ended && playback.decodedFrames.empty() && presentationComplete) ? 1 : 0)
+                            << std::dec);
+            }
+        }
+
         if (g_mpeg_stub_state.isEndTraceCount < 16u)
         {
             PS2_IF_AGRESSIVE_LOGS({
@@ -3095,6 +3369,18 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         const uint32_t mpegAddr = getRegU32(ctx, 4);
         std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
         const MpegPlaybackState &playback = getPlaybackState(mpegAddr);
+        // [EXPERIMENT] 与 [mpegend] 配合：判断 guest 是否卡在"参考缓冲未清空"的等待循环。
+        {
+            static std::atomic<uint32_t> s_probe{0u};
+            const uint32_t np = s_probe.fetch_add(1u, std::memory_order_relaxed);
+            if (np < 60u || (np % 50u) == 0u)
+            {
+                RUNTIME_LOG("[refempty] n=" << std::dec << np
+                            << " mpeg=0x" << std::hex << mpegAddr
+                            << " q=" << std::dec << playback.decodedFrames.size()
+                            << " ret=" << (playback.decodedFrames.empty() ? 1 : 0));
+            }
+        }
         setReturnS32(ctx, playback.decodedFrames.empty() ? 1 : 0);
     }
 

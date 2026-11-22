@@ -821,12 +821,24 @@ namespace ps2_stubs
             std::string rendered = formatPs2StringWithArgs(rdram, ctx, runtime, formatOwned.c_str(), 2);
             ret = std::fprintf(fp, "%s", rendered.c_str());
         }
+        else if (format_addr != 0)
+        {
+            // 同 vfprintf：栈上自制 FILE 结构属正常情况，走回退输出即可。
+            std::string rendered = formatPs2StringWithArgs(rdram, ctx, runtime, formatOwned.c_str(), 2);
+            std::cerr << "[fprintf:guest] " << rendered << std::endl;
+            ret = static_cast<int>(rendered.size());
+        }
         else
         {
-            std::cerr << "fprintf error: Invalid file handle or format address."
-                      << " Handle: 0x" << std::hex << file_handle << " (file valid: " << (fp != nullptr) << ")"
-                      << ", Format: 0x" << format_addr << std::dec
-                      << std::endl;
+            static bool warned = false;
+            if (!warned)
+            {
+                warned = true;
+                std::cerr << "fprintf error: Invalid file handle or format address."
+                          << " Handle: 0x" << std::hex << file_handle << " (file valid: " << (fp != nullptr) << ")"
+                          << ", Format: 0x" << format_addr << std::dec
+                          << std::endl;
+            }
         }
 
         // returns the number of characters written, or negative on error.
@@ -1127,17 +1139,24 @@ namespace ps2_stubs
             std::string rendered = formatPs2StringWithVaList(rdram, runtime, formatOwned.c_str(), va_list_addr);
             ret = std::fprintf(fp, "%s", rendered.c_str());
         }
+        else if (format_addr != 0)
+        {
+            // 游戏常用栈上的自制 FILE 结构，运行时无法识别属正常情况；
+            // 只要格式串有效就走回退输出，不再报错刷屏。
+            std::string rendered = formatPs2StringWithVaList(rdram, runtime, formatOwned.c_str(), va_list_addr);
+            std::cerr << "[vfprintf:guest] " << rendered << std::endl;
+            ret = static_cast<int>(rendered.size());
+        }
         else
         {
-            std::cerr << "vfprintf error: Invalid file handle or format address."
-                      << " Handle: 0x" << std::hex << file_handle << " (file valid: " << (fp != nullptr) << ")"
-                      << ", Format: 0x" << format_addr << std::dec
-                      << std::endl;
-            if (format_addr != 0)
+            static bool warned = false;
+            if (!warned)
             {
-                std::string rendered = formatPs2StringWithVaList(rdram, runtime, formatOwned.c_str(), va_list_addr);
-                std::cerr << "[vfprintf:guest] " << rendered << std::endl;
-                ret = static_cast<int>(rendered.size());
+                warned = true;
+                std::cerr << "vfprintf error: Invalid file handle or format address."
+                          << " Handle: 0x" << std::hex << file_handle << " (file valid: " << (fp != nullptr) << ")"
+                          << ", Format: 0x" << format_addr << std::dec
+                          << std::endl;
             }
         }
 

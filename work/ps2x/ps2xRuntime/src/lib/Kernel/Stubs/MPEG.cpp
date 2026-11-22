@@ -265,6 +265,93 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 影片音频数据源：默认改为从 guest 环的真实投递（mode1 拷贝）取 ADX 流，
+        // 宿主解码出声；PS2X_MOVIE_AUDIO_FROM_RING=0 回到旧的 PSS 解复用喂食。
+        // 注意不能用 A 侧领取窗口：A 侧额度被补账 hook 注入过，窗口里可能是陈数据。
+        bool movieAudioFromRing()
+        {
+            static const bool s_enabled = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_AUDIO_FROM_RING");
+                return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+            }();
+            return s_enabled;
+        }
+
+        // 从环里取出 [oldOff, oldOff+len) 这段刚写入的数据，跳过流开头的非 ADX
+        // 前缀后交给宿主的影片音频解码器。
+        void movieAudioFeedWindow(uint8_t *rdram, uint32_t ring, uint32_t oldOff, uint32_t len)
+        {
+            const uint32_t base = FAST_READ32(ring + 0x1Cu);
+            const uint32_t size = FAST_READ32(ring + 0x20u);
+            if (size == 0u || len == 0u)
+            {
+                return;
+            }
+            static std::vector<uint8_t> s_window;
+            static std::vector<uint8_t> s_prefix;
+            static bool s_headerSeen = false;
+            s_window.resize(len);
+            uint32_t off = oldOff % size;
+            for (uint32_t i = 0u; i < len; ++i)
+            {
+                const uint8_t *p = getMemPtr(rdram, base + off);
+                if (p == nullptr)
+                {
+                    return;
+                }
+                s_window[i] = *p;
+                if (++off >= size)
+                {
+                    off = 0u;
+                }
+            }
+            // 每窗都在开头找一次 ADX 头（0x8000 + 合理的头长度），兼容换片重启。
+            size_t headerAt = s_window.size();
+            const size_t scanLimit = s_window.size() < 1024u ? s_window.size() : 1024u;
+            for (size_t i = 0u; i + 5u < scanLimit; ++i)
+            {
+                if (s_window[i] == 0x80u && s_window[i + 1u] == 0x00u)
+                {
+                    const uint32_t headerSize = (static_cast<uint32_t>(s_window[i + 2u]) << 8) |
+                                                static_cast<uint32_t>(s_window[i + 3u]);
+                    if (headerSize >= 0x10u && headerSize <= 0x1000u)
+                    {
+                        headerAt = i;
+                        break;
+                    }
+                }
+            }
+            if (headerAt != s_window.size())
+            {
+                s_headerSeen = true;
+                s_prefix.clear();
+                ps2x::movie_audio::feed(0x7Au, s_window.data() + headerAt, s_window.size() - headerAt);
+                return;
+            }
+            if (s_headerSeen)
+            {
+                ps2x::movie_audio::feed(0x7Au, s_window.data(), s_window.size());
+                return;
+            }
+            // 头可能被切在两窗之间：先攒着，等找到 0x8000 再开始喂。
+            s_prefix.insert(s_prefix.end(), s_window.begin(), s_window.end());
+            for (size_t i = 0u; i + 1u < s_prefix.size(); ++i)
+            {
+                if (s_prefix[i] == 0x80u && s_prefix[i + 1u] == 0x00u)
+                {
+                    s_headerSeen = true;
+                    ps2x::movie_audio::feed(0x7Au, s_prefix.data() + i, s_prefix.size() - i);
+                    s_prefix.clear();
+                    return;
+                }
+            }
+            if (s_prefix.size() > 8192u)
+            {
+                s_prefix.erase(s_prefix.begin(), s_prefix.end() - 1);
+            }
+        }
+
         // 投递入口（0x5634D0）。这里只做记录，不改行为；a2 指向 {pos, len} 描述符。
         void movieRingPublishHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -273,12 +360,18 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t mode = freshEntry ? getRegU32(ctx, 5) : 0u;
             const uint32_t desc = freshEntry ? getRegU32(ctx, 6) : 0u;
             const uint32_t len = (desc != 0u) ? FAST_READ32(desc + 4u) : 0u;
+            const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
+            const uint32_t oldWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
 
             sub_005634D0_0x5634d0(rdram, ctx, runtime);
 
             if (freshEntry)
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpPublish, static_cast<int>(mode), len);
+                if (isAudio && mode == 1u && len != 0u && movieAudioFromRing())
+                {
+                    movieAudioFeedWindow(rdram, ring, oldWp, len);
+                }
             }
         }
 
@@ -371,6 +464,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                         << " rollback=" << releaseOk
                         << " sink=" << sinkOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
+                        << " audioSrc=" << (movieAudioFromRing() ? "ring" : "pss")
                         << std::dec << std::endl);
         }
     }
@@ -1751,7 +1845,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     const MpegPesHeader pes = parsePesHeader(buffer.data(), packetEnd);
                     const size_t payloadStart = pes.payloadOffset;
                     // 宿主侧直接解 ADX 并出声：guest 是否注册流回调都不影响 OP/过场音频。
-                    if (feedAudioInThisCall && payloadStart < packetEnd)
+                    // 默认数据源已改为 guest 音频环的 mode1 投递，这里只作兜底。
+                    if (feedAudioInThisCall && payloadStart < packetEnd && !movieAudioFromRing())
                     {
                         ps2x::movie_audio::feed(streamId,
                                                 buffer.data() + payloadStart,

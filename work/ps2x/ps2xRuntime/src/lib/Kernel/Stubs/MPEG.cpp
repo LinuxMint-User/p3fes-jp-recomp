@@ -163,6 +163,47 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 只读探针：dump 音频环前 8 次大块领取（v0 >= 0x100）的窗口内容。
+        // 窗口起点按 §20.23 的语义：基址 +0x1C、环长 +0x20、A 侧读游标 +0x14。
+        void movieAudioClaimDump(uint8_t *rdram, uint32_t ring, uint32_t oldRp, uint32_t len)
+        {
+            static std::atomic<uint32_t> s_dump{0u};
+            const uint32_t n = s_dump.fetch_add(1u);
+            if (n >= 8u)
+            {
+                return;
+            }
+            const uint32_t base = FAST_READ32(ring + 0x1Cu);
+            const uint32_t size = FAST_READ32(ring + 0x20u);
+            if (size == 0u)
+            {
+                return;
+            }
+            const uint32_t off = oldRp % size;
+            const uint32_t capped = len < 32u ? len : 32u;
+            char bytes[3u * 32u + 1u] = {};
+            for (uint32_t i = 0u; i < capped; ++i)
+            {
+                uint32_t o = off + i;
+                if (o >= size)
+                {
+                    o -= size;
+                }
+                const uint8_t *p = getMemPtr(rdram, base + o);
+                if (p == nullptr)
+                {
+                    break;
+                }
+                std::snprintf(bytes + i * 3u, 4u, "%02x ", *p);
+            }
+            RUNTIME_LOG("[claim-dump] n=" << std::dec << n
+                                         << " ring=0x" << std::hex << ring
+                                         << " base=0x" << base
+                                         << " off=0x" << off
+                                         << std::dec << " len=" << len
+                                         << " bytes=" << bytes << std::endl);
+        }
+
         // 宿主接管了影片音频解码，guest 的音频消费端不再推进环形缓冲的读侧记账。
         // 这里在 guest 的写侧提交/释放点上补回“可读量”（+0x10），等价于原先生成物里的
         // EXPERIMENT-E 临时补丁，但改由运行时接管，重新生成重编译产物不会丢失。
@@ -174,12 +215,17 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t side = freshEntry ? getRegU32(ctx, 5) : 0u;
             const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
             const uint32_t oldWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
+            const uint32_t oldRp = isAudio ? FAST_READ32(ring + 0x14u) : 0u;
 
             sub_005632E0_0x5632e0(rdram, ctx, runtime);
 
             if (freshEntry)
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpClaim, static_cast<int>(side), getRegU32(ctx, 2));
+                if (isAudio && (side == 0u) && getRegU32(ctx, 2) >= 0x100u)
+                {
+                    movieAudioClaimDump(rdram, ring, oldRp, getRegU32(ctx, 2));
+                }
             }
             if (!isAudio || !movieRingPatchEnabled())
             {
@@ -236,18 +282,29 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
-        // 只读探针：dump 出口前 8 次非空交付的数据，用来确认泵交出的是
-        // ADX 码流、SPU ADPCM 帧还是 PCM，以及长度/切块方式。
+        // 只读探针：dump 出口前 8 次“大块”交付（len >= 0x100）的数据。
+        // 0x5570E0 是与其它子系统共用的派发器（会看到 .tmx 文件名等小包），
+        // 影片音频窗口是 KB 级，所以用长度过滤，避免被初始化小包占满名额。
         void movieAudioSinkDump(uint8_t *rdram, uint32_t len, uint32_t ptr)
         {
-            if (len == 0u)
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t call = s_calls.fetch_add(1u);
+            uint32_t big = 0u;
+            bool dump = false;
+            if (len >= 0x100u)
             {
-                return;
+                static std::atomic<uint32_t> s_big{0u};
+                big = s_big.fetch_add(1u);
+                dump = (big < 8u);
             }
-            static std::atomic<uint32_t> s_dump{0u};
-            const uint32_t n = s_dump.fetch_add(1u);
-            if (n >= 8u)
+            if (!dump)
             {
+                if (call < 16u || (call % 256u) == 0u)
+                {
+                    RUNTIME_LOG("[sink-len] call=" << std::dec << call
+                                                    << " big=" << big
+                                                    << " lastLen=" << len << std::endl);
+                }
                 return;
             }
             const uint32_t capped = len < 32u ? len : 32u;
@@ -259,7 +316,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     std::snprintf(bytes + i * 3u, 4u, "%02x ", p[i]);
                 }
             }
-            RUNTIME_LOG("[sink-dump] n=" << std::dec << n
+            RUNTIME_LOG("[sink-dump] n=" << std::dec << big
+                                        << " call=" << call
                                         << " len=" << len
                                         << " ptr=0x" << std::hex << ptr
                                         << " bytes=" << bytes

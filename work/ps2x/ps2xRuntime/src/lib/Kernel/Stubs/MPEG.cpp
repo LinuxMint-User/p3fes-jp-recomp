@@ -236,6 +236,36 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 只读探针：dump 出口前 8 次非空交付的数据，用来确认泵交出的是
+        // ADX 码流、SPU ADPCM 帧还是 PCM，以及长度/切块方式。
+        void movieAudioSinkDump(uint8_t *rdram, uint32_t len, uint32_t ptr)
+        {
+            if (len == 0u)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_dump{0u};
+            const uint32_t n = s_dump.fetch_add(1u);
+            if (n >= 8u)
+            {
+                return;
+            }
+            const uint32_t capped = len < 32u ? len : 32u;
+            char bytes[3u * 32u + 1u] = {};
+            if (const uint8_t *p = getMemPtr(rdram, ptr))
+            {
+                for (uint32_t i = 0u; i < capped; ++i)
+                {
+                    std::snprintf(bytes + i * 3u, 4u, "%02x ", p[i]);
+                }
+            }
+            RUNTIME_LOG("[sink-dump] n=" << std::dec << n
+                                        << " len=" << len
+                                        << " ptr=0x" << std::hex << ptr
+                                        << " bytes=" << bytes
+                                        << std::dec << std::endl);
+        }
+
         // 音频泵的出口是 0x5570E0：它把 obj->vtable[+0x20] 的返回值原样返回。
         // 该槽的实现体在只读数据里，静态定位不到。这里只在运行期解析并打印，
         // 用来确定"音频出口"这个平台边界的真实地址（之后可换成宿主桩）。
@@ -243,6 +273,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         {
             if (ctx->pc == 0x5570E0u)
             {
+                movieAudioSinkDump(rdram, getRegU32(ctx, 5), getRegU32(ctx, 6));
                 const uint32_t obj = getRegU32(ctx, 4);
                 const uint32_t vt = obj != 0u ? FAST_READ32(obj) : 0u;
                 const uint32_t slot18 = vt != 0u ? FAST_READ32(vt + 0x18u) : 0u;

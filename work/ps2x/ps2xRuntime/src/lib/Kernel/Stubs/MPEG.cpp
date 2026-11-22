@@ -308,6 +308,26 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // ADX 头的最小字段校验，避免把 ADPCM 数据里的 0x8000 误判成新流头。
+        bool plausibleAdxHeader(const uint8_t *p, size_t avail)
+        {
+            if (avail < 16u || p[0] != 0x80u || p[1] != 0x00u)
+            {
+                return false;
+            }
+            const uint32_t headerSize = (static_cast<uint32_t>(p[2]) << 8) | p[3];
+            const uint8_t encoding = p[4];
+            const uint8_t blockSize = p[6];
+            const uint8_t bits = p[8];
+            const uint8_t channels = p[10];
+            const uint32_t rate = (static_cast<uint32_t>(p[12]) << 8) | p[13];
+            return headerSize >= 0x10u && headerSize <= 0x1000u &&
+                   encoding >= 2u && encoding <= 4u &&
+                   blockSize >= 0x10u && blockSize <= 0x40u &&
+                   bits == 4u && channels >= 1u && channels <= 2u &&
+                   rate >= 8000u && rate <= 48000u;
+        }
+
         // 从环里取出 [src, src+len) 这段刚投递的数据，跳过流开头的非 ADX
         // 前缀后交给宿主的影片音频解码器。
         // 依据 0x5634D0 反编译：mode1 的 a2 描述符 {ptr,len}，ptr 是环内源地址，
@@ -401,16 +421,15 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                              << std::dec << " len=" << len
                                              << " bytes=" << head << std::endl);
             }
-            // 每窗都在开头找一次 ADX 头（0x8000 + 合理的头长度），兼容换片重启。
+            // 只在还没锁定流头时扫描 ADX 头，并且做字段校验：
+            // 只看 0x8000+头长度会把 ADPCM 数据误判成新头，裁掉窗口前缀，
+            // 实测会造成断帧，解码成爆音。
             size_t headerAt = s_window.size();
-            const size_t scanLimit = s_window.size() < 1024u ? s_window.size() : 1024u;
-            for (size_t i = 0u; i + 5u < scanLimit; ++i)
+            if (!s_headerSeen)
             {
-                if (s_window[i] == 0x80u && s_window[i + 1u] == 0x00u)
+                for (size_t i = 0u; i + 16u < s_window.size(); ++i)
                 {
-                    const uint32_t headerSize = (static_cast<uint32_t>(s_window[i + 2u]) << 8) |
-                                                static_cast<uint32_t>(s_window[i + 3u]);
-                    if (headerSize >= 0x10u && headerSize <= 0x1000u)
+                    if (plausibleAdxHeader(s_window.data() + i, s_window.size() - i))
                     {
                         headerAt = i;
                         break;
@@ -431,11 +450,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 ps2x::movie_audio::feed(0x7Au, s_window.data(), s_window.size());
                 return;
             }
-            // 头可能被切在两窗之间：先攒着，等找到 0x8000 再开始喂。
+            // 头可能被切在两窗之间：先攒着，等找到完整 ADX 头再开始喂。
             s_prefix.insert(s_prefix.end(), s_window.begin(), s_window.end());
-            for (size_t i = 0u; i + 1u < s_prefix.size(); ++i)
+            for (size_t i = 0u; i + 16u < s_prefix.size(); ++i)
             {
-                if (s_prefix[i] == 0x80u && s_prefix[i + 1u] == 0x00u)
+                if (plausibleAdxHeader(s_prefix.data() + i, s_prefix.size() - i))
                 {
                     s_headerSeen = true;
                     movieAdxDump(s_prefix.data() + i, s_prefix.size() - i, src);

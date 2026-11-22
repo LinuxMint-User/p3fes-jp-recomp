@@ -290,13 +290,56 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             // 只接受真正的音频环窗口。
             if (size != 0x5DCCu || len == 0u || src < base || src >= base + size)
             {
+                static std::atomic<uint32_t> s_skip{0u};
+                const uint32_t k = s_skip.fetch_add(1u);
+                if (k < 8u)
+                {
+                    RUNTIME_LOG("[audio-skip] n=" << std::dec << k
+                                                 << " size=0x" << std::hex << size
+                                                 << " src=0x" << src
+                                                 << " base=0x" << base
+                                                 << std::dec << " len=" << len << std::endl);
+                }
                 return;
             }
             static std::vector<uint8_t> s_window;
             static std::vector<uint8_t> s_prefix;
             static bool s_headerSeen = false;
+            static bool s_lastValid = false;
+            static uint32_t s_prevOff = 0u;
+            static uint32_t s_prevLen = 0u;
+            static uint64_t s_count = 0u;
+            static uint64_t s_gaps = 0u;
+            static uint64_t s_totalBytes = 0u;
+            const uint32_t curOff = src - base;
+            if (s_lastValid)
+            {
+                const uint32_t expect = (s_prevOff + s_prevLen) % size;
+                if (curOff != expect)
+                {
+                    ++s_gaps;
+                    if (s_gaps <= 8u)
+                    {
+                        RUNTIME_LOG("[audio-gap] n=" << std::dec << s_count
+                                                     << " off=0x" << std::hex << curOff
+                                                     << " expect=0x" << expect
+                                                     << std::dec << " len=" << len << std::endl);
+                    }
+                }
+            }
+            s_prevOff = curOff;
+            s_prevLen = len % size;
+            s_lastValid = true;
+            ++s_count;
+            s_totalBytes += len;
+            if ((s_count % 256u) == 0u)
+            {
+                RUNTIME_LOG("[audio-feed-stat] n=" << std::dec << s_count
+                                                   << " bytes=" << s_totalBytes
+                                                   << " gaps=" << s_gaps << std::endl);
+            }
             s_window.resize(len);
-            uint32_t off = src - base;
+            uint32_t off = curOff;
             for (uint32_t i = 0u; i < len; ++i)
             {
                 const uint8_t *p = getMemPtr(rdram, base + off);

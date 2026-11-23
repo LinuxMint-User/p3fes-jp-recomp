@@ -523,19 +523,22 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }();
             if (s_pcmDrain && obj >= 0x100000u && obj < 0x2000000u)
             {
-                // 宿主“取走”产出：guest 的产出计数停在满额 0x4000 时归零，
-                // 等价于消费端把这块缓冲收走、让下一个 0x4000 从头写。
+                // 宿主“取走”产出：[obj+0x88] 是写位置、[obj+0x8C] 是读位置，容量 0x4000。
+                // 写位置到顶后回调 0x538438 无法推进会返回 0，0x539590 把 0 写进 [obj+4] 导致自锁。
+                // 取走一整圈时把两个位置同时减去 0x4000（滑动窗口），保持相对差不变。
                 const uint32_t produced = FAST_READ32(obj + 0x88u);
                 if (produced >= 0x4000u)
                 {
-                    FAST_WRITE32(obj + 0x88u, 0u);
-                    FAST_WRITE32(obj + 0x8Cu, 0u);
+                    const uint32_t consumed = FAST_READ32(obj + 0x8Cu);
+                    FAST_WRITE32(obj + 0x88u, produced - 0x4000u);
+                    FAST_WRITE32(obj + 0x8Cu, consumed >= 0x4000u ? consumed - 0x4000u : 0u);
                     static std::atomic<uint32_t> s_take{0u};
                     const uint32_t tn = s_take.fetch_add(1u);
                     if (tn < 8u || (tn % 128u) == 0u)
                     {
                         RUNTIME_LOG("[drain-take] n=" << std::dec << tn
-                                                      << " was=0x" << std::hex << produced
+                                                      << " w=0x" << std::hex << produced
+                                                      << " r=0x" << consumed
                                                       << std::dec << std::endl);
                     }
                 }

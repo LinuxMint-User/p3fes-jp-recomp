@@ -499,13 +499,19 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 s_headerSeen = true;
                 s_prefix.clear();
-                ps2x::movie_audio::feed(0x7Au, s_window.data() + headerAt, s_window.size() - headerAt);
+                if (movieAudioFromRing())
+                {
+                    ps2x::movie_audio::feed(0x7Au, s_window.data() + headerAt, s_window.size() - headerAt);
+                }
                 movieSlotQueueAppend(s_window.data() + headerAt, s_window.size() - headerAt);
                 return;
             }
             if (s_headerSeen)
             {
-                ps2x::movie_audio::feed(0x7Au, s_window.data(), s_window.size());
+                if (movieAudioFromRing())
+                {
+                    ps2x::movie_audio::feed(0x7Au, s_window.data(), s_window.size());
+                }
                 movieSlotQueueAppend(s_window.data(), s_window.size());
                 return;
             }
@@ -516,7 +522,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 if (plausibleAdxHeader(s_prefix.data() + i, s_prefix.size() - i))
                 {
                     s_headerSeen = true;
-                    ps2x::movie_audio::feed(0x7Au, s_prefix.data() + i, s_prefix.size() - i);
+                    if (movieAudioFromRing())
+                    {
+                        ps2x::movie_audio::feed(0x7Au, s_prefix.data() + i, s_prefix.size() - i);
+                    }
                     movieSlotQueueAppend(s_prefix.data() + i, s_prefix.size() - i);
                     s_prefix.clear();
                     return;
@@ -544,7 +553,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (freshEntry)
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpPublish, static_cast<int>(mode), len);
-                if (isAudio && mode == 1u && len != 0u && movieAudioFromRing())
+                if (isAudio && mode == 1u && len != 0u &&
+                    (movieAudioFromRing() || movieSlotFeedEnabled()))
                 {
                     movieAudioFeedWindow(rdram, ring, src, len);
                 }

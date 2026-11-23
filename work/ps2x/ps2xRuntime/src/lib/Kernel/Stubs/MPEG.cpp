@@ -498,6 +498,28 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 组遍历的上一层入口 0x54AAA0：打印调用者返回地址，定位“每帧驱动”到底由谁发起。
+        void movieGroupEntryProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x54AAA0u);
+            const uint32_t ra = getRegU32(ctx, 31);
+
+            sub_0054AAA0_0x54aaa0(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 12u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[gentry] n=" << std::dec << n
+                                          << " ra=0x" << std::hex << ra
+                                          << std::dec << std::endl);
+            }
+        }
+
         // 每帧遍历 16 个流组的迭代器（0x543B00）。用它确认：链还在不在跑、
         // 音频组（0x791B00）的 active(+0) / pump(+1) 在这 4 次之后变成了什么。
         void movieGroupIterProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -638,7 +660,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                     runtime->replaceFunction(0x560F78u, &movieSdrProbeHook);
             const bool streamProbeOk = (std::getenv("PS2X_STREAM_PROBE") != nullptr) &&
                                        runtime->replaceFunction(0x542D30u, &movieStreamStateProbeHook) &&
-                                       runtime->replaceFunction(0x543B00u, &movieGroupIterProbeHook);
+                                       runtime->replaceFunction(0x543B00u, &movieGroupIterProbeHook) &&
+                                       runtime->replaceFunction(0x54AAA0u, &movieGroupEntryProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk

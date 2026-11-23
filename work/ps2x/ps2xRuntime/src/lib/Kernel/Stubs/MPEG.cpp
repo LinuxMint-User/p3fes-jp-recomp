@@ -695,6 +695,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 const bool valid = (obj >= 0x100000u && obj < 0x2000000u);
                 const uint32_t sub = valid ? FAST_READ32(obj + 8u) : 0u;
                 const uint32_t subBusy = (sub >= 0x100000u && sub < 0x2000000u) ? FAST_READ32(sub + 0xCu) : 0u;
+                // 0x5392D8 用 R=[[obj+8]+0x10] 与 +0x50/+0x54/+0x58/+0x70 算 +0x90/+0x94；R=0 时两者都得 0。
+                const uint32_t r = (sub >= 0x100000u && sub < 0x2000000u) ? FAST_READ32(sub + 0x10u) : 0u;
                 RUNTIME_LOG("[stage] n=" << std::dec << n
                                          << " pc=0x" << std::hex << pc
                                          << " obj=0x" << obj
@@ -703,8 +705,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                          << " f98=0x" << (valid ? FAST_READ16(obj + 0x98u) : 0u)
                                          << " sub=0x" << sub
                                          << " sbusy=0x" << subBusy
+                                         << " r=0x" << r
                                          << " f90=0x" << (valid ? FAST_READ32(obj + 0x90u) : 0u)
                                          << " f94=0x" << (valid ? FAST_READ32(obj + 0x94u) : 0u)
+                                         << " p50=0x" << (valid ? FAST_READ32(obj + 0x50u) : 0u)
+                                         << " p54=0x" << (valid ? FAST_READ32(obj + 0x54u) : 0u)
+                                         << " p58=0x" << (valid ? FAST_READ32(obj + 0x58u) : 0u)
+                                         << " p70=0x" << (valid ? FAST_READ32(obj + 0x70u) : 0u)
                                          << std::dec << std::endl);
             }
         }

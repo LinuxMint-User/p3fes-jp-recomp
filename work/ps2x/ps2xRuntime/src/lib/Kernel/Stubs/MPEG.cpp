@@ -615,6 +615,45 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 0x5370A8 是“取一帧 → 推进计数”的循环：jalr [obj+0x78] 取帧，非 0 时 jalr [obj+0x80]
+        // 把字节数累加。它的两个分支函数各自跑了多少次、返回值是什么，决定产出为何停。
+        void movieFrameStageProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            const bool freshEntry = (pc == 0x539460u || pc == 0x539978u);
+            const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
+
+            if (pc == 0x539460u)
+            {
+                sub_00539460_0x539460(rdram, ctx, runtime);
+            }
+            else if (pc == 0x539978u)
+            {
+                sub_00539978_0x539978(rdram, ctx, runtime);
+            }
+            else
+            {
+                return;
+            }
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 24u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[stage] n=" << std::dec << n
+                                         << " pc=0x" << std::hex << pc
+                                         << " obj=0x" << obj
+                                         << " ret=0x" << getRegU32(ctx, 2)
+                                         << " f4=0x" << (obj >= 0x100000u && obj < 0x2000000u ? FAST_READ32(obj + 4u) : 0u)
+                                         << " f98=0x" << (obj >= 0x100000u && obj < 0x2000000u ? FAST_READ16(obj + 0x98u) : 0u)
+                                         << std::dec << std::endl);
+            }
+        }
+
         // 0x538408(obj) 是流对象的“缓冲余量查询”：返回 +0x8C、(0x40-0x8C)、(0x18-0x88)。
         // 解码能不能继续写就取决于这个余量，用它确认卡住的原因。
         void movieBufferQueryProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -839,6 +878,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                         runtime->replaceFunction(0x538FF8u, &movieStreamBindProbeHook)) &&
                                        runtime->replaceFunction(0x538438u, &movieCursorAdvanceProbeHook) &&
                                        runtime->replaceFunction(0x538408u, &movieBufferQueryProbeHook) &&
+                                       runtime->replaceFunction(0x539460u, &movieFrameStageProbeHook) &&
+                                       runtime->replaceFunction(0x539978u, &movieFrameStageProbeHook) &&
                                        runtime->replaceFunction(0x543038u, &moviePosUpdateProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk

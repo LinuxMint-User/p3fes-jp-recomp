@@ -640,7 +640,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         // （0x538FF0 本体只是 getter）。它由 0x5434C0 在流状态 [obj+4]==3 时调用。
         void movieStreamBindProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            const bool freshEntry = (ctx->pc == 0x538FF8u);
+            // 真实调用点落在 0x538FF0（0x5434C0 的 jal 目标），不是函数体中间的 0x538FF8。
+            const uint32_t entryPc = ctx->pc;
+            const bool freshEntry = (entryPc == 0x538FF0u || entryPc == 0x538FF8u);
             const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
             const uint32_t cb = freshEntry ? getRegU32(ctx, 5) : 0u;
             const uint32_t buf = freshEntry ? getRegU32(ctx, 6) : 0u;
@@ -655,10 +657,16 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t n = s_calls.fetch_add(1u);
             if (n < 12u || (n % 256u) == 0u)
             {
+                const bool valid = obj >= 0x100000u && obj < 0x2000000u;
                 RUNTIME_LOG("[bind] n=" << std::dec << n
-                                        << " obj=0x" << std::hex << obj
+                                        << " pc=0x" << std::hex << entryPc
+                                        << " obj=0x" << obj
                                         << " cb=0x" << cb
                                         << " buf=0x" << buf
+                                        << " f4=0x" << (valid ? FAST_READ32(obj + 4u) : 0u)
+                                        << " f98=0x" << (valid ? FAST_READ16(obj + 0x98u) : 0u)
+                                        << " fFC=0x" << (valid ? FAST_READ32(obj + 0xFCu) : 0u)
+                                        << " f100=0x" << (valid ? FAST_READ32(obj + 0x100u) : 0u)
                                         << std::dec << std::endl);
             }
         }

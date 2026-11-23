@@ -615,6 +615,61 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 0x538408(obj) 是流对象的“缓冲余量查询”：返回 +0x8C、(0x40-0x8C)、(0x18-0x88)。
+        // 解码能不能继续写就取决于这个余量，用它确认卡住的原因。
+        void movieBufferQueryProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x538408u);
+            const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
+
+            sub_00538408_0x538408(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 12u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[bufq] n=" << std::dec << n
+                                        << " obj=0x" << std::hex << obj
+                                        << " ret=0x" << getRegU32(ctx, 2)
+                                        << " f88=0x" << FAST_READ32(obj + 0x88u)
+                                        << " f8c=0x" << FAST_READ32(obj + 0x8Cu)
+                                        << " f40=0x" << FAST_READ32(obj + 0x40u)
+                                        << std::dec << std::endl);
+            }
+        }
+
+        // 0x543038(obj) 是唯一写 +0x68/+0x6C/+0x70（播放位置）的回调，挂在 [obj+0x78] 上。
+        void moviePosUpdateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x543038u);
+            const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
+
+            sub_00543038_0x543038(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 12u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[posupd] n=" << std::dec << n
+                                          << " obj=0x" << std::hex << obj
+                                          << " f68=0x" << FAST_READ32(obj + 0x68u)
+                                          << " f6c=0x" << FAST_READ32(obj + 0x6Cu)
+                                          << " f70=0x" << FAST_READ32(obj + 0x70u)
+                                          << " f1c=0x" << FAST_READ32(obj + 0x1Cu)
+                                          << " f20=0x" << FAST_READ32(obj + 0x20u)
+                                          << " f24=0x" << FAST_READ32(obj + 0x24u)
+                                          << std::dec << std::endl);
+            }
+        }
+
         // 组遍历的上一层入口 0x54AAA0：打印调用者返回地址，定位“每帧驱动”到底由谁发起。
         void movieGroupEntryProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -782,7 +837,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x5395B0u, &movieStreamOutProbeHook) &&
                                        (runtime->replaceFunction(0x538FF0u, &movieStreamBindProbeHook) |
                                         runtime->replaceFunction(0x538FF8u, &movieStreamBindProbeHook)) &&
-                                       runtime->replaceFunction(0x538438u, &movieCursorAdvanceProbeHook);
+                                       runtime->replaceFunction(0x538438u, &movieCursorAdvanceProbeHook) &&
+                                       runtime->replaceFunction(0x538408u, &movieBufferQueryProbeHook) &&
+                                       runtime->replaceFunction(0x543038u, &moviePosUpdateProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk

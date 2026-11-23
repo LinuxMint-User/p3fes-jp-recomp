@@ -498,14 +498,15 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
-        // 0x53F5F0 是 0x54AAA0 的转发层（自增 0x789028 后尾跳）。打印它的调用者，继续向上定位。
-        void movieGroupTickProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        // 0x5395B0 是音频流每帧的“解码/输出”步进（入参 a0 = 组+4 的流对象）。
+        // 它在本函数末尾按 [流对象+0xFC] 回调把 PCM 缓冲（[流对象+0x100]）交出去。
+        // 这里只观察：流对象是否被初始化、回调是否已注册、状态/字节数是否推进。
+        void movieStreamOutProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            const bool freshEntry = (ctx->pc == 0x53F5F0u);
-            const uint32_t ra = getRegU32(ctx, 31);
-            const uint32_t tickBefore = FAST_READ32(0x789028u);
+            const bool freshEntry = (ctx->pc == 0x5395B0u);
+            const uint32_t obj = getRegU32(ctx, 4);
 
-            sub_0053F5F0_0x53f5f0(rdram, ctx, runtime);
+            sub_005395B0_0x5395b0(rdram, ctx, runtime);
 
             if (!freshEntry)
             {
@@ -513,14 +514,21 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
             static std::atomic<uint32_t> s_calls{0u};
             const uint32_t n = s_calls.fetch_add(1u);
-            const uint32_t tickAfter = FAST_READ32(0x789028u);
-            if (n < 12u || (n % 256u) == 0u)
+            if (n < 8u || (n % 256u) == 0u)
             {
-                RUNTIME_LOG("[gtick] n=" << std::dec << n
-                                         << " ra=0x" << std::hex << ra
-                                         << " tick=0x" << tickBefore
-                                         << "->0x" << tickAfter
-                                         << std::dec << std::endl);
+                const bool valid = (obj >= 0x100000u && obj < 0x2000000u);
+                RUNTIME_LOG("[outstep] n=" << std::dec << n
+                                           << " obj=0x" << std::hex << obj
+                                           << " fmt=0x" << (valid ? FAST_READ32(obj + 0xCu) : 0u)
+                                           << " rate=" << std::dec << (valid ? FAST_READ32(obj + 0x14u) : 0u)
+                                           << " st=0x" << std::hex << (valid ? FAST_READ16(obj + 0x98u) : 0u)
+                                           << " cb=0x" << (valid ? FAST_READ32(obj + 0xFCu) : 0u)
+                                           << " buf=0x" << (valid ? FAST_READ32(obj + 0x100u) : 0u)
+                                           << " fE=" << std::dec << (valid ? FAST_READ16(obj + 0xEu) : 0u)
+                                           << " f90=0x" << std::hex << (valid ? FAST_READ32(obj + 0x90u) : 0u)
+                                           << " f94=0x" << (valid ? FAST_READ32(obj + 0x94u) : 0u)
+                                           << " fF4=0x" << (valid ? FAST_READ32(obj + 0xF4u) : 0u)
+                                           << std::dec << std::endl);
             }
         }
 
@@ -688,7 +696,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x542D30u, &movieStreamStateProbeHook) &&
                                        runtime->replaceFunction(0x543B00u, &movieGroupIterProbeHook) &&
                                        runtime->replaceFunction(0x54AAA0u, &movieGroupEntryProbeHook) &&
-                                       runtime->replaceFunction(0x53F5F0u, &movieGroupTickProbeHook);
+                                       runtime->replaceFunction(0x5395B0u, &movieStreamOutProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk

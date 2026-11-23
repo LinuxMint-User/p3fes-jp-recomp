@@ -498,6 +498,32 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 0x53F5F0 是 0x54AAA0 的转发层（自增 0x789028 后尾跳）。打印它的调用者，继续向上定位。
+        void movieGroupTickProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x53F5F0u);
+            const uint32_t ra = getRegU32(ctx, 31);
+            const uint32_t tickBefore = FAST_READ32(0x789028u);
+
+            sub_0053F5F0_0x53f5f0(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            const uint32_t tickAfter = FAST_READ32(0x789028u);
+            if (n < 12u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[gtick] n=" << std::dec << n
+                                         << " ra=0x" << std::hex << ra
+                                         << " tick=0x" << tickBefore
+                                         << "->0x" << tickAfter
+                                         << std::dec << std::endl);
+            }
+        }
+
         // 组遍历的上一层入口 0x54AAA0：打印调用者返回地址，定位“每帧驱动”到底由谁发起。
         void movieGroupEntryProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -661,7 +687,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const bool streamProbeOk = (std::getenv("PS2X_STREAM_PROBE") != nullptr) &&
                                        runtime->replaceFunction(0x542D30u, &movieStreamStateProbeHook) &&
                                        runtime->replaceFunction(0x543B00u, &movieGroupIterProbeHook) &&
-                                       runtime->replaceFunction(0x54AAA0u, &movieGroupEntryProbeHook);
+                                       runtime->replaceFunction(0x54AAA0u, &movieGroupEntryProbeHook) &&
+                                       runtime->replaceFunction(0x53F5F0u, &movieGroupTickProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk

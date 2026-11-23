@@ -169,6 +169,18 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         // 宿主接管了影片音频解码，guest 的音频消费端不再推进环形缓冲的读侧记账。
         // 这里在 guest 的写侧提交/释放点上补回“可读量”（+0x10），等价于原先生成物里的
         // EXPERIMENT-E 临时补丁，但改由运行时接管，重新生成重编译产物不会丢失。
+        // 补账开关：与回滚抑制分开控制，用来确定“到底是哪一半在起作用”。
+        // PS2X_MOVIE_RING_TOPOFF=0 关掉 +0x10 补账，但保留回滚抑制。
+        bool movieRingTopOffEnabled()
+        {
+            static const bool s_enabled = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_RING_TOPOFF");
+                return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+            }();
+            return s_enabled;
+        }
+
         void movieAudioRingSubmitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             // ctx->pc 不在入口地址时表示从挂起点恢复执行，此时 a0 已不是 job 参数。
@@ -214,7 +226,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     }
                 }
             }
-            if (!isAudio || !movieRingPatchEnabled())
+            if (!isAudio || !movieRingPatchEnabled() || !movieRingTopOffEnabled())
             {
                 return;
             }

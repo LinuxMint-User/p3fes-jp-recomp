@@ -463,12 +463,15 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                          << " bytes=" << bytes << std::endl);
         }
 
-        // 0x542110 内部 jalr [0x9A8F40]：运行期注册的回调。指针为空时整个调用被跳过。
+        // 0x542110 内部 jalr [0x998F40]：运行期注册的回调。指针为空时整个调用被跳过。
         // 探针用来确认它是否被注册、是否被调用，以及调用时的参数。
         void movieOutCallbackProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const bool freshEntry = (ctx->pc == 0x542110u);
-            const uint32_t callback = FAST_READ32(0x9A8F40u);
+            const uint32_t callback = FAST_READ32(0x998F40u);
+            const uint32_t cbHi = FAST_READ32(0x998F44u);
+            const uint32_t f30 = FAST_READ32(0x998F30u);
+            const uint32_t f38 = FAST_READ32(0x998F38u);
             const uint32_t a0 = getRegU32(ctx, 4);
             const uint32_t a1 = getRegU32(ctx, 5);
             const uint32_t a2 = getRegU32(ctx, 6);
@@ -485,6 +488,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 RUNTIME_LOG("[outcb] n=" << std::dec << n
                                          << " cb=0x" << std::hex << callback
+                                         << ":0x" << cbHi
+                                         << " f30=0x" << f30
+                                         << " f38=0x" << f38
                                          << " a0=0x" << a0
                                          << " a1=0x" << a1
                                          << " a2=0x" << a2

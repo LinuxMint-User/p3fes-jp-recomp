@@ -393,7 +393,14 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 RUNTIME_LOG("[slot-feed] slot=0x" << std::hex << slot
                                                   << " blocks=" << std::dec << blocks
                                                   << " queued=" << avail
-                                                  << " adx=0x" << std::hex << st.adxBuf
+                                                  << " f0c=0x" << std::hex << FAST_READ32(slot + 0x0Cu)
+                                                  << " f14=0x" << FAST_READ32(slot + 0x14u)
+                                                  << " adx=0x" << st.adxBuf
+                                                  << " head="
+                                                  << static_cast<uint32_t>(dst[0]) << ","
+                                                  << static_cast<uint32_t>(dst[1]) << ","
+                                                  << static_cast<uint32_t>(dst[2]) << ","
+                                                  << static_cast<uint32_t>(dst[3])
                                                   << " pcm=0x" << st.pcmBuf
                                                   << std::dec << std::endl);
             }
@@ -443,6 +450,18 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             sub_0054DA90_0x54da90(rdram, ctx, runtime);
             if (ours)
             {
+                static std::atomic<uint32_t> s_retLogs{0u};
+                if (s_retLogs.fetch_add(1u) < 16u)
+                {
+                    RUNTIME_LOG("[slot-ret] slot=0x" << std::hex << slot
+                                                     << " v0=0x" << getRegU32(ctx, 2)
+                                                     << " f0c=0x" << FAST_READ32(slot + 0x0Cu)
+                                                     << " f10=0x" << FAST_READ32(slot + 0x10u)
+                                                     << " f14=0x" << FAST_READ32(slot + 0x14u)
+                                                     << " f18=0x" << FAST_READ32(slot + 0x18u)
+                                                     << " f1c=0x" << FAST_READ32(slot + 0x1Cu)
+                                                     << std::dec << std::endl);
+                }
                 movieSlotDrainAfter(rdram, slot, getRegU32(ctx, 2));
             }
         }

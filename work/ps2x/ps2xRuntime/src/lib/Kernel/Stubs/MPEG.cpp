@@ -604,6 +604,20 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 if (isAudio && mode == 1u && len != 0u &&
                     (movieAudioFromRing() || movieSlotFeedEnabled()))
                 {
+                    // 延迟读验证：投递返回后立刻读上一次的窗口，看零字节是否后来才被填上。
+                    static uint32_t s_lastSrc = 0u;
+                    static std::atomic<uint32_t> s_delayLog{0u};
+                    if (s_lastSrc != 0u && s_delayLog.fetch_add(1u) < 8u)
+                    {
+                        const uint8_t *p = getMemPtr(rdram, s_lastSrc);
+                        RUNTIME_LOG("[winL] src=0x" << std::hex << s_lastSrc
+                                                    << " b=" << (p != nullptr ? static_cast<uint32_t>(p[0]) : 0xFFFFu)
+                                                    << "," << (p != nullptr ? static_cast<uint32_t>(p[1]) : 0xFFFFu)
+                                                    << "," << (p != nullptr ? static_cast<uint32_t>(p[2]) : 0xFFFFu)
+                                                    << "," << (p != nullptr ? static_cast<uint32_t>(p[3]) : 0xFFFFu)
+                                                    << std::dec << std::endl);
+                    }
+                    s_lastSrc = src;
                     movieAudioFeedWindow(rdram, ring, src, len);
                 }
             }

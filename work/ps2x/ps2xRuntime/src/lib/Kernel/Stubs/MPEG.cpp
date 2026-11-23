@@ -353,34 +353,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
-        // 音频泵的出口是 0x5570E0：它把 obj->vtable[+0x20] 的返回值原样返回。
-        // 该槽的实现体在只读数据里，静态定位不到。这里只在运行期解析并打印，
-        // 用来确定"音频出口"这个平台边界的真实地址（之后可换成宿主桩）。
-        void movieAudioSinkHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-        {
-            if (ctx->pc == 0x5570E0u)
-            {
-                const uint32_t obj = getRegU32(ctx, 4);
-                const uint32_t vt = obj != 0u ? FAST_READ32(obj) : 0u;
-                const uint32_t slot18 = vt != 0u ? FAST_READ32(vt + 0x18u) : 0u;
-                const uint32_t slot20 = vt != 0u ? FAST_READ32(vt + 0x20u) : 0u;
-                static std::atomic<uint32_t> s_count{0u};
-                const uint32_t n = s_count.fetch_add(1u);
-                if (n < 16u || (n % 256u) == 0u)
-                {
-                    RUNTIME_LOG("[sink] n=" << std::dec << n
-                                            << " obj=0x" << std::hex << obj
-                                            << " vt=0x" << vt
-                                            << " slot18=0x" << slot18
-                                            << " slot20=0x" << slot20
-                                            << " a1=0x" << getRegU32(ctx, 5)
-                                            << " a2=0x" << getRegU32(ctx, 6)
-                                            << std::dec << std::endl);
-                }
-            }
-            sub_005570E0_0x5570e0(rdram, ctx, runtime);
-        }
-
         void installMovieAudioRingHooks(PS2Runtime *runtime)
         {
             static std::atomic<bool> s_installed{false};
@@ -392,12 +364,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const bool submitOk = runtime->replaceFunction(0x5632E0u, &movieAudioRingSubmitHook);
             const bool releaseOk = runtime->replaceFunction(0x5636A0u, &movieAudioRingReleaseHook);
             const bool publishOk = runtime->replaceFunction(0x5634D0u, &movieRingPublishHook);
-            const bool sinkOk = runtime->replaceFunction(0x5570E0u, &movieAudioSinkHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk
                         << " rollback=" << releaseOk
-                        << " sink=" << sinkOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
                         << " audioSrc=" << (movieAudioFromRing() ? "ring" : "pss")
                         << std::dec << std::endl);

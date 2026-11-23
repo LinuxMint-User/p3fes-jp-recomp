@@ -1985,7 +1985,8 @@ RGBA 写入，解复用/解码/回帧计数/信号量唤醒不变。启动行 `[
 
 **清理**：本轮临时探针 `[claim-dump]`、`[audio-feed]`、`[audio-gap]`、`[audio-feed-stat]`、
 `[audio-skip]`、`[audio-pub]`、`[sink-dump]`、`[sink-len]`、`PS2X_MOVIE_ADX_DUMP` 已移除；
-`[ring-*]`、`[sink]`、`+0x10` 补账 hook 保留。
+随后又移除了挂在全游戏共用派发器上的 `[sink]` hook（`0x5570E0`，纯观察、确认非音频出口）。
+保留 `[ring-*]` 与 `+0x10` 补账 hook；后者是否可退休待 `PS2X_MOVIE_RING_PATCH=0` 实验。
 
 
 

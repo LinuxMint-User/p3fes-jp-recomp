@@ -521,20 +521,40 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 const char *v = std::getenv("PS2X_MOVIE_PCM_DRAIN");
                 return v != nullptr && v[0] == '1' && v[1] == '\0';
             }();
-            if (s_pcmDrain && obj >= 0x100000u && obj < 0x2000000u && FAST_READ32(obj + 4u) == 0u)
+            if (s_pcmDrain && obj >= 0x100000u && obj < 0x2000000u)
             {
-                R5900Context tmp = *ctx;
-                tmp.pc = 0x538F48u;
-                tmp.r[4] = _mm_set_epi64x(0, static_cast<int64_t>(obj));
-                sub_00538F48_0x538f48(rdram, &tmp, runtime);
-                static std::atomic<uint32_t> s_rearm{0u};
-                const uint32_t rn = s_rearm.fetch_add(1u);
-                if (rn < 8u || (rn % 256u) == 0u)
+                // 宿主“取走”产出：guest 的产出计数停在满额 0x4000 时归零，
+                // 等价于消费端把这块缓冲收走、让下一个 0x4000 从头写。
+                const uint32_t produced = FAST_READ32(obj + 0x88u);
+                if (produced >= 0x4000u)
                 {
-                    RUNTIME_LOG("[drain] rearm=" << std::dec << rn
-                                                 << " f4=0x" << std::hex << FAST_READ32(obj + 4u)
-                                                 << " f88=0x" << FAST_READ32(obj + 0x88u)
-                                                 << std::dec << std::endl);
+                    FAST_WRITE32(obj + 0x88u, 0u);
+                    FAST_WRITE32(obj + 0x8Cu, 0u);
+                    static std::atomic<uint32_t> s_take{0u};
+                    const uint32_t tn = s_take.fetch_add(1u);
+                    if (tn < 8u || (tn % 128u) == 0u)
+                    {
+                        RUNTIME_LOG("[drain-take] n=" << std::dec << tn
+                                                      << " was=0x" << std::hex << produced
+                                                      << std::dec << std::endl);
+                    }
+                }
+                // 再上电：状态停在 0 时没人叫它继续。
+                if (FAST_READ32(obj + 4u) == 0u)
+                {
+                    R5900Context tmp = *ctx;
+                    tmp.pc = 0x538F48u;
+                    tmp.r[4] = _mm_set_epi64x(0, static_cast<int64_t>(obj));
+                    sub_00538F48_0x538f48(rdram, &tmp, runtime);
+                    static std::atomic<uint32_t> s_rearm{0u};
+                    const uint32_t rn = s_rearm.fetch_add(1u);
+                    if (rn < 8u || (rn % 256u) == 0u)
+                    {
+                        RUNTIME_LOG("[drain] rearm=" << std::dec << rn
+                                                     << " f4=0x" << std::hex << FAST_READ32(obj + 4u)
+                                                     << " f88=0x" << FAST_READ32(obj + 0x88u)
+                                                     << std::dec << std::endl);
+                    }
                 }
             }
 

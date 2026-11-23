@@ -493,6 +493,26 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             static std::vector<uint8_t> s_prefix;
             static bool s_headerSeen = false;
             const uint32_t curOff = src - base;
+            static std::atomic<uint32_t> s_winLog{0u};
+            if (s_winLog.fetch_add(1u) < 6u)
+            {
+                const uint8_t *pb = getMemPtr(rdram, base);
+                const uint8_t *ps = getMemPtr(rdram, src);
+                RUNTIME_LOG("[win] ring=0x" << std::hex << ring
+                                            << " base=0x" << base
+                                            << " size=0x" << size
+                                            << " src=0x" << src
+                                            << " len=0x" << len
+                                            << " atBase=" << (pb != nullptr ? static_cast<uint32_t>(pb[0]) : 0xFFFFu)
+                                            << "," << (pb != nullptr ? static_cast<uint32_t>(pb[1]) : 0xFFFFu)
+                                            << "," << (pb != nullptr ? static_cast<uint32_t>(pb[2]) : 0xFFFFu)
+                                            << "," << (pb != nullptr ? static_cast<uint32_t>(pb[3]) : 0xFFFFu)
+                                            << " atSrc=" << (ps != nullptr ? static_cast<uint32_t>(ps[0]) : 0xFFFFu)
+                                            << "," << (ps != nullptr ? static_cast<uint32_t>(ps[1]) : 0xFFFFu)
+                                            << "," << (ps != nullptr ? static_cast<uint32_t>(ps[2]) : 0xFFFFu)
+                                            << "," << (ps != nullptr ? static_cast<uint32_t>(ps[3]) : 0xFFFFu)
+                                            << std::dec << std::endl);
+            }
             s_window.resize(len);
             uint32_t off = curOff;
             for (uint32_t i = 0u; i < len; ++i)

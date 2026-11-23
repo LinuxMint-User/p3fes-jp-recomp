@@ -479,6 +479,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                                      << " f14=0x" << FAST_READ32(slot + 0x14u)
                                                      << " f18=0x" << FAST_READ32(slot + 0x18u)
                                                      << " f1c=0x" << FAST_READ32(slot + 0x1Cu)
+                                                     << " f24=0x" << FAST_READ32(slot + 0x24u)
+                                                     << " p0=0x" << FAST_READ32(g_movieSlotFeed.pcmBuf)
+                                                     << " p4=0x" << FAST_READ32(g_movieSlotFeed.pcmBuf + 0x100u)
                                                      << std::dec << std::endl);
                 }
                 movieSlotDrainAfter(rdram, slot, getRegU32(ctx, 2));

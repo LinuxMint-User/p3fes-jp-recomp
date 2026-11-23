@@ -413,6 +413,56 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                       << " bytes=" << bytes << std::endl);
         }
 
+        // PS2X_MOVIE_SINK_PROBE=1：0x5570E0 是共用派发器，打印调用者 ra 与参数；
+        // 对来自影片线程范围（0x547000–0x548000）的调用额外 dump a2 指向的数据。
+        void movieSinkCallProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x5570E0u);
+            uint32_t ra = 0u;
+            uint32_t a1 = 0u;
+            uint32_t a2 = 0u;
+            if (freshEntry)
+            {
+                ra = getRegU32(ctx, 31);
+                a1 = getRegU32(ctx, 5);
+                a2 = getRegU32(ctx, 6);
+            }
+
+            sub_005570E0_0x5570e0(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            static std::atomic<uint32_t> s_pump{0u};
+            const bool pumpCall = (ra >= 0x547000u && ra < 0x548000u);
+            const uint32_t n = s_n.fetch_add(1u);
+            const uint32_t pn = pumpCall ? s_pump.fetch_add(1u) : 0u;
+            if (!pumpCall && n >= 12u)
+            {
+                return;
+            }
+            char bytes[3u * 24u + 1u] = {};
+            if (pumpCall && pn < 6u && a2 < 0x2000000u && a2 + 24u <= 0x2000000u)
+            {
+                if (const uint8_t *p = getMemPtr(rdram, a2))
+                {
+                    for (uint32_t i = 0u; i < 24u; ++i)
+                    {
+                        std::snprintf(bytes + i * 3u, 4u, "%02x ", p[i]);
+                    }
+                }
+            }
+            RUNTIME_LOG("[sinkprobe] n=" << std::dec << n
+                                         << " pump=" << (pumpCall ? 1 : 0)
+                                         << " ra=0x" << std::hex << ra
+                                         << " a1=0x" << a1
+                                         << " a2=0x" << a2
+                                         << std::dec << " ret=" << static_cast<int32_t>(getRegU32(ctx, 2))
+                                         << " bytes=" << bytes << std::endl);
+        }
+
         void installMovieAudioRingHooks(PS2Runtime *runtime)
         {
             static std::atomic<bool> s_installed{false};
@@ -426,11 +476,14 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const bool publishOk = runtime->replaceFunction(0x5634D0u, &movieRingPublishHook);
             const bool feederOk = (std::getenv("PS2X_MOVIE_FEEDER_PROBE") != nullptr) &&
                                   runtime->replaceFunction(0x567308u, &movieFeederProbeHook);
+            const bool sinkProbeOk = (std::getenv("PS2X_MOVIE_SINK_PROBE") != nullptr) &&
+                                     runtime->replaceFunction(0x5570E0u, &movieSinkCallProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk
                         << " rollback=" << releaseOk
                         << " feeder=" << feederOk
+                        << " sinkProbe=" << sinkProbeOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
                         << " audioSrc=" << (movieAudioFromRing() ? "ring" : "pss")
                         << std::dec << std::endl);

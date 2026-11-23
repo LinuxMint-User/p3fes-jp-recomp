@@ -498,6 +498,42 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 音频流组状态探针（0x542D30 每帧步进）。
+        // 对照 PCSX2 OP 存档：组 0x791B00 的真实值为 accepted=0x120、rate=44100、fmt=03 04 02 12。
+        void movieStreamStateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x542D30u);
+            const uint32_t groupAddr = 0x791B00u;
+            const uint8_t active = FAST_READ8(groupAddr + 0u);
+            const uint8_t pumpResult = FAST_READ8(groupAddr + 1u);
+            const uint8_t hdrCopied = FAST_READ8(groupAddr + 3u);
+            const uint32_t accepted = FAST_READ32(groupAddr + 0x98u);
+            const uint32_t stream = FAST_READ32(groupAddr + 4u);
+            const uint32_t rate = (stream >= 0x100000u && stream < 0x2000000u) ? FAST_READ32(stream + 0x14u) : 0u;
+            const uint32_t fmt = (stream >= 0x100000u && stream < 0x2000000u) ? FAST_READ32(stream + 0xCu) : 0u;
+
+            sub_00542D30_0x542d30(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 8u || (n % 512u) == 0u)
+            {
+                RUNTIME_LOG("[stream] n=" << std::dec << n
+                                          << " active=" << static_cast<int>(active)
+                                          << " pump=" << static_cast<int>(pumpResult)
+                                          << " hdr=" << static_cast<int>(hdrCopied)
+                                          << " accepted=0x" << std::hex << accepted
+                                          << " stream=0x" << stream
+                                          << " rate=" << std::dec << rate
+                                          << " fmt=0x" << std::hex << fmt
+                                          << std::dec << std::endl);
+            }
+        }
+
         // 声音输出侧的两个候选入口：
         // 0x513BF0 = SDR RPC 服务函数（sid 0x80000704，负责驱动 0x7842xx 那组回调）；
         // 0x560F78 = 唯一带“音频类”命令（0x08/0x0D）的函数，但没有静态直接调用者。
@@ -551,6 +587,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const bool sdrProbeOk = (std::getenv("PS2X_SDR_PROBE") != nullptr) &&
                                     runtime->replaceFunction(0x513BF0u, &movieSdrProbeHook) &&
                                     runtime->replaceFunction(0x560F78u, &movieSdrProbeHook);
+            const bool streamProbeOk = (std::getenv("PS2X_STREAM_PROBE") != nullptr) &&
+                                       runtime->replaceFunction(0x542D30u, &movieStreamStateProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk
@@ -559,6 +597,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                         << " sinkProbe=" << sinkProbeOk
                         << " outcbProbe=" << outcbProbeOk
                         << " sdrProbe=" << sdrProbeOk
+                        << " streamProbe=" << streamProbeOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
                         << " audioSrc=" << (movieAudioFromRing() ? "ring" : "pss")
                         << std::dec << std::endl);

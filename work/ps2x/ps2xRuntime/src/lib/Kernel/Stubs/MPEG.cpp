@@ -463,6 +463,35 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                          << " bytes=" << bytes << std::endl);
         }
 
+        // 0x542110 内部 jalr [0x9A8F40]：运行期注册的回调。指针为空时整个调用被跳过。
+        // 探针用来确认它是否被注册、是否被调用，以及调用时的参数。
+        void movieOutCallbackProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x542110u);
+            const uint32_t callback = FAST_READ32(0x9A8F40u);
+            const uint32_t a0 = getRegU32(ctx, 4);
+            const uint32_t a1 = getRegU32(ctx, 5);
+            const uint32_t a2 = getRegU32(ctx, 6);
+
+            sub_00542110_0x542110(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 12u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[outcb] n=" << std::dec << n
+                                         << " cb=0x" << std::hex << callback
+                                         << " a0=0x" << a0
+                                         << " a1=0x" << a1
+                                         << " a2=0x" << a2
+                                         << std::dec << " ret=" << getRegU32(ctx, 2) << std::endl);
+            }
+        }
+
         void installMovieAudioRingHooks(PS2Runtime *runtime)
         {
             static std::atomic<bool> s_installed{false};
@@ -478,12 +507,15 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                   runtime->replaceFunction(0x567308u, &movieFeederProbeHook);
             const bool sinkProbeOk = (std::getenv("PS2X_MOVIE_SINK_PROBE") != nullptr) &&
                                      runtime->replaceFunction(0x5570E0u, &movieSinkCallProbeHook);
+            const bool outcbProbeOk = (std::getenv("PS2X_MOVIE_OUTCB_PROBE") != nullptr) &&
+                                      runtime->replaceFunction(0x542110u, &movieOutCallbackProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk
                         << " rollback=" << releaseOk
                         << " feeder=" << feederOk
                         << " sinkProbe=" << sinkProbeOk
+                        << " outcbProbe=" << outcbProbeOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
                         << " audioSrc=" << (movieAudioFromRing() ? "ring" : "pss")
                         << std::dec << std::endl);

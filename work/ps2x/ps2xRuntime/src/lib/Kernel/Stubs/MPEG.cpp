@@ -692,12 +692,19 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t n = s_calls.fetch_add(1u);
             if (n < 24u || (n % 256u) == 0u)
             {
+                const bool valid = (obj >= 0x100000u && obj < 0x2000000u);
+                const uint32_t sub = valid ? FAST_READ32(obj + 8u) : 0u;
+                const uint32_t subBusy = (sub >= 0x100000u && sub < 0x2000000u) ? FAST_READ32(sub + 0xCu) : 0u;
                 RUNTIME_LOG("[stage] n=" << std::dec << n
                                          << " pc=0x" << std::hex << pc
                                          << " obj=0x" << obj
                                          << " ret=0x" << getRegU32(ctx, 2)
-                                         << " f4=0x" << (obj >= 0x100000u && obj < 0x2000000u ? FAST_READ32(obj + 4u) : 0u)
-                                         << " f98=0x" << (obj >= 0x100000u && obj < 0x2000000u ? FAST_READ16(obj + 0x98u) : 0u)
+                                         << " f4=0x" << (valid ? FAST_READ32(obj + 4u) : 0u)
+                                         << " f98=0x" << (valid ? FAST_READ16(obj + 0x98u) : 0u)
+                                         << " sub=0x" << sub
+                                         << " sbusy=0x" << subBusy
+                                         << " f90=0x" << (valid ? FAST_READ32(obj + 0x90u) : 0u)
+                                         << " f94=0x" << (valid ? FAST_READ32(obj + 0x94u) : 0u)
                                          << std::dec << std::endl);
             }
         }

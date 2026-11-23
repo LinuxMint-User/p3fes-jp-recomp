@@ -470,8 +470,21 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (ours)
             {
                 static std::atomic<uint32_t> s_retLogs{0u};
+                static std::atomic<uint32_t> s_pcmNonZero{0u};
                 const uint32_t retIndex = s_retLogs.fetch_add(1u);
-                if (retIndex < 8u || (retIndex % 64u) == 0u)
+                if (FAST_READ32(g_movieSlotFeed.pcmBuf) != 0u)
+                {
+                    s_pcmNonZero.fetch_add(1u);
+                }
+                if ((retIndex % 64u) == 63u)
+                {
+                    RUNTIME_LOG("[slot-sum] calls=" << std::dec << (retIndex + 1u)
+                                                    << " pcmNonZero=" << s_pcmNonZero.load()
+                                                    << " fed=" << g_movieSlotFeed.fedBlocks.load()
+                                                    << " taken=" << g_movieSlotFeed.takenBlocks.load()
+                                                    << std::endl);
+                }
+                if (retIndex < 8u)
                 {
                     RUNTIME_LOG("[slot-ret] slot=0x" << std::hex << slot
                                                      << " n=" << std::dec << retIndex

@@ -389,6 +389,12 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
             std::memcpy(dst, st.pending.data() + st.offset, blocks * kMovieAdxBlockBytes);
             st.offset += blocks * kMovieAdxBlockBytes;
+            // 清空 PCM 缓冲：解码后靠“最后一个非零采样”测出实际写入长度。
+            uint8_t *pcmdst = getMemPtr(rdram, st.pcmBuf);
+            if (pcmdst != nullptr)
+            {
+                std::memset(pcmdst, 0, 0xC00u);
+            }
             st.fedBlocks.fetch_add(blocks);
             FAST_WRITE32(slot + 0x18u, st.adxBuf);
             FAST_WRITE32(slot + 0x1Cu, static_cast<uint32_t>(blocks));
@@ -427,27 +433,43 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
 
         void movieSlotDrainAfter(uint8_t *rdram, uint32_t slot, uint32_t blocks)
         {
-            if (blocks == 0u)
-            {
-                return;
-            }
             const uint32_t pcmAddr = FAST_READ32(slot + 0x20u);
             const uint32_t expect = g_movieSlotFeed.pcmBuf;
             const uint8_t *src = getMemPtr(rdram, pcmAddr);
+            // v0 恒为 0，不能用它当块数；改为测量 guest 实际写到缓冲末尾的长度。
+            // 缓冲在喂食前已清零，所以最后一个非零 16bit 采样的位置就是写入量。
+            size_t written = 0u;
             if (src != nullptr && expect != 0u && pcmAddr == expect)
             {
-                const size_t bytes = static_cast<size_t>(blocks) * movieSlotPcmBytesPerBlock();
-                ps2x::movie_audio::feedPcm(reinterpret_cast<const int16_t *>(src),
-                                           bytes / 4u, 44100u, 2u);
+                const size_t cap = 0xC00u;
+                for (size_t i = cap; i >= 2u; i -= 2u)
+                {
+                    if (src[i - 2u] != 0u || src[i - 1u] != 0u)
+                    {
+                        written = i;
+                        break;
+                    }
+                }
+                if (written != 0u)
+                {
+                    ps2x::movie_audio::feedPcm(reinterpret_cast<const int16_t *>(src),
+                                               written / 4u, 44100u, 2u);
+                }
             }
-            g_movieSlotFeed.takenBlocks.fetch_add(blocks);
+            if (written != 0u)
+            {
+                g_movieSlotFeed.takenBlocks.fetch_add(static_cast<uint32_t>(written / 64u));
+            }
             // 消费掉块数，下一帧重新喂；否则会把同一段重复解一遍。
             FAST_WRITE32(slot + 0x1Cu, 0u);
             static std::atomic<uint32_t> s_logs{0u};
-            if (s_logs.fetch_add(1u) < 8u)
+            const uint32_t takeIndex = s_logs.fetch_add(1u);
+            if (takeIndex < 8u || (takeIndex % 64u) == 0u)
             {
                 RUNTIME_LOG("[slot-take] slot=0x" << std::hex << slot
-                                                  << " blocks=" << std::dec << blocks
+                                                  << " n=" << std::dec << takeIndex
+                                                  << " v0blocks=" << blocks
+                                                  << " written=" << written
                                                   << " pcm=0x" << std::hex << pcmAddr
                                                   << std::dec << std::endl);
             }

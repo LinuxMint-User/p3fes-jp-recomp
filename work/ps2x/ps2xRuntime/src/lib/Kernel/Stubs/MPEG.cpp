@@ -519,6 +519,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 const bool valid = (obj >= 0x100000u && obj < 0x2000000u);
                 RUNTIME_LOG("[outstep] n=" << std::dec << n
                                            << " obj=0x" << std::hex << obj
+                                           << " f4=0x" << (valid ? FAST_READ32(obj + 4u) : 0u)
                                            << " fmt=0x" << (valid ? FAST_READ32(obj + 0xCu) : 0u)
                                            << " rate=" << std::dec << (valid ? FAST_READ32(obj + 0x14u) : 0u)
                                            << " st=0x" << std::hex << (valid ? FAST_READ16(obj + 0x98u) : 0u)
@@ -529,6 +530,33 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                            << " f94=0x" << (valid ? FAST_READ32(obj + 0x94u) : 0u)
                                            << " fF4=0x" << (valid ? FAST_READ32(obj + 0xF4u) : 0u)
                                            << std::dec << std::endl);
+            }
+        }
+
+        // 0x538FF0(obj, cb, buf) 是唯一同时写 [obj+0xFC]/[obj+0x100] 的函数，
+        // 即“把 PCM 输出回调与缓冲绑定到流对象”。只在流状态 [obj+4]==3 时由 0x5434C0 调用。
+        void movieStreamBindProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x538FF0u);
+            const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t cb = freshEntry ? getRegU32(ctx, 5) : 0u;
+            const uint32_t buf = freshEntry ? getRegU32(ctx, 6) : 0u;
+
+            sub_00538FF0_0x538ff0(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 12u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[bind] n=" << std::dec << n
+                                        << " obj=0x" << std::hex << obj
+                                        << " cb=0x" << cb
+                                        << " buf=0x" << buf
+                                        << std::dec << std::endl);
             }
         }
 
@@ -696,7 +724,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x542D30u, &movieStreamStateProbeHook) &&
                                        runtime->replaceFunction(0x543B00u, &movieGroupIterProbeHook) &&
                                        runtime->replaceFunction(0x54AAA0u, &movieGroupEntryProbeHook) &&
-                                       runtime->replaceFunction(0x5395B0u, &movieStreamOutProbeHook);
+                                       runtime->replaceFunction(0x5395B0u, &movieStreamOutProbeHook) &&
+                                       runtime->replaceFunction(0x538FF0u, &movieStreamBindProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk

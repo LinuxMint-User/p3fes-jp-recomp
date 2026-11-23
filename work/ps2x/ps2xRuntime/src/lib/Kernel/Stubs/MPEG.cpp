@@ -183,6 +183,24 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (freshEntry)
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpClaim, static_cast<int>(side), getRegU32(ctx, 2));
+                // 领取返回 0 = 这一侧取不到数据。记录当时的账本状态，用来定位“卡在哪一侧”。
+                if (isAudio && getRegU32(ctx, 2) == 0u)
+                {
+                    static std::atomic<uint32_t> s_starve{0u};
+                    if (s_starve.fetch_add(1u) < 40u)
+                    {
+                        RUNTIME_LOG("[starve] side=" << std::dec << side
+                                                     << " want=0x" << std::hex << getRegU32(ctx, 6)
+                                                     << " c=0x" << FAST_READ32(ring + 0x0Cu)
+                                                     << " f10=0x" << FAST_READ32(ring + 0x10u)
+                                                     << " f14=0x" << FAST_READ32(ring + 0x14u)
+                                                     << " f18=0x" << FAST_READ32(ring + 0x18u)
+                                                     << " f2c=0x" << FAST_READ32(ring + 0x2Cu)
+                                                     << " f30=0x" << FAST_READ32(ring + 0x30u)
+                                                     << " f34=0x" << FAST_READ32(ring + 0x34u)
+                                                     << std::dec << std::endl);
+                    }
+                }
                 // 定位“谁在领音频环”：打印调用者的返回地址，前 8 次。
                 if (isAudio && side == 0u)
                 {

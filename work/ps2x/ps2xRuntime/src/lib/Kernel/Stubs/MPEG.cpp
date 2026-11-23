@@ -176,7 +176,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t ring = freshEntry ? getRegU32(ctx, 4) : 0u;
             const uint32_t side = freshEntry ? getRegU32(ctx, 5) : 0u;
             const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
-            const uint32_t oldWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
 
             sub_005632E0_0x5632e0(rdram, ctx, runtime);
 
@@ -200,15 +199,20 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 return;
             }
-            const uint32_t size = FAST_READ32(ring + 0x20u);
-            const uint32_t newWp = FAST_READ32(ring + 0x18u);
-            if (size == 0u || newWp == oldWp)
+            // A 侧（读视图）的可读量只在“被读走之后”补，且按本次实际领取的字节数补。
+            // 用写游标增量补是错的：A 侧领取不推进 wp，补的量和消费量无关。
+            if (side != 0u)
             {
                 return;
             }
-            const uint32_t produced = (newWp > oldWp) ? (newWp - oldWp) : (size - oldWp + newWp);
+            const uint32_t claimed = getRegU32(ctx, 2);
+            const uint32_t size = FAST_READ32(ring + 0x20u);
+            if (claimed == 0u || size == 0u)
+            {
+                return;
+            }
             const uint32_t available = FAST_READ32(ring + 0x10u);
-            const uint32_t toppedUp = available + produced;
+            const uint32_t toppedUp = available + claimed;
             FAST_WRITE32(ring + 0x10u, toppedUp > size ? size : toppedUp);
         }
 

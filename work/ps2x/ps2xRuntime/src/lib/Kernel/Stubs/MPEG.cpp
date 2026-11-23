@@ -671,6 +671,23 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const bool freshEntry = (pc == 0x539460u || pc == 0x539978u);
             const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
 
+            // 调用前后的快照：用来判定“输入被消耗”还是“输出写不进去”。
+            const bool snapValid = freshEntry && pc == 0x539460u && obj >= 0x100000u && obj < 0x2000000u;
+            uint32_t preR = 0u, preF4 = 0u, preF88 = 0u, preWp = 0u, preAcc = 0u;
+            if (snapValid)
+            {
+                const uint32_t sub = FAST_READ32(obj + 8u);
+                preR = (sub >= 0x100000u && sub < 0x2000000u) ? FAST_READ32(sub + 0x10u) : 0u;
+                preF4 = FAST_READ32(obj + 4u);
+                preF88 = FAST_READ32(obj + 0x88u);
+                const uint32_t group = FAST_READ32(obj + 0x7Cu);
+                if (group >= 0x100000u && group < 0x2000000u)
+                {
+                    preWp = FAST_READ32(group + 0x1Cu);
+                    preAcc = FAST_READ32(group + 0x98u);
+                }
+            }
+
             if (pc == 0x539460u)
             {
                 sub_00539460_0x539460(rdram, ctx, runtime);
@@ -712,6 +729,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                          << " p54=0x" << (valid ? FAST_READ32(obj + 0x54u) : 0u)
                                          << " p58=0x" << (valid ? FAST_READ32(obj + 0x58u) : 0u)
                                          << " p70=0x" << (valid ? FAST_READ32(obj + 0x70u) : 0u)
+                                         << " preR=0x" << preR
+                                         << " preF4=0x" << preF4
+                                         << " preF88=0x" << preF88
+                                         << " preWp=0x" << preWp
+                                         << " preAcc=0x" << preAcc
+                                         << " wp=0x" << (valid && FAST_READ32(obj + 0x7Cu) >= 0x100000u && FAST_READ32(obj + 0x7Cu) < 0x2000000u ? FAST_READ32(FAST_READ32(obj + 0x7Cu) + 0x1Cu) : 0u)
+                                         << " acc=0x" << (valid && FAST_READ32(obj + 0x7Cu) >= 0x100000u && FAST_READ32(obj + 0x7Cu) < 0x2000000u ? FAST_READ32(FAST_READ32(obj + 0x7Cu) + 0x98u) : 0u)
                                          << std::dec << std::endl);
             }
         }

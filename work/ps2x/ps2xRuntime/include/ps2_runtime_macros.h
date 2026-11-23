@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstring>
 #include <bit>
+#include <atomic>
+#include <cstdlib>
+#include "ps2_log.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
 #elif defined(USE_SSE2NEON)
@@ -493,8 +496,34 @@ static inline void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16_t value)
     std::memcpy(rdram + offset, &value, sizeof(value));
 }
 
+// PS2X_MOVIE_OUTCB_WATCH=1：监视影片输出回调槽 0x998F30..0x998F48 的写入，
+// 用来确认 [0x998F40] 由谁注册（无注册者则输出环节确实被整体跳过）。
+static inline void Ps2WatchMovieOutCallbackSlot(uint32_t addr, uint64_t value)
+{
+    static const bool s_enabled = (std::getenv("PS2X_MOVIE_OUTCB_WATCH") != nullptr);
+    if (!s_enabled)
+    {
+        return;
+    }
+    const uint32_t offset = addr & PS2_RAM_MASK;
+    if (offset < 0x998F30u || offset >= 0x998F48u)
+    {
+        return;
+    }
+    static std::atomic<uint32_t> s_writes{0u};
+    const uint32_t n = s_writes.fetch_add(1u);
+    if (n < 16u)
+    {
+        RUNTIME_LOG("[outcb-w] n=" << std::dec << n
+                                   << " addr=0x" << std::hex << offset
+                                   << " val=0x" << value
+                                   << std::dec << std::endl);
+    }
+}
+
 static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
 {
+    Ps2WatchMovieOutCallbackSlot(addr, value);
     const uint32_t offset = addr & PS2_RAM_MASK;
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
     {
@@ -511,6 +540,7 @@ static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
 
 static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
 {
+    Ps2WatchMovieOutCallbackSlot(addr, value);
     const uint32_t offset = addr & PS2_RAM_MASK;
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
     {

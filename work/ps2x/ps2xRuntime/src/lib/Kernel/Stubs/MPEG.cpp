@@ -654,6 +654,47 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 0x538F48 / 0x538F60 是把流对象 [obj+4] 置 1 / 置 0 的两个写入函数。
+        // 观测它们的调用者与写入后的状态，定位“第 8 块之后状态被清 0、无人复位”的源头。
+        void movieStreamStateWriteProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            const bool freshEntry = (pc == 0x538F48u || pc == 0x538F60u);
+            const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t ra = freshEntry ? getRegU32(ctx, 31) : 0u;
+
+            if (pc == 0x538F48u)
+            {
+                sub_00538F48_0x538f48(rdram, ctx, runtime);
+            }
+            else if (pc == 0x538F60u)
+            {
+                sub_00538F60_0x538f60(rdram, ctx, runtime);
+            }
+            else
+            {
+                return;
+            }
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 24u || (n % 256u) == 0u)
+            {
+                const bool valid = (obj >= 0x100000u && obj < 0x2000000u);
+                RUNTIME_LOG("[stw] n=" << std::dec << n
+                                       << " pc=0x" << std::hex << pc
+                                       << " ra=0x" << ra
+                                       << " obj=0x" << obj
+                                       << " f4=0x" << (valid ? FAST_READ32(obj + 4u) : 0u)
+                                       << " f98=0x" << (valid ? FAST_READ16(obj + 0x98u) : 0u)
+                                       << std::dec << std::endl);
+            }
+        }
+
         // 0x538408(obj) 是流对象的“缓冲余量查询”：返回 +0x8C、(0x40-0x8C)、(0x18-0x88)。
         // 解码能不能继续写就取决于这个余量，用它确认卡住的原因。
         void movieBufferQueryProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -880,6 +921,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x538408u, &movieBufferQueryProbeHook) &&
                                        runtime->replaceFunction(0x539460u, &movieFrameStageProbeHook) &&
                                        runtime->replaceFunction(0x539978u, &movieFrameStageProbeHook) &&
+                                       runtime->replaceFunction(0x538F48u, &movieStreamStateWriteProbeHook) &&
+                                       runtime->replaceFunction(0x538F60u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x543038u, &moviePosUpdateProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk

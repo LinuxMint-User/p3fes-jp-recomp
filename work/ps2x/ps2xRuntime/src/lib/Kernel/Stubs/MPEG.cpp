@@ -536,6 +536,28 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                            << " f94=0x" << (valid ? FAST_READ32(obj + 0x94u) : 0u)
                                            << " fF4=0x" << (valid ? FAST_READ32(obj + 0xF4u) : 0u)
                                            << std::dec << std::endl);
+                // 缓冲填满后一次性把流对象字段打全，用来找 PCM 缓冲的地址/归属。
+                if (valid && n == 256u && FAST_READ32(obj + 0x88u) >= 0x4000u)
+                {
+                    const uint32_t sub = FAST_READ32(obj + 8u);
+                    for (uint32_t off = 0x18u; off <= 0x110u; off += 0x10u)
+                    {
+                        RUNTIME_LOG("[objdump] +0x" << std::hex << off
+                                                    << ": " << FAST_READ32(obj + off + 0u)
+                                                    << " " << FAST_READ32(obj + off + 4u)
+                                                    << " " << FAST_READ32(obj + off + 8u)
+                                                    << " " << FAST_READ32(obj + off + 0xCu)
+                                                    << std::endl);
+                    }
+                    if (sub >= 0x100000u && sub < 0x2000000u)
+                    {
+                        RUNTIME_LOG("[objdump] sub=0x" << sub << ": "
+                                                       << FAST_READ32(sub + 0u) << " "
+                                                       << FAST_READ32(sub + 4u) << " "
+                                                       << FAST_READ32(sub + 8u) << " "
+                                                       << FAST_READ32(sub + 0xCu) << std::endl);
+                    }
+                }
             }
         }
 

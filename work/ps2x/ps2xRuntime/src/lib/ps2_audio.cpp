@@ -1403,6 +1403,43 @@ void PS2AudioBackend::feedMovieAdx(uint8_t streamId, const uint8_t *data, size_t
 #endif
 }
 
+// 实验（PS2X_MOVIE_SLOT_FEED）：guest 的 ADX 解出 PCM 后由宿主入队播放，
+// 与 feedMovieAdx 共用同一条 raylib 输出流。格式由调用方给定。
+void PS2AudioBackend::feedMoviePcm(const int16_t *pcm, size_t frames,
+                                   uint32_t sampleRate, uint32_t channels)
+{
+    if (pcm == nullptr || frames == 0u || sampleRate == 0u || channels == 0u)
+        return;
+#if defined(PLATFORM_VITA)
+    return;
+#else
+    if (!m_audioReady)
+        return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    AdxStream &m = m_impl->movie;
+    ps2_adx::Info info{};
+    info.sampleRate = sampleRate;
+    info.channels = channels;
+    if (!ensureAdxOutputStream(m, info, "movie:pcm", movieAdxAudioCallback))
+        return;
+    // 这条路径没有 ADX 头解析环节，reset 留下的静音位在这里解除。
+    m.stop.store(false, std::memory_order_release);
+
+    const size_t samples = frames * static_cast<size_t>(channels);
+    size_t w = m.writePos.load(std::memory_order_relaxed);
+    const size_t r = m.readPos.load(std::memory_order_acquire);
+    const size_t room = m.ring.size() - (w - r);
+    const size_t n = std::min(samples, room);
+    for (size_t i = 0u; i < n; ++i)
+        m.ring[(w + i) % m.ring.size()] = pcm[i];
+    m.writePos.store(w + n, std::memory_order_release);
+    m.decodedFrames += frames;
+    m.fedBytes += n * sizeof(int16_t);
+    if (n < samples)
+        m.droppedSamples += samples - n;
+#endif
+}
+
 // BGM：调用方（光盘读取层）已经把整首 ADX 读进内存，这里只保留压缩数据，
 // 由音频回调按需解码。不再依赖游戏续读，因此不会因为游戏停止读盘而断音。
 void PS2AudioBackend::startBgmAdx(const char *key, uint64_t fileOffset,
@@ -1592,6 +1629,12 @@ namespace ps2x
         {
             if (g_audioBackendInstance)
                 g_audioBackendInstance->resetMovieAdx();
+        }
+
+        void feedPcm(const int16_t *pcm, size_t frames, uint32_t sampleRate, uint32_t channels)
+        {
+            if (g_audioBackendInstance)
+                g_audioBackendInstance->feedMoviePcm(pcm, frames, sampleRate, channels);
         }
     }
 

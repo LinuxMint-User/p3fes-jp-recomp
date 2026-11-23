@@ -6,6 +6,7 @@
 #include "runtime/ee_scheduler.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <atomic>
 #include <cstring>
 #include <limits>
@@ -629,6 +630,18 @@ namespace ps2_stubs
     {
         (void)rdram;
         (void)runtime;
+        static const bool s_sifProbe = (std::getenv("PS2X_SIF_PROBE") != nullptr);
+        if (s_sifProbe)
+        {
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 16u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[sif-chain] n=" << std::dec << n
+                                             << " pc=0x" << std::hex << ctx->pc
+                                             << std::dec << std::endl);
+            }
+        }
         setReturnS32(ctx, 0);
     }
 
@@ -636,6 +649,33 @@ namespace ps2_stubs
     {
         const uint32_t dmatAddr = getRegU32(ctx, 4);
         const uint32_t count = getRegU32(ctx, 5);
+
+        // 临时探针：确认影片播放期间 EE 有没有把 PCM 通过 SIF DMA 交给 IOP。
+        static const bool s_sifProbe = (std::getenv("PS2X_SIF_PROBE") != nullptr);
+        if (s_sifProbe)
+        {
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 32u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[sif-dma] n=" << std::dec << n
+                                           << " list=0x" << std::hex << dmatAddr
+                                           << " count=" << std::dec << count
+                                           << " pc=0x" << std::hex << ctx->pc
+                                           << " ra=0x" << getRegU32(ctx, 31)
+                                           << std::dec << std::endl);
+                for (uint32_t i = 0; i < count && i < 4u; ++i)
+                {
+                    const uint32_t desc = dmatAddr + i * 16u;
+                    RUNTIME_LOG("[sif-desc] i=" << std::dec << i
+                                                << " src=0x" << std::hex << READ32(desc + 0u)
+                                                << " dst=0x" << READ32(desc + 4u)
+                                                << " size=0x" << READ32(desc + 8u)
+                                                << " attr=0x" << READ32(desc + 12u)
+                                                << std::dec << std::endl);
+                }
+            }
+        }
 
         PS2_IF_AGRESSIVE_LOGS({
             std::cerr << "[sceSifSetDma:CALL] pc=0x" << std::hex << ctx->pc

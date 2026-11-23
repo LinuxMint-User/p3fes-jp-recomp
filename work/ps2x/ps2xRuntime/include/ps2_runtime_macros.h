@@ -545,10 +545,34 @@ static inline void Ps2WatchSpu2Registers(uint32_t addr, uint64_t value)
     }
 }
 
+static inline void Ps2WatchSifDmaRegisters(uint32_t addr, uint64_t value)
+{
+    static const bool s_enabled = (std::getenv("PS2X_SIF_PROBE") != nullptr);
+    if (!s_enabled)
+    {
+        return;
+    }
+    // SIF0/SIF1 DMA 寄存器窗口（0x1000F520..0x1000F5A0）。
+    if (addr < 0x1000F520u || addr >= 0x1000F5A0u)
+    {
+        return;
+    }
+    static std::atomic<uint32_t> s_writes{0u};
+    const uint32_t n = s_writes.fetch_add(1u);
+    if (n < 32u || (n % 256u) == 0u)
+    {
+        RUNTIME_LOG("[sif-reg] n=" << std::dec << n
+                                   << " addr=0x" << std::hex << addr
+                                   << " val=0x" << value
+                                   << std::dec << std::endl);
+    }
+}
+
 static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
 {
     Ps2WatchMovieOutCallbackSlot(addr, value);
     Ps2WatchSpu2Registers(addr, value);
+    Ps2WatchSifDmaRegisters(addr, value);
     const uint32_t offset = addr & PS2_RAM_MASK;
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
     {
@@ -566,6 +590,7 @@ static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
 static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
 {
     Ps2WatchMovieOutCallbackSlot(addr, value);
+    Ps2WatchSifDmaRegisters(addr, value);
     const uint32_t offset = addr & PS2_RAM_MASK;
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
     {

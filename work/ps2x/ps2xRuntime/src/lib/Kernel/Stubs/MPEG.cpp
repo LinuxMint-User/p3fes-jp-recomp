@@ -498,6 +498,35 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 每帧遍历 16 个流组的迭代器（0x543B00）。用它确认：链还在不在跑、
+        // 音频组（0x791B00）的 active(+0) / pump(+1) 在这 4 次之后变成了什么。
+        void movieGroupIterProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x543B00u);
+            const uint8_t a0 = FAST_READ8(0x791A58u);
+            const uint8_t p0 = FAST_READ8(0x791A59u);
+            const uint8_t a1 = FAST_READ8(0x791B00u);
+            const uint8_t p1 = FAST_READ8(0x791B01u);
+
+            sub_00543B00_0x543b00(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            const uint8_t p1After = FAST_READ8(0x791B01u);
+            if (n < 8u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[group] n=" << std::dec << n
+                                         << " g0=" << static_cast<int>(a0) << "/" << static_cast<int>(p0)
+                                         << " g1=" << static_cast<int>(a1) << "/" << static_cast<int>(p1)
+                                         << "->" << static_cast<int>(p1After)
+                                         << std::endl);
+            }
+        }
+
         // 音频流组状态探针（0x542D30 每帧步进）。
         // 对照 PCSX2 OP 存档：组 0x791B00 的真实值为 accepted=0x120、rate=44100、fmt=03 04 02 12。
         void movieStreamStateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -608,7 +637,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                     runtime->replaceFunction(0x513BF0u, &movieSdrProbeHook) &&
                                     runtime->replaceFunction(0x560F78u, &movieSdrProbeHook);
             const bool streamProbeOk = (std::getenv("PS2X_STREAM_PROBE") != nullptr) &&
-                                       runtime->replaceFunction(0x542D30u, &movieStreamStateProbeHook);
+                                       runtime->replaceFunction(0x542D30u, &movieStreamStateProbeHook) &&
+                                       runtime->replaceFunction(0x543B00u, &movieGroupIterProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk

@@ -316,7 +316,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 return;
             }
             // 流开头的 ADX 头对槽没用（槽的采样率/系数在分配时就初始化了），只喂块数据。
-            if (g_movieSlotFeed.pending.empty() && plausibleAdxHeader(data, size))
+            // PS2X_MOVIE_SLOT_HEADER=1 时连文件头一起喂，用于验证“是否因为缺头而不解码”。
+            static const bool s_skipHeader = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_SLOT_HEADER");
+                return !(value != nullptr && value[0] == '1' && value[1] == '\0');
+            }();
+            if (s_skipHeader && g_movieSlotFeed.pending.empty() && plausibleAdxHeader(data, size))
             {
                 const size_t dataOffset = ((static_cast<size_t>(data[2]) << 8) | data[3]) + 4u;
                 if (dataOffset >= size)

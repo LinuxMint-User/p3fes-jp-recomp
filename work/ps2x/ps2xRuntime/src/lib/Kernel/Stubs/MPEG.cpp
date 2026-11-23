@@ -163,47 +163,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
-        // 只读探针：dump 音频环前 8 次大块领取（v0 >= 0x100）的窗口内容。
-        // 窗口起点按 §20.23 的语义：基址 +0x1C、环长 +0x20、A 侧读游标 +0x14。
-        void movieAudioClaimDump(uint8_t *rdram, uint32_t ring, uint32_t oldRp, uint32_t len)
-        {
-            static std::atomic<uint32_t> s_dump{0u};
-            const uint32_t n = s_dump.fetch_add(1u);
-            if (n >= 8u)
-            {
-                return;
-            }
-            const uint32_t base = FAST_READ32(ring + 0x1Cu);
-            const uint32_t size = FAST_READ32(ring + 0x20u);
-            if (size == 0u)
-            {
-                return;
-            }
-            const uint32_t off = oldRp % size;
-            const uint32_t capped = len < 32u ? len : 32u;
-            char bytes[3u * 32u + 1u] = {};
-            for (uint32_t i = 0u; i < capped; ++i)
-            {
-                uint32_t o = off + i;
-                if (o >= size)
-                {
-                    o -= size;
-                }
-                const uint8_t *p = getMemPtr(rdram, base + o);
-                if (p == nullptr)
-                {
-                    break;
-                }
-                std::snprintf(bytes + i * 3u, 4u, "%02x ", *p);
-            }
-            RUNTIME_LOG("[claim-dump] n=" << std::dec << n
-                                         << " ring=0x" << std::hex << ring
-                                         << " base=0x" << base
-                                         << " off=0x" << off
-                                         << std::dec << " len=" << len
-                                         << " bytes=" << bytes << std::endl);
-        }
-
         // 宿主接管了影片音频解码，guest 的音频消费端不再推进环形缓冲的读侧记账。
         // 这里在 guest 的写侧提交/释放点上补回“可读量”（+0x10），等价于原先生成物里的
         // EXPERIMENT-E 临时补丁，但改由运行时接管，重新生成重编译产物不会丢失。
@@ -215,17 +174,12 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t side = freshEntry ? getRegU32(ctx, 5) : 0u;
             const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
             const uint32_t oldWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
-            const uint32_t oldRp = isAudio ? FAST_READ32(ring + 0x14u) : 0u;
 
             sub_005632E0_0x5632e0(rdram, ctx, runtime);
 
             if (freshEntry)
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpClaim, static_cast<int>(side), getRegU32(ctx, 2));
-                if (isAudio && (side == 0u) && getRegU32(ctx, 2) >= 0x100u)
-                {
-                    movieAudioClaimDump(rdram, ring, oldRp, getRegU32(ctx, 2));
-                }
             }
             if (!isAudio || !movieRingPatchEnabled())
             {
@@ -278,36 +232,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             return s_enabled;
         }
 
-        // PS2X_MOVIE_ADX_DUMP=1：把实际喂给解码器的 ADX 字节落盘，
-        // 旁路记录每个窗口的环内偏移，便于离线定位爆音对应的数据段。
-        void movieAdxDump(const uint8_t *data, size_t size, uint32_t src)
-        {
-            static bool s_enabled = std::getenv("PS2X_MOVIE_ADX_DUMP") != nullptr;
-            if (!s_enabled)
-            {
-                return;
-            }
-            static FILE *s_bin = nullptr;
-            static FILE *s_meta = nullptr;
-            static uint64_t s_index = 0u;
-            if (s_bin == nullptr)
-            {
-                s_bin = std::fopen("/tmp/movie_ring_adx.bin", "wb");
-                s_meta = std::fopen("/tmp/movie_ring_adx.txt", "w");
-            }
-            if (s_bin != nullptr && size != 0u)
-            {
-                std::fwrite(data, 1u, size, s_bin);
-                std::fflush(s_bin);
-            }
-            if (s_meta != nullptr)
-            {
-                std::fprintf(s_meta, "%llu src=0x%x len=%zu\n",
-                             static_cast<unsigned long long>(s_index++), src, size);
-                std::fflush(s_meta);
-            }
-        }
-
         // ADX 头的最小字段校验，避免把 ADPCM 数据里的 0x8000 误判成新流头。
         bool plausibleAdxHeader(const uint8_t *p, size_t avail)
         {
@@ -340,54 +264,12 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             // 只接受真正的音频环窗口。
             if (size != 0x5DCCu || len == 0u || src < base || src >= base + size)
             {
-                static std::atomic<uint32_t> s_skip{0u};
-                const uint32_t k = s_skip.fetch_add(1u);
-                if (k < 8u)
-                {
-                    RUNTIME_LOG("[audio-skip] n=" << std::dec << k
-                                                 << " size=0x" << std::hex << size
-                                                 << " src=0x" << src
-                                                 << " base=0x" << base
-                                                 << std::dec << " len=" << len << std::endl);
-                }
                 return;
             }
             static std::vector<uint8_t> s_window;
             static std::vector<uint8_t> s_prefix;
             static bool s_headerSeen = false;
-            static bool s_lastValid = false;
-            static uint32_t s_prevOff = 0u;
-            static uint32_t s_prevLen = 0u;
-            static uint64_t s_count = 0u;
-            static uint64_t s_gaps = 0u;
-            static uint64_t s_totalBytes = 0u;
             const uint32_t curOff = src - base;
-            if (s_lastValid)
-            {
-                const uint32_t expect = (s_prevOff + s_prevLen) % size;
-                if (curOff != expect)
-                {
-                    ++s_gaps;
-                    if (s_gaps <= 8u)
-                    {
-                        RUNTIME_LOG("[audio-gap] n=" << std::dec << s_count
-                                                     << " off=0x" << std::hex << curOff
-                                                     << " expect=0x" << expect
-                                                     << std::dec << " len=" << len << std::endl);
-                    }
-                }
-            }
-            s_prevOff = curOff;
-            s_prevLen = len % size;
-            s_lastValid = true;
-            ++s_count;
-            s_totalBytes += len;
-            if ((s_count % 256u) == 0u)
-            {
-                RUNTIME_LOG("[audio-feed-stat] n=" << std::dec << s_count
-                                                   << " bytes=" << s_totalBytes
-                                                   << " gaps=" << s_gaps << std::endl);
-            }
             s_window.resize(len);
             uint32_t off = curOff;
             for (uint32_t i = 0u; i < len; ++i)
@@ -402,24 +284,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 {
                     off = 0u;
                 }
-            }
-            // 调试：前几次投递打印实际取到的窗口头，确认偏移/长度语义。
-            static std::atomic<uint32_t> s_debug{0u};
-            if (s_debug.fetch_add(1u) < 6u)
-            {
-                char head[3u * 32u + 1u] = {};
-                const uint32_t capped = len < 32u ? len : 32u;
-                for (uint32_t i = 0u; i < capped; ++i)
-                {
-                    std::snprintf(head + i * 3u, 4u, "%02x ", s_window[i]);
-                }
-                RUNTIME_LOG("[audio-feed] n=" << std::dec << (s_debug.load() - 1u)
-                                             << " base=0x" << std::hex << base
-                                             << " src=0x" << src
-                                             << " size=0x" << size
-                                             << " off=0x" << (src - base)
-                                             << std::dec << " len=" << len
-                                             << " bytes=" << head << std::endl);
             }
             // 只在还没锁定流头时扫描 ADX 头，并且做字段校验：
             // 只看 0x8000+头长度会把 ADPCM 数据误判成新头，裁掉窗口前缀，
@@ -440,13 +304,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 s_headerSeen = true;
                 s_prefix.clear();
-                movieAdxDump(s_window.data() + headerAt, s_window.size() - headerAt, src);
                 ps2x::movie_audio::feed(0x7Au, s_window.data() + headerAt, s_window.size() - headerAt);
                 return;
             }
             if (s_headerSeen)
             {
-                movieAdxDump(s_window.data(), s_window.size(), src);
                 ps2x::movie_audio::feed(0x7Au, s_window.data(), s_window.size());
                 return;
             }
@@ -457,7 +319,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 if (plausibleAdxHeader(s_prefix.data() + i, s_prefix.size() - i))
                 {
                     s_headerSeen = true;
-                    movieAdxDump(s_prefix.data() + i, s_prefix.size() - i, src);
                     ps2x::movie_audio::feed(0x7Au, s_prefix.data() + i, s_prefix.size() - i);
                     s_prefix.clear();
                     return;
@@ -479,7 +340,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t len = (desc != 0u) ? FAST_READ32(desc + 4u) : 0u;
             const uint32_t src = (desc != 0u) ? FAST_READ32(desc + 0u) : 0u;
             const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
-            const uint32_t oldWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
 
             sub_005634D0_0x5634d0(rdram, ctx, runtime);
 
@@ -488,63 +348,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpPublish, static_cast<int>(mode), len);
                 if (isAudio && mode == 1u && len != 0u && movieAudioFromRing())
                 {
-                    static std::atomic<uint32_t> s_pubDbg{0u};
-                    if (s_pubDbg.fetch_add(1u) < 6u)
-                    {
-                        RUNTIME_LOG("[audio-pub] n=" << std::dec << (s_pubDbg.load() - 1u)
-                                                     << " len=" << len
-                                                     << " src=0x" << std::hex << src
-                                                     << " oldWp=0x" << oldWp
-                                                     << " newWp=0x" << FAST_READ32(ring + 0x18u)
-                                                     << " availB=0x" << FAST_READ32(ring + 0x0Cu)
-                                                     << " size=0x" << FAST_READ32(ring + 0x20u)
-                                                     << std::dec << std::endl);
-                    }
                     movieAudioFeedWindow(rdram, ring, src, len);
                 }
             }
-        }
-
-        // 只读探针：dump 出口前 8 次“大块”交付（len >= 0x100）的数据。
-        // 0x5570E0 是与其它子系统共用的派发器（会看到 .tmx 文件名等小包），
-        // 影片音频窗口是 KB 级，所以用长度过滤，避免被初始化小包占满名额。
-        void movieAudioSinkDump(uint8_t *rdram, uint32_t len, uint32_t ptr)
-        {
-            static std::atomic<uint32_t> s_calls{0u};
-            const uint32_t call = s_calls.fetch_add(1u);
-            uint32_t big = 0u;
-            bool dump = false;
-            if (len >= 0x100u)
-            {
-                static std::atomic<uint32_t> s_big{0u};
-                big = s_big.fetch_add(1u);
-                dump = (big < 8u);
-            }
-            if (!dump)
-            {
-                if (call < 16u || (call % 256u) == 0u)
-                {
-                    RUNTIME_LOG("[sink-len] call=" << std::dec << call
-                                                    << " big=" << big
-                                                    << " lastLen=" << len << std::endl);
-                }
-                return;
-            }
-            const uint32_t capped = len < 32u ? len : 32u;
-            char bytes[3u * 32u + 1u] = {};
-            if (const uint8_t *p = getMemPtr(rdram, ptr))
-            {
-                for (uint32_t i = 0u; i < capped; ++i)
-                {
-                    std::snprintf(bytes + i * 3u, 4u, "%02x ", p[i]);
-                }
-            }
-            RUNTIME_LOG("[sink-dump] n=" << std::dec << big
-                                        << " call=" << call
-                                        << " len=" << len
-                                        << " ptr=0x" << std::hex << ptr
-                                        << " bytes=" << bytes
-                                        << std::dec << std::endl);
         }
 
         // 音频泵的出口是 0x5570E0：它把 obj->vtable[+0x20] 的返回值原样返回。
@@ -554,7 +360,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         {
             if (ctx->pc == 0x5570E0u)
             {
-                movieAudioSinkDump(rdram, getRegU32(ctx, 5), getRegU32(ctx, 6));
                 const uint32_t obj = getRegU32(ctx, 4);
                 const uint32_t vt = obj != 0u ? FAST_READ32(obj) : 0u;
                 const uint32_t slot18 = vt != 0u ? FAST_READ32(vt + 0x18u) : 0u;

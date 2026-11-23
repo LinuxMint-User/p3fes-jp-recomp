@@ -498,6 +498,39 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 声音输出侧的两个候选入口：
+        // 0x513BF0 = SDR RPC 服务函数（sid 0x80000704，负责驱动 0x7842xx 那组回调）；
+        // 0x560F78 = 唯一带“音频类”命令（0x08/0x0D）的函数，但没有静态直接调用者。
+        // 探针只统计调用次数与前 12 次的参数，用来判断它们到底有没有被执行。
+        void movieSdrProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            const uint32_t a0 = getRegU32(ctx, 4);
+            const uint32_t a1 = getRegU32(ctx, 5);
+            const uint32_t a2 = getRegU32(ctx, 6);
+
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 12u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[sdr] n=" << std::dec << n
+                                       << " pc=0x" << std::hex << pc
+                                       << " a0=0x" << a0
+                                       << " a1=0x" << a1
+                                       << " a2=0x" << a2
+                                       << std::dec << std::endl);
+            }
+
+            if (pc == 0x560F78u)
+            {
+                sub_00560F78_0x560f78(rdram, ctx, runtime);
+            }
+            else
+            {
+                sub_00513BF0_0x513bf0(rdram, ctx, runtime);
+            }
+        }
+
         void installMovieAudioRingHooks(PS2Runtime *runtime)
         {
             static std::atomic<bool> s_installed{false};
@@ -515,6 +548,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                      runtime->replaceFunction(0x5570E0u, &movieSinkCallProbeHook);
             const bool outcbProbeOk = (std::getenv("PS2X_MOVIE_OUTCB_PROBE") != nullptr) &&
                                       runtime->replaceFunction(0x542110u, &movieOutCallbackProbeHook);
+            const bool sdrProbeOk = (std::getenv("PS2X_SDR_PROBE") != nullptr) &&
+                                    runtime->replaceFunction(0x513BF0u, &movieSdrProbeHook) &&
+                                    runtime->replaceFunction(0x560F78u, &movieSdrProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk
@@ -522,6 +558,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                         << " feeder=" << feederOk
                         << " sinkProbe=" << sinkProbeOk
                         << " outcbProbe=" << outcbProbeOk
+                        << " sdrProbe=" << sdrProbeOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
                         << " audioSrc=" << (movieAudioFromRing() ? "ring" : "pss")
                         << std::dec << std::endl);

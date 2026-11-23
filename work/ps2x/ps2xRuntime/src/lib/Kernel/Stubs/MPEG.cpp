@@ -136,7 +136,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                               << std::dec << std::endl);
                 return;
             }
-            RUNTIME_LOG("[ring] ev=" << std::dec << events << std::endl);
+            static const auto s_t0 = std::chrono::steady_clock::now();
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now() - s_t0).count();
+            RUNTIME_LOG("[ring] ev=" << std::dec << events << " t=" << elapsedMs << "ms" << std::endl);
             for (const auto &[key, value] : snapshot)
             {
                 RUNTIME_LOG("[ring-c] job=0x" << std::hex << std::get<0>(key) << std::dec

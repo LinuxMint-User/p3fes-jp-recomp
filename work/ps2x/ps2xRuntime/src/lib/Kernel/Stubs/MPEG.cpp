@@ -542,6 +542,29 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                                       << std::dec << std::endl);
                     }
                 }
+                // 补数据：句柄剩余量归 0 时，泵 0x542D30 负责把环里的 ADX 搬进句柄，
+                // 但它在 组+1==2 时不会被调用。宿主这里直接调一次（不改组状态）。
+                const uint32_t subp = FAST_READ32(obj + 8u);
+                if (subp >= 0x100000u && subp < 0x2000000u && FAST_READ32(subp + 0x10u) == 0u)
+                {
+                    const uint32_t g = FAST_READ32(obj + 0x7Cu);
+                    if (g >= 0x100000u && g < 0x2000000u)
+                    {
+                        R5900Context tmp = *ctx;
+                        tmp.pc = 0x542D30u;
+                        tmp.r[4] = _mm_set_epi64x(0, static_cast<int64_t>(g));
+                        sub_00542D30_0x542d30(rdram, &tmp, runtime);
+                        static std::atomic<uint32_t> s_refill{0u};
+                        const uint32_t fn = s_refill.fetch_add(1u);
+                        if (fn < 8u || (fn % 256u) == 0u)
+                        {
+                            RUNTIME_LOG("[drain-refill] n=" << std::dec << fn
+                                                            << " g1=0x" << std::hex << static_cast<uint32_t>(FAST_READ8(g + 1u))
+                                                            << " r=0x" << FAST_READ32(subp + 0x10u)
+                                                            << std::dec << std::endl);
+                        }
+                    }
+                }
                 // 再上电：状态停在 0 时没人叫它继续。
                 if (FAST_READ32(obj + 4u) == 0u)
                 {

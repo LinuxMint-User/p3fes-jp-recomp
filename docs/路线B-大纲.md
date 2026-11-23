@@ -2170,6 +2170,36 @@ guest 这段影片音频是一个纯变换：`ADX 字节 + 可推进量` 进，`
 - 主开关 `PS2X_MOVIE_SLOT_FEED=1`；`PS2X_MOVIE_AUDIO_FROM_RING=0` 可关掉宿主旁路，
   此时播放器只由 guest 解出的 PCM 驱动（A/B 用）。
 
+## 20.34 实测结论：guest 自持，喂食与宿主旁路都不必要（2026-11-23）
+
+按“先喂食、再关旁路、最后关记账”的顺序做了三组对照，结论全部推翻 §20.33 的假设。
+
+| 组 | 开关 | 结果 | 日志证据 |
+|---|---|---|---|
+| A | `SLOT_FEED=1` | 解码在跑、OP 正常 | `[slot-sum] calls=64 pcmNonZero=39`（**假象**，见下） |
+| B | `SLOT_FEED=1` + `AUDIO_FROM_RING=0` | 有声音、**音画略不同步（声音提前）** | `written=0`、`pcmNonZero=0` |
+| C | 只加 `AUDIO_FROM_RING=0` | 有声音、**音画同步**、完整放完、`exit 0` | `[slot-]` 行数 **0**；`[wpos]` 破 10 万次 |
+
+**三条结论**
+
+1. **出声的一直是 guest 自己**。B 组里宿主播放器一次都没收到 PCM（`written=0`），宿主旁路又是关的，
+   声音只能来自 guest 自己的 ADX→PCM→libsd 通路。§20.33 设想的“宿主取走 PCM 再交给 raylib”没有存在必要。
+2. **A 组的 `pcmNonZero` 是假象**。那轮没在解码前清空缓冲，读到的是残留数据；加上清零后立刻变 0。
+   由此反推：guest 并不往 `+0x20` 写，`v0` 也不是块数。
+3. **记账 hook 仍不可退休**。`SLOT_FEED=1` + `RING_PATCH=0` 复现冻结，说明 `+0x10` 补账与回滚抑制
+   是画面侧投递/领取环的必需品，与音频解码供给无关。
+
+**附带结论**：B 组声音提前、C 组同步——不同步是“宿主多了一条音频路径”造成的，C 组把这条路去掉后自然对齐。
+即音画同步问题不需要额外对齐代码，只需要不在宿主侧再放一遍音频。
+
+**待办**
+
+- 删除 slot feeder（`[slot-feed]/[slot-take]/[slot-ret]/[slot-sum]` 与 `PS2X_MOVIE_SLOT_FEED`），
+  它是无效路径，且每帧还会 memset/扫描 2KB。
+- 宿主 ADX 旁路（`movieAudioFromRing`/`feedMovieAdx`/`feedMoviePcm`）默认关掉，观察是否出现退化。
+- 保留 `+0x10` 补账与回滚抑制两个 hook，直到画面侧的记账有人接手。
+- 回到原有两个症状：OP 某点卡顿、播完不进标题。
+
 
 
 

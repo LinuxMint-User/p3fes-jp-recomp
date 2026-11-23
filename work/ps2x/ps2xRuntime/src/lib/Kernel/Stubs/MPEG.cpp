@@ -231,15 +231,15 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
-        // 影片音频数据源：默认改为从 guest 环的真实投递（mode1 拷贝）取 ADX 流，
-        // 宿主解码出声；PS2X_MOVIE_AUDIO_FROM_RING=0 回到旧的 PSS 解复用喂食。
-        // 注意不能用 A 侧领取窗口：A 侧额度被补账 hook 注入过，窗口里可能是陈数据。
+        // 影片音频是否由宿主旁路解码。默认关闭：guest 自己的 ADX→PCM→libsd 通路已经能
+        // 完整出声且音画同步（docs §20.34），宿主再放一遍只会多一条时钟、造成不同步。
+        // PS2X_MOVIE_AUDIO_FROM_RING=1 时打开，仅作对照或退路。
         bool movieAudioFromRing()
         {
             static const bool s_enabled = []
             {
                 const char *value = std::getenv("PS2X_MOVIE_AUDIO_FROM_RING");
-                return !(value != nullptr && value[0] == '0' && value[1] == '\0');
+                return (value != nullptr && value[0] == '1' && value[1] == '\0');
             }();
             return s_enabled;
         }
@@ -262,267 +262,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                    blockSize >= 0x10u && blockSize <= 0x40u &&
                    bits == 4u && channels >= 1u && channels <= 2u &&
                    rate >= 8000u && rate <= 48000u;
-        }
-
-        // ---- 实验：宿主给 guest 的 ADX 解码槽喂数据、取走 PCM（PS2X_MOVIE_SLOT_FEED=1）----
-        // 槽 0x79567C（槽表 0x795640 + 1×0x3C）由 0x54DA90(slot) 每帧驱动：
-        // a0=[+0x18] 压缩输入指针、a1=[+0x1C] 块数、a2=[+0x20] PCM 输出指针。
-        // 三个游标只读不回写（见 docs §20.33），EE 里没有供给者，所以由宿主每帧填。
-        constexpr uint32_t kMovieAdxSlotAddr = 0x79567Cu;
-        constexpr size_t kMovieAdxBlockBytes = 36u;          // 立体声：18 字节 × 2 声道
-        constexpr size_t kMovieAdxPcmBytesPerBlock = 128u;   // 32 帧 × 2 声道 × 2 字节
-
-        struct MovieSlotFeed
-        {
-            std::mutex mutex;
-            std::vector<uint8_t> pending; // 待喂的 ADX 数据（头已去掉）
-            size_t offset = 0u;
-            uint32_t adxBuf = 0u;
-            uint32_t pcmBuf = 0u;
-            // 每次影片音频投递清零；槽 hook 每次自增，用来在影片结束后自然失效。
-            std::atomic<uint32_t> freshness{0xFFFFFFFFu};
-            std::atomic<uint64_t> fedBlocks{0u};
-            std::atomic<uint64_t> takenBlocks{0u};
-        };
-
-        MovieSlotFeed g_movieSlotFeed;
-
-        bool movieSlotFeedEnabled()
-        {
-            static const bool s_enabled = []
-            {
-                const char *value = std::getenv("PS2X_MOVIE_SLOT_FEED");
-                return value != nullptr && value[0] == '1' && value[1] == '\0';
-            }();
-            return s_enabled;
-        }
-
-        size_t movieSlotPcmBytesPerBlock()
-        {
-            static const size_t s_bytes = []
-            {
-                const char *value = std::getenv("PS2X_MOVIE_SLOT_PCM_BPR");
-                const long parsed = (value != nullptr) ? std::strtol(value, nullptr, 0) : 0;
-                return parsed > 0 ? static_cast<size_t>(parsed) : kMovieAdxPcmBytesPerBlock;
-            }();
-            return s_bytes;
-        }
-
-        // 与宿主解码器共用同一份 ADX 字节：这里只追加到待喂队列。
-        void movieSlotQueueAppend(const uint8_t *data, size_t size)
-        {
-            if (!movieSlotFeedEnabled() || data == nullptr || size == 0u)
-            {
-                return;
-            }
-            // 流开头的 ADX 头对槽没用（槽的采样率/系数在分配时就初始化了），只喂块数据。
-            // PS2X_MOVIE_SLOT_HEADER=1 时连文件头一起喂，用于验证“是否因为缺头而不解码”。
-            static const bool s_skipHeader = []
-            {
-                const char *value = std::getenv("PS2X_MOVIE_SLOT_HEADER");
-                return !(value != nullptr && value[0] == '1' && value[1] == '\0');
-            }();
-            if (s_skipHeader && g_movieSlotFeed.pending.empty() && plausibleAdxHeader(data, size))
-            {
-                const size_t dataOffset = ((static_cast<size_t>(data[2]) << 8) | data[3]) + 4u;
-                if (dataOffset >= size)
-                {
-                    return;
-                }
-                data += dataOffset;
-                size -= dataOffset;
-            }
-            std::lock_guard<std::mutex> lock(g_movieSlotFeed.mutex);
-            MovieSlotFeed &st = g_movieSlotFeed;
-            st.freshness.store(0u, std::memory_order_relaxed);
-            st.pending.insert(st.pending.end(), data, data + size);
-            // 已消费的前缀定期压掉，避免队列无限增长。
-            if (st.offset > 0x8000u)
-            {
-                st.pending.erase(st.pending.begin(), st.pending.begin() + st.offset);
-                st.offset = 0u;
-            }
-            if (st.pending.size() > 0x40000u)
-            {
-                st.pending.erase(st.pending.begin(), st.pending.end() - 0x20000u);
-                st.offset = 0u;
-            }
-        }
-
-        void movieSlotFeedBefore(uint8_t *rdram, PS2Runtime *runtime, uint32_t slot)
-        {
-            if (FAST_READ32(slot + 0x10u) != 0u)
-            {
-                return; // 还有可解量，不喂
-            }
-            std::lock_guard<std::mutex> lock(g_movieSlotFeed.mutex);
-            MovieSlotFeed &st = g_movieSlotFeed;
-            if (st.offset > st.pending.size())
-            {
-                st.offset = 0u;
-            }
-            const size_t avail = st.pending.size() - st.offset;
-            if (avail < kMovieAdxBlockBytes)
-            {
-                return;
-            }
-            if (st.adxBuf == 0u || st.pcmBuf == 0u)
-            {
-                const uint32_t adx = runtime->guestMalloc(0x2000u, 64u);
-                const uint32_t pcm = runtime->guestMalloc(0x8000u, 64u);
-                if (adx == 0u || pcm == 0u)
-                {
-                    return;
-                }
-                st.adxBuf = adx;
-                st.pcmBuf = pcm;
-            }
-            size_t blocks = std::min(avail / kMovieAdxBlockBytes, 0x2000u / kMovieAdxBlockBytes);
-            if (blocks > 8u)
-            {
-                blocks = 8u; // 先按每帧一小段试探，观察 guest 自己的节奏
-            }
-            uint8_t *dst = getMemPtr(rdram, st.adxBuf);
-            if (dst == nullptr)
-            {
-                return;
-            }
-            std::memcpy(dst, st.pending.data() + st.offset, blocks * kMovieAdxBlockBytes);
-            st.offset += blocks * kMovieAdxBlockBytes;
-            // 清空 PCM 缓冲：解码后靠“最后一个非零采样”测出实际写入长度。
-            uint8_t *pcmdst = getMemPtr(rdram, st.pcmBuf);
-            if (pcmdst != nullptr)
-            {
-                std::memset(pcmdst, 0, 0xC00u);
-            }
-            st.fedBlocks.fetch_add(blocks);
-            FAST_WRITE32(slot + 0x18u, st.adxBuf);
-            FAST_WRITE32(slot + 0x1Cu, static_cast<uint32_t>(blocks));
-            FAST_WRITE32(slot + 0x20u, st.pcmBuf);
-            static std::atomic<uint32_t> s_logs{0u};
-            const uint32_t logIndex = s_logs.fetch_add(1u);
-            if (logIndex < 8u || (logIndex % 32u) == 0u)
-            {
-                RUNTIME_LOG("[slot-feed] slot=0x" << std::hex << slot
-                                                  << " n=" << std::dec << logIndex
-                                                  << " off=" << st.offset
-                                                  << " q0=" << static_cast<uint32_t>(st.pending[0u])
-                                                  << " blocks=" << std::dec << blocks
-                                                  << " queued=" << avail
-                                                  << " f0c=0x" << std::hex << FAST_READ32(slot + 0x0Cu)
-                                                  << " f14=0x" << FAST_READ32(slot + 0x14u)
-                                                  << " adx=0x" << st.adxBuf
-                                                  << " head="
-                                                  << static_cast<uint32_t>(dst[0]) << ","
-                                                  << static_cast<uint32_t>(dst[1]) << ","
-                                                  << static_cast<uint32_t>(dst[2]) << ","
-                                                  << static_cast<uint32_t>(dst[3])
-                                                  << " h12="
-                                                  << static_cast<uint32_t>(dst[0x12])
-                                                  << "," << static_cast<uint32_t>(dst[0x13])
-                                                  << " src="
-                                                  << static_cast<uint32_t>(st.pending[st.offset - blocks * kMovieAdxBlockBytes + 0u]) << ","
-                                                  << static_cast<uint32_t>(st.pending[st.offset - blocks * kMovieAdxBlockBytes + 1u]) << ","
-                                                  << static_cast<uint32_t>(st.pending[st.offset - blocks * kMovieAdxBlockBytes + 2u]) << ","
-                                                  << static_cast<uint32_t>(st.pending[st.offset - blocks * kMovieAdxBlockBytes + 3u])
-                                                  << " rd=" << FAST_READ32(st.adxBuf)
-                                                  << " pcm=0x" << st.pcmBuf
-                                                  << std::dec << std::endl);
-            }
-        }
-
-        void movieSlotDrainAfter(uint8_t *rdram, uint32_t slot, uint32_t blocks)
-        {
-            const uint32_t pcmAddr = FAST_READ32(slot + 0x20u);
-            const uint32_t expect = g_movieSlotFeed.pcmBuf;
-            const uint8_t *src = getMemPtr(rdram, pcmAddr);
-            // v0 恒为 0，不能用它当块数；改为测量 guest 实际写到缓冲末尾的长度。
-            // 缓冲在喂食前已清零，所以最后一个非零 16bit 采样的位置就是写入量。
-            size_t written = 0u;
-            if (src != nullptr && expect != 0u && pcmAddr == expect)
-            {
-                const size_t cap = 0xC00u;
-                for (size_t i = cap; i >= 2u; i -= 2u)
-                {
-                    if (src[i - 2u] != 0u || src[i - 1u] != 0u)
-                    {
-                        written = i;
-                        break;
-                    }
-                }
-                if (written != 0u)
-                {
-                    ps2x::movie_audio::feedPcm(reinterpret_cast<const int16_t *>(src),
-                                               written / 4u, 44100u, 2u);
-                }
-            }
-            if (written != 0u)
-            {
-                g_movieSlotFeed.takenBlocks.fetch_add(static_cast<uint32_t>(written / 64u));
-            }
-            // 消费掉块数，下一帧重新喂；否则会把同一段重复解一遍。
-            FAST_WRITE32(slot + 0x1Cu, 0u);
-            static std::atomic<uint32_t> s_logs{0u};
-            const uint32_t takeIndex = s_logs.fetch_add(1u);
-            if (takeIndex < 8u || (takeIndex % 64u) == 0u)
-            {
-                RUNTIME_LOG("[slot-take] slot=0x" << std::hex << slot
-                                                  << " n=" << std::dec << takeIndex
-                                                  << " v0blocks=" << blocks
-                                                  << " written=" << written
-                                                  << " pcm=0x" << std::hex << pcmAddr
-                                                  << std::dec << std::endl);
-            }
-        }
-
-        // 0x54DA90(slot)：每帧把 [slot+0x10] 重算成“可解块数”。
-        // 宿主在调用前补数据、调用后取 PCM；只对影片音频槽生效。
-        void movieSlotStepHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-        {
-            const bool freshEntry = (ctx->pc == 0x54DA90u);
-            const uint32_t slot = freshEntry ? getRegU32(ctx, 4) : 0u;
-            const bool ours = freshEntry && slot == kMovieAdxSlotAddr &&
-                              g_movieSlotFeed.freshness.load(std::memory_order_relaxed) < 3000u;
-            if (ours)
-            {
-                g_movieSlotFeed.freshness.fetch_add(1u, std::memory_order_relaxed);
-                movieSlotFeedBefore(rdram, runtime, slot);
-            }
-            sub_0054DA90_0x54da90(rdram, ctx, runtime);
-            if (ours)
-            {
-                static std::atomic<uint32_t> s_retLogs{0u};
-                static std::atomic<uint32_t> s_pcmNonZero{0u};
-                const uint32_t retIndex = s_retLogs.fetch_add(1u);
-                if (FAST_READ32(g_movieSlotFeed.pcmBuf) != 0u)
-                {
-                    s_pcmNonZero.fetch_add(1u);
-                }
-                if ((retIndex % 64u) == 63u)
-                {
-                    RUNTIME_LOG("[slot-sum] calls=" << std::dec << (retIndex + 1u)
-                                                    << " pcmNonZero=" << s_pcmNonZero.load()
-                                                    << " fed=" << g_movieSlotFeed.fedBlocks.load()
-                                                    << " taken=" << g_movieSlotFeed.takenBlocks.load()
-                                                    << std::endl);
-                }
-                if (retIndex < 8u)
-                {
-                    RUNTIME_LOG("[slot-ret] slot=0x" << std::hex << slot
-                                                     << " n=" << std::dec << retIndex
-                                                     << " v0=0x" << getRegU32(ctx, 2)
-                                                     << " f0c=0x" << FAST_READ32(slot + 0x0Cu)
-                                                     << " f10=0x" << FAST_READ32(slot + 0x10u)
-                                                     << " f14=0x" << FAST_READ32(slot + 0x14u)
-                                                     << " f18=0x" << FAST_READ32(slot + 0x18u)
-                                                     << " f1c=0x" << FAST_READ32(slot + 0x1Cu)
-                                                     << " f24=0x" << FAST_READ32(slot + 0x24u)
-                                                     << " p0=0x" << FAST_READ32(g_movieSlotFeed.pcmBuf)
-                                                     << " p4=0x" << FAST_READ32(g_movieSlotFeed.pcmBuf + 0x100u)
-                                                     << std::dec << std::endl);
-                }
-                movieSlotDrainAfter(rdram, slot, getRegU32(ctx, 2));
-            }
         }
 
         // 从环里取出 [src, src+len) 这段刚投递的数据，跳过流开头的非 ADX
@@ -601,7 +340,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 {
                     ps2x::movie_audio::feed(0x7Au, s_window.data() + headerAt, s_window.size() - headerAt);
                 }
-                movieSlotQueueAppend(s_window.data() + headerAt, s_window.size() - headerAt);
                 return;
             }
             if (s_headerSeen)
@@ -610,7 +348,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 {
                     ps2x::movie_audio::feed(0x7Au, s_window.data(), s_window.size());
                 }
-                movieSlotQueueAppend(s_window.data(), s_window.size());
                 return;
             }
             // 头可能被切在两窗之间：先攒着，等找到完整 ADX 头再开始喂。
@@ -624,7 +361,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     {
                         ps2x::movie_audio::feed(0x7Au, s_prefix.data() + i, s_prefix.size() - i);
                     }
-                    movieSlotQueueAppend(s_prefix.data() + i, s_prefix.size() - i);
                     s_prefix.clear();
                     return;
                 }
@@ -651,8 +387,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (freshEntry)
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpPublish, static_cast<int>(mode), len);
-                if (isAudio && mode == 1u && len != 0u &&
-                    (movieAudioFromRing() || movieSlotFeedEnabled()))
+                if (isAudio && mode == 1u && len != 0u && movieAudioFromRing())
                 {
                     // 延迟读验证：投递返回后立刻读上一次的窗口，看零字节是否后来才被填上。
                     static uint32_t s_lastSrc = 0u;
@@ -1370,8 +1105,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const bool submitOk = runtime->replaceFunction(0x5632E0u, &movieAudioRingSubmitHook);
             const bool releaseOk = runtime->replaceFunction(0x5636A0u, &movieAudioRingReleaseHook);
             const bool publishOk = runtime->replaceFunction(0x5634D0u, &movieRingPublishHook);
-            const bool slotFeedOk = movieSlotFeedEnabled() &&
-                                    runtime->replaceFunction(0x54DA90u, &movieSlotStepHook);
             const bool feederOk = (std::getenv("PS2X_MOVIE_FEEDER_PROBE") != nullptr) &&
                                   runtime->replaceFunction(0x567308u, &movieFeederProbeHook);
             const bool sinkProbeOk = (std::getenv("PS2X_MOVIE_SINK_PROBE") != nullptr) &&
@@ -1406,7 +1139,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                         << " outcbProbe=" << outcbProbeOk
                         << " sdrProbe=" << sdrProbeOk
                         << " streamProbe=" << streamProbeOk
-                        << " slotFeed=" << slotFeedOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
                         << " audioSrc=" << (movieAudioFromRing() ? "ring" : "pss")
                         << std::dec << std::endl);

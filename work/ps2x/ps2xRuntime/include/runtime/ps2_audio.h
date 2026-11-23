@@ -32,8 +32,6 @@ public:
     // 只取第一条音频流，直到 reset() 为止。
     void feedMovieAdx(uint8_t streamId, const uint8_t *data, size_t size);
     void resetMovieAdx();
-    // guest 自解链产出的 PCM 直接入队播放（实验：宿主只搬两端）。
-    void feedMoviePcm(const int16_t *pcm, size_t frames, uint32_t sampleRate, uint32_t channels);
 
     // 光盘流里的 BGM（bgm.cvm 中的 ADX）：整首压缩数据驻留内存，由音频回调按需解码。
     void startBgmAdx(const char *key, uint64_t fileOffset, std::vector<uint8_t> &&adxBytes);
@@ -69,8 +67,6 @@ namespace ps2x
     {
         void feed(uint8_t streamId, const uint8_t *data, size_t size);
         void reset();
-        // guest 已解好的 PCM（16 bit，交错）。
-        void feedPcm(const int16_t *pcm, size_t frames, uint32_t sampleRate, uint32_t channels);
     }
 
     namespace bgm_audio

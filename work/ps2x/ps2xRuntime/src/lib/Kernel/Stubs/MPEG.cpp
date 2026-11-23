@@ -388,9 +388,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             FAST_WRITE32(slot + 0x1Cu, static_cast<uint32_t>(blocks));
             FAST_WRITE32(slot + 0x20u, st.pcmBuf);
             static std::atomic<uint32_t> s_logs{0u};
-            if (s_logs.fetch_add(1u) < 8u)
+            const uint32_t logIndex = s_logs.fetch_add(1u);
+            if (logIndex < 8u || (logIndex % 32u) == 0u)
             {
                 RUNTIME_LOG("[slot-feed] slot=0x" << std::hex << slot
+                                                  << " n=" << std::dec << logIndex
+                                                  << " off=" << st.offset
+                                                  << " q0=" << static_cast<uint32_t>(st.pending[0u])
                                                   << " blocks=" << std::dec << blocks
                                                   << " queued=" << avail
                                                   << " f0c=0x" << std::hex << FAST_READ32(slot + 0x0Cu)

@@ -520,6 +520,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 RUNTIME_LOG("[outstep] n=" << std::dec << n
                                            << " obj=0x" << std::hex << obj
                                            << " f4=0x" << (valid ? FAST_READ32(obj + 4u) : 0u)
+                                           << " f0=0x" << (valid ? FAST_READ32(obj + 0u) : 0u)
+                                           << " f8=0x" << (valid ? FAST_READ32(obj + 8u) : 0u)
+                                           << " f80=0x" << (valid ? FAST_READ32(obj + 0x80u) : 0u)
+                                           << " f84=0x" << (valid ? FAST_READ32(obj + 0x84u) : 0u)
                                            << " fmt=0x" << (valid ? FAST_READ32(obj + 0xCu) : 0u)
                                            << " rate=" << std::dec << (valid ? FAST_READ32(obj + 0x14u) : 0u)
                                            << " st=0x" << std::hex << (valid ? FAST_READ16(obj + 0x98u) : 0u)

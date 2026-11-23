@@ -401,6 +401,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                                   << static_cast<uint32_t>(dst[1]) << ","
                                                   << static_cast<uint32_t>(dst[2]) << ","
                                                   << static_cast<uint32_t>(dst[3])
+                                                  << " h12="
+                                                  << static_cast<uint32_t>(dst[0x12])
+                                                  << "," << static_cast<uint32_t>(dst[0x13])
                                                   << " src="
                                                   << static_cast<uint32_t>(st.pending[st.offset - blocks * kMovieAdxBlockBytes + 0u]) << ","
                                                   << static_cast<uint32_t>(st.pending[st.offset - blocks * kMovieAdxBlockBytes + 1u]) << ","

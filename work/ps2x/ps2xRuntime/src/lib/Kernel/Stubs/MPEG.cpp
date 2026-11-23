@@ -470,9 +470,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (ours)
             {
                 static std::atomic<uint32_t> s_retLogs{0u};
-                if (s_retLogs.fetch_add(1u) < 16u)
+                const uint32_t retIndex = s_retLogs.fetch_add(1u);
+                if (retIndex < 8u || (retIndex % 64u) == 0u)
                 {
                     RUNTIME_LOG("[slot-ret] slot=0x" << std::hex << slot
+                                                     << " n=" << std::dec << retIndex
                                                      << " v0=0x" << getRegU32(ctx, 2)
                                                      << " f0c=0x" << FAST_READ32(slot + 0x0Cu)
                                                      << " f10=0x" << FAST_READ32(slot + 0x10u)

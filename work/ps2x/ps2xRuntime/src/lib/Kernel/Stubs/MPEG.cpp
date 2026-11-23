@@ -173,7 +173,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t ring = freshEntry ? getRegU32(ctx, 4) : 0u;
             const uint32_t side = freshEntry ? getRegU32(ctx, 5) : 0u;
             const bool isAudio = freshEntry && (ring == kMovieAudioRingAddr);
-            const uint32_t oldWp = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
 
             sub_005632E0_0x5632e0(rdram, ctx, runtime);
 
@@ -193,20 +192,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     }
                 }
             }
-            if (!isAudio || !movieRingPatchEnabled())
-            {
-                return;
-            }
-            const uint32_t size = FAST_READ32(ring + 0x20u);
-            const uint32_t newWp = FAST_READ32(ring + 0x18u);
-            if (size == 0u || newWp == oldWp)
-            {
-                return;
-            }
-            const uint32_t produced = (newWp > oldWp) ? (newWp - oldWp) : (size - oldWp + newWp);
-            const uint32_t available = FAST_READ32(ring + 0x10u);
-            const uint32_t toppedUp = available + produced;
-            FAST_WRITE32(ring + 0x10u, toppedUp > size ? size : toppedUp);
         }
 
         // 音频槽在释放路径上不再回退写指针（原 0x56380C 的临时补丁）。
@@ -387,6 +372,17 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (freshEntry)
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpPublish, static_cast<int>(mode), len);
+                if (isAudio && mode == 1u && len != 0u && movieRingPatchEnabled())
+                {
+                    // 协议：mode1 投递只加 B 侧（+0x0C）。A 侧可读量（+0x10）本应由 mode0
+                    // 投递来加，但 guest 从不发 mode0（实测 [ring-c] 里没有 side=0 的 publish），
+                    // 于是 A 侧领取只减不加，最终归零、泵停住。这里替它补上 A 侧投递。
+                    const uint32_t ringSize = FAST_READ32(ring + 0x20u);
+                    const uint32_t avail = FAST_READ32(ring + 0x10u);
+                    const uint32_t total = avail + len;
+                    FAST_WRITE32(ring + 0x10u, (ringSize != 0u && total > ringSize) ? ringSize : total);
+                    FAST_WRITE32(ring + 0x2Cu, FAST_READ32(ring + 0x2Cu) + len);
+                }
                 if (isAudio && mode == 1u && len != 0u && movieAudioFromRing())
                 {
                     // 延迟读验证：投递返回后立刻读上一次的窗口，看零字节是否后来才被填上。

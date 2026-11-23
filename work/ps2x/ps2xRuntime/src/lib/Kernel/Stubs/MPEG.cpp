@@ -511,8 +511,20 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t stream = FAST_READ32(groupAddr + 4u);
             const uint32_t rate = (stream >= 0x100000u && stream < 0x2000000u) ? FAST_READ32(stream + 0x14u) : 0u;
             const uint32_t fmt = (stream >= 0x100000u && stream < 0x2000000u) ? FAST_READ32(stream + 0xCu) : 0u;
+            const uint32_t arg0 = getRegU32(ctx, 4);
+            const uint32_t arg1 = getRegU32(ctx, 5);
+            const uint32_t arg2 = getRegU32(ctx, 6);
+            const uint32_t s0 = FAST_READ32(arg0 + 0u);
+            const uint32_t s4 = FAST_READ32(arg0 + 4u);
 
             sub_00542D30_0x542d30(rdram, ctx, runtime);
+
+            const uint8_t pumpAfter = FAST_READ8(groupAddr + 1u);
+            const uint32_t acceptedAfter = FAST_READ32(groupAddr + 0x98u);
+            const uint32_t streamAfter = FAST_READ32(groupAddr + 4u);
+            const uint32_t rateAfter = (streamAfter >= 0x100000u && streamAfter < 0x2000000u)
+                                           ? FAST_READ32(streamAfter + 0x14u)
+                                           : 0u;
 
             if (!freshEntry)
             {
@@ -524,12 +536,20 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 RUNTIME_LOG("[stream] n=" << std::dec << n
                                           << " active=" << static_cast<int>(active)
-                                          << " pump=" << static_cast<int>(pumpResult)
+                                          << " pumpBefore=" << static_cast<int>(pumpResult)
+                                          << " pumpAfter=" << static_cast<int>(pumpAfter)
                                           << " hdr=" << static_cast<int>(hdrCopied)
-                                          << " accepted=0x" << std::hex << accepted
-                                          << " stream=0x" << stream
-                                          << " rate=" << std::dec << rate
+                                          << " accBefore=0x" << std::hex << accepted
+                                          << " accAfter=0x" << acceptedAfter
+                                          << " stream=0x" << streamAfter
+                                          << " rateBefore=" << std::dec << rate
+                                          << " rateAfter=" << rateAfter
                                           << " fmt=0x" << std::hex << fmt
+                                          << " a0=0x" << arg0
+                                          << " a1=0x" << arg1
+                                          << " a2=0x" << arg2
+                                          << " obj0=0x" << s0
+                                          << " obj4=0x" << s4
                                           << std::dec << std::endl);
             }
         }

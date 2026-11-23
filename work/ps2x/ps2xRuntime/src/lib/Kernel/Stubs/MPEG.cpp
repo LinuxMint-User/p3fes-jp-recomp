@@ -556,23 +556,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                                      << std::dec << std::endl);
                     }
                 }
-                // 泵 ack：组状态停在 2（“有数据待处理”）时，泵 0x542D30 再也不会被调用，
-                // 于是 ADX 句柄补不上数据（[ [obj+8]+0x10 ] 归 0）。这里退回 1 让泵重新跑。
-                const uint32_t group = FAST_READ32(obj + 0x7Cu);
-                if (group >= 0x100000u && group < 0x2000000u && FAST_READ8(group + 1u) == 2u)
-                {
-                    FAST_WRITE8(group + 1u, 1u);
-                    static std::atomic<uint32_t> s_poke{0u};
-                    const uint32_t pn = s_poke.fetch_add(1u);
-                    if (pn < 8u || (pn % 256u) == 0u)
-                    {
-                        RUNTIME_LOG("[drain-poke] n=" << std::dec << pn
-                                                     << " group=0x" << std::hex << group
-                                                     << " g1=0x" << static_cast<uint32_t>(FAST_READ8(group + 1u))
-                                                     << " acc=0x" << FAST_READ32(group + 0x98u)
-                                                     << std::dec << std::endl);
-                    }
-                }
             }
 
             {

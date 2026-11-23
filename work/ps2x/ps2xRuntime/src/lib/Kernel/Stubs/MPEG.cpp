@@ -180,6 +180,18 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (freshEntry)
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpClaim, static_cast<int>(side), getRegU32(ctx, 2));
+                // 定位“谁在领音频环”：打印调用者的返回地址，前 8 次。
+                if (isAudio && side == 0u)
+                {
+                    static std::atomic<uint32_t> s_ra{0u};
+                    if (s_ra.fetch_add(1u) < 8u)
+                    {
+                        RUNTIME_LOG("[claim-ra] ra=0x" << std::hex << getRegU32(ctx, 31)
+                                                      << " tid=" << std::dec
+                                                      << (runtime != nullptr ? runtime->eeScheduler().currentThreadId() : 0)
+                                                      << " len=" << getRegU32(ctx, 2) << std::endl);
+                    }
+                }
             }
             if (!isAudio || !movieRingPatchEnabled())
             {

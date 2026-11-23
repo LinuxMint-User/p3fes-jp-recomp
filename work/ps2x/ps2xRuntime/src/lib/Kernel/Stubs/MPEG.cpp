@@ -524,6 +524,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                            << " f8=0x" << (valid ? FAST_READ32(obj + 8u) : 0u)
                                            << " f80=0x" << (valid ? FAST_READ32(obj + 0x80u) : 0u)
                                            << " f84=0x" << (valid ? FAST_READ32(obj + 0x84u) : 0u)
+                                           << " f88=0x" << (valid ? FAST_READ32(obj + 0x88u) : 0u)
+                                           << " f8c=0x" << (valid ? FAST_READ32(obj + 0x8Cu) : 0u)
                                            << " fmt=0x" << (valid ? FAST_READ32(obj + 0xCu) : 0u)
                                            << " rate=" << std::dec << (valid ? FAST_READ32(obj + 0x14u) : 0u)
                                            << " st=0x" << std::hex << (valid ? FAST_READ16(obj + 0x98u) : 0u)
@@ -537,11 +539,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
-        // 0x538FF0(obj, cb, buf) 是唯一同时写 [obj+0xFC]/[obj+0x100] 的函数，
-        // 即“把 PCM 输出回调与缓冲绑定到流对象”。只在流状态 [obj+4]==3 时由 0x5434C0 调用。
+        // 0x538FF8(obj, cb, buf) 是真正把 [obj+0xFC]=cb、[obj+0x100]=buf 写进去的入口
+        // （0x538FF0 本体只是 getter）。它由 0x5434C0 在流状态 [obj+4]==3 时调用。
         void movieStreamBindProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            const bool freshEntry = (ctx->pc == 0x538FF0u);
+            const bool freshEntry = (ctx->pc == 0x538FF8u);
             const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
             const uint32_t cb = freshEntry ? getRegU32(ctx, 5) : 0u;
             const uint32_t buf = freshEntry ? getRegU32(ctx, 6) : 0u;
@@ -561,6 +563,33 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                         << " cb=0x" << cb
                                         << " buf=0x" << buf
                                         << std::dec << std::endl);
+            }
+        }
+
+        // 0x538438(obj, ?, bytes)：流对象的“已消费字节”推进回调（[obj+0x88]/[obj+0x8C] += bytes）。
+        // 它挂在 [obj+0x80] 上，只有 0x539978 在 [obj+0x98]==2 时才 jalr 进来。
+        void movieCursorAdvanceProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x538438u);
+            const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t bytes = freshEntry ? getRegU32(ctx, 6) : 0u;
+
+            sub_00538438_0x538438(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_calls{0u};
+            const uint32_t n = s_calls.fetch_add(1u);
+            if (n < 12u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[cursor] n=" << std::dec << n
+                                          << " obj=0x" << std::hex << obj
+                                          << " bytes=0x" << bytes
+                                          << " f88=0x" << FAST_READ32(obj + 0x88u)
+                                          << " f8c=0x" << FAST_READ32(obj + 0x8Cu)
+                                          << std::dec << std::endl);
             }
         }
 
@@ -729,7 +758,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x543B00u, &movieGroupIterProbeHook) &&
                                        runtime->replaceFunction(0x54AAA0u, &movieGroupEntryProbeHook) &&
                                        runtime->replaceFunction(0x5395B0u, &movieStreamOutProbeHook) &&
-                                       runtime->replaceFunction(0x538FF0u, &movieStreamBindProbeHook);
+                                       (runtime->replaceFunction(0x538FF0u, &movieStreamBindProbeHook) |
+                                        runtime->replaceFunction(0x538FF8u, &movieStreamBindProbeHook)) &&
+                                       runtime->replaceFunction(0x538438u, &movieCursorAdvanceProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk

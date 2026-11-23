@@ -521,9 +521,34 @@ static inline void Ps2WatchMovieOutCallbackSlot(uint32_t addr, uint64_t value)
     }
 }
 
+// PS2X_SPU2_WATCH=1：监视 EE 侧对 SPU2 寄存器窗口 (0x1F801C00..0x1F801E00) 的写入。
+// 用来判断 guest 是否绕过 RPC 直接驱动 SPU2（若有，就是可接管的硬件边界）。
+static inline void Ps2WatchSpu2Registers(uint32_t addr, uint64_t value)
+{
+    static const bool s_enabled = (std::getenv("PS2X_SPU2_WATCH") != nullptr);
+    if (!s_enabled)
+    {
+        return;
+    }
+    if (addr < 0x1F801C00u || addr >= 0x1F801E00u)
+    {
+        return;
+    }
+    static std::atomic<uint32_t> s_writes{0u};
+    const uint32_t n = s_writes.fetch_add(1u);
+    if (n < 16u)
+    {
+        RUNTIME_LOG("[spu2-w] n=" << std::dec << n
+                                  << " addr=0x" << std::hex << addr
+                                  << " val=0x" << value
+                                  << std::dec << std::endl);
+    }
+}
+
 static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
 {
     Ps2WatchMovieOutCallbackSlot(addr, value);
+    Ps2WatchSpu2Registers(addr, value);
     const uint32_t offset = addr & PS2_RAM_MASK;
     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
     {

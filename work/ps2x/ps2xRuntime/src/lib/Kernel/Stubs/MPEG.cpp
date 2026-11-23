@@ -353,6 +353,54 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // PS2X_MOVIE_FEEDER_PROBE=1：只读观察喂入器（0x567308，虚槽 0x56D588 的实际实现）。
+        // 用来确认 guest 交出来的数据是 ADX 码流、PCM，还是 SPU ADPCM。
+        void movieFeederProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x567308u);
+            uint32_t obj = 0u;
+            uint32_t ptr = 0u;
+            uint32_t len = 0u;
+            if (freshEntry)
+            {
+                obj = getRegU32(ctx, 4);
+                ptr = getRegU32(ctx, 5);
+                len = getRegU32(ctx, 6);
+            }
+
+            sub_00567088_0x567088(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u);
+            if (n >= 8u)
+            {
+                return;
+            }
+            char bytes[3u * 24u + 1u] = {};
+            const uint32_t capped = len < 24u ? len : 24u;
+            if (const uint8_t *p = getMemPtr(rdram, ptr))
+            {
+                for (uint32_t i = 0u; i < capped; ++i)
+                {
+                    std::snprintf(bytes + i * 3u, 4u, "%02x ", p[i]);
+                }
+            }
+            RUNTIME_LOG("[feeder] n=" << std::dec << n
+                                      << " obj=0x" << std::hex << obj
+                                      << " cfg=0x" << (obj != 0u ? FAST_READ32(obj + 0x8u) : 0u)
+                                      << " base=0x" << (obj != 0u ? FAST_READ32(obj + 0x10u) : 0u)
+                                      << " f14=0x" << (obj != 0u ? FAST_READ32(obj + 0x14u) : 0u)
+                                      << " f18=0x" << (obj != 0u ? FAST_READ32(obj + 0x18u) : 0u)
+                                      << " ptr=0x" << ptr
+                                      << std::dec << " len=" << len
+                                      << " ret=" << static_cast<int32_t>(getRegU32(ctx, 2))
+                                      << " bytes=" << bytes << std::endl);
+        }
+
         void installMovieAudioRingHooks(PS2Runtime *runtime)
         {
             static std::atomic<bool> s_installed{false};
@@ -364,10 +412,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const bool submitOk = runtime->replaceFunction(0x5632E0u, &movieAudioRingSubmitHook);
             const bool releaseOk = runtime->replaceFunction(0x5636A0u, &movieAudioRingReleaseHook);
             const bool publishOk = runtime->replaceFunction(0x5634D0u, &movieRingPublishHook);
+            const bool feederOk = (std::getenv("PS2X_MOVIE_FEEDER_PROBE") != nullptr) &&
+                                  runtime->replaceFunction(0x567308u, &movieFeederProbeHook);
             RUNTIME_LOG("[ring-hook] audio=0x" << std::hex << kMovieAudioRingAddr
                         << " claim=" << submitOk
                         << " publish=" << publishOk
                         << " rollback=" << releaseOk
+                        << " feeder=" << feederOk
                         << " patch=" << (movieRingPatchEnabled() ? 1 : 0)
                         << " audioSrc=" << (movieAudioFromRing() ? "ring" : "pss")
                         << std::dec << std::endl);

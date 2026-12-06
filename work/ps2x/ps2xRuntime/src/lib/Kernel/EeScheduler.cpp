@@ -1639,6 +1639,15 @@ int EeScheduler::currentThreadId() const noexcept
     return m_currentThreadId;
 }
 
+uint64_t EeScheduler::dispatchCount(int id) const noexcept
+{
+    if (id < 0 || id >= 256)
+    {
+        return 0u;
+    }
+    return m_dispatchCounts[static_cast<size_t>(id)].load(std::memory_order_relaxed);
+}
+
 R5900Context *EeScheduler::currentContext()
 {
     GuestThread *self = currentThread();
@@ -1832,6 +1841,10 @@ void EeScheduler::makeRunning(GuestThread &item)
     noteBlockWaitEnd(item.id);
     item.status = EeThreadStatus::Running;
     m_currentThreadId = item.id;
+    if (item.id >= 0 && item.id < 256)
+    {
+        m_dispatchCounts[static_cast<size_t>(item.id)].fetch_add(1u, std::memory_order_relaxed);
+    }
     renewTimeSlice();
 }
 

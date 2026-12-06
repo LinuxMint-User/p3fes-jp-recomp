@@ -353,6 +353,8 @@ public:
     [[nodiscard]] GuestThread *currentThread();
     [[nodiscard]] const GuestThread *currentThread() const;
     [[nodiscard]] int currentThreadId() const noexcept;
+    // 诊断用：该线程被实际调度（进入 Running）的累计次数。只读计数器，不参与调度决策。
+    [[nodiscard]] uint64_t dispatchCount(int id) const noexcept;
     [[nodiscard]] R5900Context *currentContext();
     [[nodiscard]] uint8_t *rdram() const noexcept;
 
@@ -453,6 +455,8 @@ private:
     std::unordered_map<uint64_t, uint32_t> m_invocationStackTops;
     uint32_t m_lastExecutionSp = 0u;
     std::atomic<uint64_t> m_nextDeadlineCycle{0};
+    // 调度计数（诊断）：下标为线程 id 的低 8 位。
+    std::array<std::atomic<uint64_t>, 256> m_dispatchCounts{};
 
     mutable std::mutex m_snapshotMutex;
     EeKernelSnapshot m_snapshot;

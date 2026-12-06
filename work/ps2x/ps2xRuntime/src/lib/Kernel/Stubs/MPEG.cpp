@@ -935,9 +935,122 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        << " hz=" << cfg.snapHz << std::endl);
         }
 
-        void movieTraceTick(uint8_t *rdram)
+        // 0x592880 = SJ 影片每帧步进（GetPicture 的唯一调用者）。
+        // 它先调 0x592B38 做前置检查：[[obj+0x1FC0]+0x168] 为 0 且 0x594618()==0 时，
+        // 整帧提前返回、不取图。这里只观察入口处的对象状态，用来判断卡住时该全局字段
+        // 是否为空（B/C 卡住 vs D 正常 的对照）。
+        void movieStepProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x592880u);
+            const uint32_t obj = getRegU32(ctx, 4);
+            sub_00592880_0x592880(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            static uint32_t s_n = 0u;
+            const uint32_t n = s_n++;
+            uint32_t s0 = 0u;
+            uint32_t f168 = 0u;
+            if (obj >= 0x100000u && obj < 0x2000000u)
+            {
+                s0 = FAST_READ32(obj + 0x1FC0u);
+                if (s0 >= 0x100000u && s0 < 0x2000000u)
+                {
+                    f168 = FAST_READ32(s0 + 0x168u);
+                }
+            }
+            static uint32_t s_last = 0xFFFFFFFFu;
+            if (f168 != s_last || (n % 60u) == 0u)
+            {
+                s_last = f168;
+                RUNTIME_LOG("[mstep] n=" << std::dec << n
+                                          << " obj=0x" << std::hex << obj
+                                          << " s0=0x" << s0
+                                          << " f168=0x" << f168
+                                          << std::dec << std::endl);
+            }
+        }
+
+        // 0x594618 = 0x592B38 里“数据是否就绪”的辅助检查。
+        // 0x592B38 的提前返回条件是 [[obj+0x1FC0]+0x168]==0 且本函数返回 0；
+        // 实测 f168 在 B（卡）和 D（正常）都是 0，所以判别量落在这个返回值上。
+        void movieReadyCheckProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x594618u);
+            const uint32_t a0 = getRegU32(ctx, 4);
+            sub_00594618_0x594618(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            const uint32_t ret = getRegU32(ctx, 2);
+            static uint32_t s_n = 0u;
+            const uint32_t n = s_n++;
+            static uint32_t s_last = 0xFFFFFFFFu;
+            if (ret != s_last || (n % 60u) == 0u)
+            {
+                s_last = ret;
+                RUNTIME_LOG("[mready] n=" << std::dec << n
+                                           << " a0=0x" << std::hex << a0
+                                           << " ret=0x" << ret << std::dec << std::endl);
+            }
+        }
+
+        // 卡住诊断：定期打印内核快照（线程在等什么、哪个信号量有等待者）。
+        // 只读，不改变 guest。由 0x5395B0 的既有 hook 驱动（该 hook 在影片卡住时仍每帧触发）。
+        void movieTraceDumpKernel(PS2Runtime *runtime, int64_t t)
+        {
+            if (runtime == nullptr)
+            {
+                return;
+            }
+            static int64_t s_last = -100000;
+            if (t - s_last < 2000)
+            {
+                return;
+            }
+            s_last = t;
+            const EeKernelSnapshot ks = runtime->eeScheduler().snapshot();
+            std::ostringstream ss;
+            ss << "[kst] t=" << t << "ms run=" << ks.runningThreadId;
+            for (const EeThreadSnapshot &th : ks.threads)
+            {
+                if (th.status == EeThreadStatus::Dormant)
+                {
+                    continue;
+                }
+                ss << "\n  [kst-t] id=" << th.id
+                   << " st=" << static_cast<int>(th.status)
+                   << " wait=" << static_cast<int>(th.waitReason)
+                   << " wid=" << th.waitId
+                   << " d=" << runtime->eeScheduler().dispatchCount(th.id)
+                   << " pc=0x" << std::hex << th.pc
+                   << " ra=0x" << th.ra << std::dec;
+            }
+            for (const EeSemaphoreSnapshot &sem : ks.semaphores)
+            {
+                if (sem.waiters == 0u)
+                {
+                    continue;
+                }
+                ss << "\n  [kst-s] id=" << sem.id
+                   << " cnt=" << sem.count << "/" << sem.maxCount
+                   << " waiters=" << sem.waiters;
+            }
+            ss << std::endl;
+            RUNTIME_LOG(ss.str());
+        }
+
+        void movieTraceTick(uint8_t *rdram, PS2Runtime *runtime)
         {
             const MovieTraceConfig &cfg = movieTraceConfig();
+            {
+                const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch()).count();
+                static const int64_t s_kst0 = nowMs;
+                movieTraceDumpKernel(runtime, nowMs - s_kst0);
+            }
             if (cfg.sampleAddrs.empty() && cfg.regions.empty())
             {
                 return;
@@ -1012,7 +1125,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
 
             // 通用采样/快照：复用本 hook（PS2X_STREAM_PROBE 已安装），不新增 hook。
-            movieTraceTick(rdram);
+            movieTraceTick(rdram, runtime);
 
             // 实验：宿主扮演 IOP 消费端——每帧若流对象停在状态 0（没人叫它继续），
             // 就调一次 0x538F48 把阶段置回 1，观察 guest 能否持续解块。
@@ -2284,7 +2397,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x538F60u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x539760u, &movieState2ProbeHook) &&
                                        runtime->replaceFunction(0x539B18u, &movieState2ProbeHook) &&
-                                       runtime->replaceFunction(0x543038u, &moviePosUpdateProbeHook);
+                                       runtime->replaceFunction(0x543038u, &moviePosUpdateProbeHook) &&
+                                       runtime->replaceFunction(0x592880u, &movieStepProbeHook) &&
+                                       runtime->replaceFunction(0x594618u, &movieReadyCheckProbeHook);
             (void)movieTraceEnabled();
             RUNTIME_LOG("[ring-hook] audioSlots=slot4(0x7AE860)|slot5(0x7AE8A0)"
                         << " claim=" << submitOk
@@ -5164,6 +5279,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                             << " failed=" << pb.decoderFailed
                             << " eof=" << g_mpeg_stub_state.currentCdStreamEofSeen
                             << " pssBuf=" << pb.pssBuffer.size()
+                            << " tid=" << runtime->eeScheduler().currentThreadId()
+                            << " ra=0x" << std::hex << getRegU32(ctx, 31)
                             << std::endl);
             }
         }

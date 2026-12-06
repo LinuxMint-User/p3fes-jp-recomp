@@ -1019,20 +1019,16 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             // 只做“取走 + 重新上电”的验证，不出声。PS2X_MOVIE_PCM_DRAIN=1 开启。
             if (s_pcmDrain && obj >= 0x100000u && obj < 0x2000000u)
             {
-                // 宿主扮演 IOP 消费端（docs §20.37）：把 [obj+0x5C] 里已产出的 PCM 取走，
-                // 读位置推到写位置；写位置到 0x4000 时两者同时回卷一圈恢复可用空间。
+                // 只观察产出，不改 +0x88/+0x8C（docs §20.39：真机 +0x88 是累计帧数，
+                // “0x4000 回卷”模型已被真机存档否定；回卷会把累计值弄坏）。
+                // 本轮要验证的是“状态停在 0 时重上电，能否继续解”。
                 const uint32_t produced = FAST_READ32(obj + 0x88u);
-                const uint32_t consumed = FAST_READ32(obj + 0x8Cu);
-                if (produced > consumed)
+                static std::map<uint32_t, uint32_t> s_lastProduced;
+                if (produced != s_lastProduced[obj])
                 {
-                    const uint32_t frames = produced - consumed;
-                    uint32_t w = produced;
-                    if (w >= 0x4000u)
-                    {
-                        w -= 0x4000u;
-                    }
-                    FAST_WRITE32(obj + 0x88u, w);
-                    FAST_WRITE32(obj + 0x8Cu, w);
+                    s_lastProduced[obj] = produced;
+                    const uint32_t consumed = FAST_READ32(obj + 0x8Cu);
+                    const uint32_t frames = produced > consumed ? (produced - consumed) : 0u;
                     const uint32_t pcmPtr = FAST_READ32(obj + 0x5Cu);
                     const uint8_t *pcm = getMemPtr(rdram, pcmPtr);
                     uint32_t s0 = 0u;
@@ -1105,8 +1101,15 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                     }
                 }
                 // 再上电：状态停在 0 时没人叫它继续。
-                if (FAST_READ32(obj + 4u) == 0u)
+                // 只在“确实有输入窗口”且状态空闲时补一次，并且限速：每 tick 无脑重上电
+                // 会把输入账本打乱（实测 p6C 从 0x5C0 被清成 0）。
+                static auto s_lastRearm = std::chrono::steady_clock::time_point{};
+                const auto rearmNow = std::chrono::steady_clock::now();
+                if (FAST_READ32(obj + 4u) == 0u &&
+                    FAST_READ32(obj + 0x6Cu) != 0u &&
+                    rearmNow - s_lastRearm >= std::chrono::milliseconds(100))
                 {
+                    s_lastRearm = rearmNow;
                     R5900Context tmp = *ctx;
                     tmp.pc = 0x538F48u;
                     tmp.r[4] = _mm_set_epi64x(0, static_cast<int64_t>(obj));

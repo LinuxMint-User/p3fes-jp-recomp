@@ -13,6 +13,12 @@
 #include <iostream>
 #include <sstream>
 
+// [PROBE] GS 侧累计量：收到的 GIF 包数、kick 的顶点数、最后一条顶点的 Z。
+// 与 VU1 的 xg 并排打印，用来判断 PATH1 的包是否真的进了 GS、是否被 kick 成图元。
+std::atomic<uint64_t> g_gsPacketCount{0};
+std::atomic<uint64_t> g_gsVertexCount{0};
+std::atomic<uint64_t> g_gsLastVertexZ{0};
+
 namespace
 {
     static constexpr uint32_t kHostFrameWidth = 640u;
@@ -679,6 +685,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     if (!data || sizeBytes < 16 || !m_backend)
         return;
+    g_gsPacketCount.fetch_add(1u, std::memory_order_relaxed);
 
     if (tryProcessNativeImageUploadPacket(data, sizeBytes))
         return;
@@ -1652,6 +1659,8 @@ void GS::vertexKick(bool drawing)
 {
     ++m_vtxCount;
     ++m_vtxIndex;
+    g_gsVertexCount.fetch_add(1u, std::memory_order_relaxed);
+    g_gsLastVertexZ.store(static_cast<uint64_t>(m_vtxQueue[(m_vtxCount - 1) % kMaxVerts].z), std::memory_order_relaxed);
 
     PS2_IF_AGRESSIVE_LOGS({
         const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);

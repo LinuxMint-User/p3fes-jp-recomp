@@ -8,6 +8,7 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_gpu_backend.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/ps2_probe_stats.h"
 #include "ThreadNaming.h"
 #include "Kernel/Stubs/Audio.h"
 #include "Kernel/Stubs/GS.h"
@@ -3024,6 +3025,79 @@ void PS2Runtime::run()
                 hpUploadNs = 0u;
                 hpDrawNs = 0u;
                 hpFrameNs = 0u;
+            }
+        }
+
+        {
+            // [M2 3D 诊断] 每 2 秒打印 VIF1/VU1 增量，用来判断 3D 管线断在哪一段：
+            // 没有 VIF1 数据 / 有数据但没有 MSCAL / 有 MSCAL 但没产出 XGKICK / XGKICK 已提交。
+            static auto d3ReportStart = std::chrono::steady_clock::now();
+            static VIFProbeStats prevVif{};
+            static VU1ProbeStats prevVu{};
+            const auto d3Now = std::chrono::steady_clock::now();
+            if (d3Now - d3ReportStart >= std::chrono::milliseconds(2000))
+            {
+                const VIFProbeStats vif = getVIFProbeStats();
+                const VU1ProbeStats vu = getVU1ProbeStats();
+                // [PROBE] PS2X_VU1_DUMPCODE=1：抓到第一个大微程序时把 16KB 微内存落盘，
+                // 用于和 PCSX2 存档里的 vu1MicroMem.bin 逐条对比，判断 MPG 上传是否完整。
+                if (vu.codePairs >= 1800u && m_memory.getVU1Code() != nullptr)
+                {
+                    static bool s_vu1CodeDumped = false;
+                    static const bool s_dumpVu1Code = std::getenv("PS2X_VU1_DUMPCODE") != nullptr;
+                    if (s_dumpVu1Code && !s_vu1CodeDumped)
+                    {
+                        if (FILE *fp = std::fopen("/tmp/ps2x_vu1code.bin", "wb"))
+                        {
+                            std::fwrite(m_memory.getVU1Code(), 1u, PS2_VU1_CODE_SIZE, fp);
+                            std::fclose(fp);
+                            s_vu1CodeDumped = true;
+                            RUNTIME_LOG("[3d:code] dump=/tmp/ps2x_vu1code.bin pairs=" << vu.codePairs);
+                        }
+                    }
+                }
+                extern std::atomic<uint64_t> g_gsPacketCount;
+                extern std::atomic<uint64_t> g_gsVertexCount;
+                extern std::atomic<uint64_t> g_gsLastVertexZ;
+                static uint64_t prevGsPkt = 0u;
+                static uint64_t prevGsVtx = 0u;
+                const uint64_t gsPkt = g_gsPacketCount.load();
+                const uint64_t gsVtx = g_gsVertexCount.load();
+                std::fprintf(stderr,
+                             "[3d] vif1B=%llu mscal=%llu mscnt=%llu mpg=%llu/%lluB dirB=%llu unpack=%llu"
+                             " | vuins=%llu maxCyc=%llu xg=%llu xgB=%llu xgBad=%llu resv=%llu stallD=%llu stallT=%llu budget=%llu"
+                             " | code=%08x/%u pc=%u top=%u"
+                             " | gsPkt=%llu gsVtx=%llu gsZ=%llu\n",
+                             static_cast<unsigned long long>(vif.bytes - prevVif.bytes),
+                             static_cast<unsigned long long>(vif.mscal - prevVif.mscal),
+                             static_cast<unsigned long long>(vif.mscnt - prevVif.mscnt),
+                             static_cast<unsigned long long>(vif.mpg - prevVif.mpg),
+                             static_cast<unsigned long long>(vif.mpgBytes - prevVif.mpgBytes),
+                             static_cast<unsigned long long>(vif.directBytes - prevVif.directBytes),
+                             static_cast<unsigned long long>(vif.unpack - prevVif.unpack),
+                             static_cast<unsigned long long>(vu.instructions - prevVu.instructions),
+                             static_cast<unsigned long long>(vu.maxCyclesPerKick),
+                             static_cast<unsigned long long>(vu.xgkicks - prevVu.xgkicks),
+                             static_cast<unsigned long long>(vu.xgkickBytes - prevVu.xgkickBytes),
+                             static_cast<unsigned long long>(vu.xgkickAborts - prevVu.xgkickAborts),
+                             static_cast<unsigned long long>(vu.reservedHits),
+                             static_cast<unsigned long long>(vu.stallD),
+                             static_cast<unsigned long long>(vu.stallT),
+                             static_cast<unsigned long long>(vu.budgetHits),
+                             vu.codeHash,
+                             vu.codePairs,
+                             vu.lastKickPc,
+                             vu.lastKickTop,
+                             static_cast<unsigned long long>(gsPkt - prevGsPkt),
+                             static_cast<unsigned long long>(gsVtx - prevGsVtx),
+                             static_cast<unsigned long long>(g_gsLastVertexZ.load()));
+                prevGsPkt = gsPkt;
+                prevGsVtx = gsVtx;
+
+                std::fflush(stderr);
+                prevVif = vif;
+                prevVu = vu;
+                d3ReportStart = d3Now;
             }
         }
 

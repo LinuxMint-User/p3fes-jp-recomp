@@ -1,5 +1,6 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_probe_stats.h"
 #include <cstring>
 
 enum VIFCmd : uint8_t
@@ -28,6 +29,20 @@ enum VIFCmd : uint8_t
 
 namespace
 {
+    // [M2 3D 诊断] VIF1 命令流计数，2 秒一次的 [3d] 摘要读取。
+    struct VifProbeCounters
+    {
+        std::atomic<uint64_t> calls{0};
+        std::atomic<uint64_t> bytes{0};
+        std::atomic<uint64_t> mscal{0};
+        std::atomic<uint64_t> mscnt{0};
+        std::atomic<uint64_t> mpg{0};
+        std::atomic<uint64_t> mpgBytes{0};
+        std::atomic<uint64_t> directBytes{0};
+        std::atomic<uint64_t> unpack{0};
+    };
+    VifProbeCounters g_vifProbe;
+
     constexpr uint8_t kGifFmtImage = 2u;
 
     uint32_t pendingGifImageQwc(const uint8_t *data, uint32_t sizeBytes)
@@ -300,6 +315,9 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
     if (sizeBytes == 0u)
         return;
 
+    g_vifProbe.calls.fetch_add(1, std::memory_order_relaxed);
+    g_vifProbe.bytes.fetch_add(sizeBytes, std::memory_order_relaxed);
+
     uint32_t pos = 0;
 
     while (pos + 4 <= sizeBytes)
@@ -416,6 +434,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
             vif1_regs.stat ^= (1u << 7); // toggle DBF
 
+            g_vifProbe.mscal.fetch_add(1, std::memory_order_relaxed);
             if (m_vu1MscalCallback)
                 m_vu1MscalCallback(startPC, runTop, runItop);
             continue;
@@ -434,6 +453,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 vif1_regs.tops = (vif1_regs.base + vif1_regs.ofst) & 0x3FFu;
             vif1_regs.stat ^= (1u << 7); // toggle DBF
 
+            g_vifProbe.mscnt.fetch_add(1, std::memory_order_relaxed);
             if (m_vu1MscntCallback)
                 m_vu1MscntCallback(runTop, runItop);
             continue;
@@ -469,6 +489,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             uint32_t destAddr = (uint32_t)imm * 8u;
             const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
             const uint32_t mpgBytes = instructionCount * 8u;
+            g_vifProbe.mpg.fetch_add(1, std::memory_order_relaxed);
+            g_vifProbe.mpgBytes.fetch_add(mpgBytes, std::memory_order_relaxed);
             if (m_vu1Code && destAddr < PS2_VU1_CODE_SIZE && mpgBytes > 0)
             {
                 uint32_t copyBytes = mpgBytes;
@@ -494,6 +516,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             const bool truncated = qwCount > availableQw;
             if (qwCount > availableQw)
                 qwCount = availableQw;
+            g_vifProbe.directBytes.fetch_add(static_cast<uint64_t>(qwCount) * 16ull, std::memory_order_relaxed);
 
             if (qwCount > 0)
             {
@@ -518,6 +541,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         }
         else if ((opcode & 0x60) == 0x60)
         {
+            g_vifProbe.unpack.fetch_add(1, std::memory_order_relaxed);
             uint8_t vn = (opcode >> 2) & 0x3;
             uint8_t vl = opcode & 0x3;
             const bool maskEnable = (opcode & 0x10u) != 0u;
@@ -780,4 +804,18 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             continue;
         }
     }
+}
+
+VIFProbeStats getVIFProbeStats()
+{
+    VIFProbeStats stats{};
+    stats.calls = g_vifProbe.calls.load(std::memory_order_relaxed);
+    stats.bytes = g_vifProbe.bytes.load(std::memory_order_relaxed);
+    stats.mscal = g_vifProbe.mscal.load(std::memory_order_relaxed);
+    stats.mscnt = g_vifProbe.mscnt.load(std::memory_order_relaxed);
+    stats.mpg = g_vifProbe.mpg.load(std::memory_order_relaxed);
+    stats.mpgBytes = g_vifProbe.mpgBytes.load(std::memory_order_relaxed);
+    stats.directBytes = g_vifProbe.directBytes.load(std::memory_order_relaxed);
+    stats.unpack = g_vifProbe.unpack.load(std::memory_order_relaxed);
+    return stats;
 }

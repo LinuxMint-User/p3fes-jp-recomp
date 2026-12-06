@@ -114,6 +114,80 @@ namespace
         --budget;
         return true;
     }
+    // [PROBE] PS2X_GS_PRIM_BURST=<秒>：每隔 N 秒（默认 20）抓 16 个连续图元的完整状态。
+    // 用于"不知道该抓哪个 tick、也不想复跑到精确时刻"的场景（例如进入 UI 后黑屏）。
+    // 每批都会打印 tick，拿到后可用 PS2X_GS_GPU_PRIMLOG 精确复现。
+    bool shouldPrimLogBurst()
+    {
+        static const int intervalSec = []
+        {
+            const char *value = std::getenv("PS2X_GS_PRIM_BURST");
+            if (value == nullptr || value[0] == '\0')
+                return 0;
+            const int parsed = std::atoi(value);
+            return parsed > 0 ? parsed : 20;
+        }();
+        if (intervalSec <= 0)
+            return false;
+        static std::chrono::steady_clock::time_point next =
+            std::chrono::steady_clock::now() + std::chrono::seconds(intervalSec);
+        static uint32_t remaining = 0u;
+        const auto now = std::chrono::steady_clock::now();
+        if (remaining == 0u && now >= next)
+        {
+            remaining = 16u;
+            next = now + std::chrono::seconds(intervalSec);
+        }
+        if (remaining > 0u)
+        {
+            --remaining;
+            return true;
+        }
+        return false;
+    }
+    // [PROBE] PS2X_GS_PRIM3D="<抽样间隔>[,<总条数>]"：只对画到非 0 framebuffer 的图元抽样
+    // （3D 走离屏缓冲，2D HUD 走 fbp=0，用这个条件可以把两者分开）。
+    // 每 N 个 3D 图元打印 1 条完整状态，默认总量 200 条。
+    bool shouldPrimLog3d(uint32_t fbp)
+    {
+        // 第三个参数：从运行第 N 秒开始采样，避免样本被启动/读档画面提前消耗。
+        static const std::array<uint32_t, 3> cfg = []
+        {
+            std::array<uint32_t, 3> r{0u, 200u, 0u};
+            const char *value = std::getenv("PS2X_GS_PRIM3D");
+            if (value != nullptr && value[0] != '\0')
+            {
+                const std::string spec = value;
+                size_t start = 0u;
+                for (size_t i = 0u; i < 3u && start <= spec.size(); ++i)
+                {
+                    const size_t comma = spec.find(',', start);
+                    const std::string item = spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                    if (!item.empty())
+                        r[i] = static_cast<uint32_t>(std::strtoul(item.c_str(), nullptr, 0));
+                    if (comma == std::string::npos)
+                        break;
+                    start = comma + 1u;
+                }
+            }
+            return r;
+        }();
+        if (cfg[0] == 0u || (fbp == 0u && cfg[2] == 0u))
+            return false;
+        static const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        if (cfg[2] > 0u && std::chrono::steady_clock::now() - start < std::chrono::seconds(cfg[2]))
+            return false;
+        static uint64_t seen = 0u;
+        static uint64_t remaining = cfg[1];
+        if (cfg[1] != 0u && remaining == 0u) // 第二个参数为 0 表示不限条数
+            return false;
+        ++seen;
+        if ((seen % cfg[0]) != 0u)
+            return false;
+        if (cfg[1] != 0u)
+            --remaining;
+        return true;
+    }
     // [PROBE] PS2X_GS_GPU_REGIONLOG="x0,y0,x1,y1[,fromTick]"：打印完整落在该矩形内的图元
     // （可选只统计 fromTick 之后），用来抓"某个界面元素为什么没画出来"，不需要事先知道 tick。
     bool shouldPrimLogRegion(uint64_t tick, float x0, float y0, float x1, float y1)
@@ -174,6 +248,8 @@ namespace
         float u = 0.0f;
         float v = 0.0f;
         float fog = 0.0f;
+        // GL 深度：0=近、1=远，由 GS Z（0=最远，Z 越大越近）换算而来。
+        float depth = 1.0f;
     };
 
     // 同一份 shader 源码同时面向桌面 GL 3.3 与 GLES2：
@@ -202,6 +278,7 @@ namespace
 GS_ATTR vec3 aPosition;
 GS_ATTR vec4 aColor;
 GS_ATTR vec3 aTexCoord;
+GS_ATTR float aDepth;
 GS_VARY_OUT vec4 vColor;
 GS_VARY_OUT vec2 vTexCoord;
 GS_VARY_OUT float vFog;
@@ -211,7 +288,8 @@ void main()
     float w = max(aPosition.z, 1.0e-6);
     vec2 ndc = vec2(aPosition.x * uViewport.x * 2.0 - 1.0,
                     aPosition.y * uViewport.y * 2.0 - 1.0);
-    gl_Position = vec4(ndc * w, 0.0, w);
+    float zNdc = aDepth * 2.0 - 1.0;
+    gl_Position = vec4(ndc * w, zNdc * w, w);
     vColor = aColor;
     vTexCoord = aTexCoord.xy;
     vFog = aTexCoord.z;
@@ -414,6 +492,8 @@ struct GsGlRenderer
         uint8_t psm = 0u;
         unsigned int textureId = 0u;
         unsigned int fboId = 0u;
+        // 深度附件（renderbuffer）。GS 的 Z 缓冲语义靠它还原，否则 3D 没有遮挡关系。
+        unsigned int depthId = 0u;
         // 混合用的目标色副本（ES2 不能采样当前 FBO）。
         unsigned int scratchTextureId = 0u;
         unsigned int scratchFboId = 0u;
@@ -461,6 +541,7 @@ struct GsGlRenderer
     int attrPosition = -1;
     int attrColor = -1;
     int attrTexCoord = -1;
+    int attrDepth = -1;
     int locViewport = -1;
     int locUseTexture = -1;
     int locTexture = -1;
@@ -634,6 +715,7 @@ bool GsGlRenderer::init()
     attrPosition = rlGetLocationAttrib(shaderId, "aPosition");
     attrColor = rlGetLocationAttrib(shaderId, "aColor");
     attrTexCoord = rlGetLocationAttrib(shaderId, "aTexCoord");
+    attrDepth = rlGetLocationAttrib(shaderId, "aDepth");
     locViewport = rlGetLocationUniform(shaderId, "uViewport");
     locUseTexture = rlGetLocationUniform(shaderId, "uUseTexture");
     locTexture = rlGetLocationUniform(shaderId, "uTexture");
@@ -664,7 +746,7 @@ bool GsGlRenderer::init()
                                           << " locUseDst=" << locUseDst
                                           << " locDstTexture=" << locDstTexture
                                           << std::endl);
-    if (attrPosition < 0 || attrColor < 0 || attrTexCoord < 0 || locViewport < 0 || locTexture < 0 ||
+    if (attrPosition < 0 || attrColor < 0 || attrTexCoord < 0 || attrDepth < 0 || locViewport < 0 || locTexture < 0 ||
         locUseDst < 0 || locDstTexture < 0)
     {
         RUNTIME_LOG("[gpu:gl] shader interface mismatch, GPU backend disabled" << std::endl);
@@ -681,9 +763,11 @@ bool GsGlRenderer::init()
     rlSetVertexAttribute(static_cast<unsigned int>(attrPosition), 3, RL_FLOAT, false, stride, 0);
     rlSetVertexAttribute(static_cast<unsigned int>(attrColor), 4, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, r)));
     rlSetVertexAttribute(static_cast<unsigned int>(attrTexCoord), 3, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, u)));
+    rlSetVertexAttribute(static_cast<unsigned int>(attrDepth), 1, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, depth)));
     rlEnableVertexAttribute(static_cast<unsigned int>(attrPosition));
     rlEnableVertexAttribute(static_cast<unsigned int>(attrColor));
     rlEnableVertexAttribute(static_cast<unsigned int>(attrTexCoord));
+    rlEnableVertexAttribute(static_cast<unsigned int>(attrDepth));
 
     // 配置完成后必须解绑，否则 raylib 自己的绘制会沿用我们的 VAO/VBO 布局。
     rlDisableVertexArray();
@@ -799,7 +883,19 @@ GsGlRenderer::Target *GsGlRenderer::ensureTarget(uint32_t fbp, uint32_t fbw, uin
         slot->used = false;
         return nullptr;
     }
+    // 深度附件：PS2 的 Z 缓冲（0=最远），GL 清成 1.0 正好对应"远"。
+    slot->depthId = rlLoadTextureDepth(width, height, true);
+    if (slot->depthId == 0u)
+    {
+        rlUnloadFramebuffer(slot->fboId);
+        rlUnloadTexture(slot->textureId);
+        slot->fboId = 0u;
+        slot->textureId = 0u;
+        slot->used = false;
+        return nullptr;
+    }
     rlFramebufferAttach(slot->fboId, slot->textureId, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+    rlFramebufferAttach(slot->fboId, slot->depthId, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0);
     if (!rlFramebufferComplete(slot->fboId))
     {
         RUNTIME_LOG("[gpu:gl] framebuffer incomplete fbp=" << fbp
@@ -819,6 +915,8 @@ GsGlRenderer::Target *GsGlRenderer::ensureTarget(uint32_t fbp, uint32_t fbw, uin
     rlDisableScissorTest();
     rlColorMask(true, true, true, true);
     rlClearColor(0, 0, 0, 0);
+    // 深度清屏受 glDepthMask 影响（拷贝路径会把 mask 关掉）。
+    glDepthMask(GL_TRUE);
     rlClearScreenBuffers();
     bindFramebuffer(0u);
     ++targetUploads;
@@ -926,6 +1024,9 @@ bool GsGlRenderer::copyTargetRegion(Target &target, int x, int y, int width, int
     rlDisableScissorTest();
     rlColorMask(true, true, true, true);
     rlDisableColorBlend();
+    // scratch 没有深度附件：拷贝必须完全绕过 Z 测试。
+    rlDisableDepthTest();
+    glDepthMask(GL_FALSE);
 
     rlDisableShader();
     rlEnableShader(shaderId);
@@ -1050,6 +1151,9 @@ bool GsGlRenderer::publishToDisplay(Target &target, int x, int y, int width, int
     rlDisableScissorTest();
     rlColorMask(true, true, true, true);
     rlDisableColorBlend();
+    // 显示 FBO 没有深度附件：上屏拷贝必须绕过 Z 测试。
+    rlDisableDepthTest();
+    glDepthMask(GL_FALSE);
 
     rlDisableShader();
     rlEnableShader(shaderId);
@@ -1147,6 +1251,11 @@ void GsGlRenderer::submitVertices(const GlVertex *vertices, int count)
     rlSetVertexAttribute(static_cast<unsigned int>(attrPosition), 3, RL_FLOAT, false, stride, 0);
     rlSetVertexAttribute(static_cast<unsigned int>(attrColor), 4, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, r)));
     rlSetVertexAttribute(static_cast<unsigned int>(attrTexCoord), 3, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, u)));
+    if (attrDepth >= 0)
+    {
+        rlSetVertexAttribute(static_cast<unsigned int>(attrDepth), 1, RL_FLOAT, false, stride, static_cast<int>(offsetof(GlVertex, depth)));
+        rlEnableVertexAttribute(static_cast<unsigned int>(attrDepth));
+    }
     rlEnableVertexAttribute(static_cast<unsigned int>(attrPosition));
     rlEnableVertexAttribute(static_cast<unsigned int>(attrColor));
     rlEnableVertexAttribute(static_cast<unsigned int>(attrTexCoord));
@@ -1321,6 +1430,9 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
     {
         const GSVertex v0 = batch.vertices[0];
         const GSVertex v1 = batch.vertices[1];
+        // 精灵的 Z 取第二个顶点（与 CPU 光栅化一致）；GS Z 越大越近，GL 深度越大越远。
+        const double spriteZ = std::min(std::max(static_cast<double>(v1.z), 0.0), 16777215.0);
+        const float spriteDepth = static_cast<float>(1.0 - spriteZ / 16777215.0);
         // CPU 精灵路径先把坐标截断成整数再对齐 xyoffset，这里保持一致。
         const int ofxInt = ctx.xyoffset.ofx >> 4;
         const int ofyInt = ctx.xyoffset.ofy >> 4;
@@ -1375,6 +1487,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
             corner.b = b;
             corner.a = a;
             corner.fog = fog;
+            corner.depth = spriteDepth;
         }
         corners[0].x = x0; corners[0].y = y0; // 左上
         corners[0].u = u0; corners[0].v = vv0;
@@ -1410,6 +1523,9 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
             out.a = static_cast<float>(source.a) / 255.0f;
             out.fog = static_cast<float>(source.fog) / 255.0f;
             out.w = 1.0f;
+            // GS Z：0=最远、越大越近；换算成 GL 深度（0=近、1=远）。
+            const double zClamped = std::min(std::max(position.z, 0.0), 16777215.0);
+            out.depth = static_cast<float>(1.0 - zClamped / 16777215.0);
             out.u = 0.0f;
             out.v = 0.0f;
             if (useTexture > 0.5f)
@@ -1426,7 +1542,9 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
         bboxMaxY = std::max(bboxMaxY, vertices[i].y);
     }
 
-    if (primLog || shouldPrimLogRegion(batch.tick, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY))
+    if (primLog || shouldPrimLogTick(batch.tick) || shouldPrimLogBurst() ||
+        shouldPrimLog3d(ctx.frame.fbp) ||
+        shouldPrimLogRegion(batch.tick, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY))
     {
         const float minX = bboxMinX, minY = bboxMinY, maxX = bboxMaxX, maxY = bboxMaxY;
         float minU = 1.0e9f, minV = 1.0e9f, maxU = -1.0e9f, maxV = -1.0e9f;
@@ -1440,8 +1558,8 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
         std::printf("[gpu:prim] tick=%llu fbp=%u fbw=%u psm=%u n=%d sprite=%d "
                     "scissor=%u,%u-%u,%u ofx=%.0f ofy=%.0f "
                     "tbp=0x%04x tbw=%u tw=%u th=%u tp=0x%02x tfx=%u tcc=%u tme=%d "
-                    "test=0x%llx fbmsk=0x%x "
-                    "tex=%u/%dx%d abe=%u alpha=0x%llx fst=%d iip=%d "
+                    "test=0x%llx fbmsk=0x%x fge=%d fogcol=%u,%u,%u "
+                    "tex=%u/%dx%d abe=%u alpha=0x%llx fst=%d iip=%d fv=%u,%u,%u "
                     "pos=[%.1f,%.1f]-[%.1f,%.1f] uv=[%.3f,%.3f]-[%.3f,%.3f] "
                     "v0=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
                     "v1=(%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
@@ -1457,9 +1575,11 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
                     (unsigned)ctx.tex0.psm, (unsigned)ctx.tex0.tfx, (unsigned)ctx.tex0.tcc,
                     state.prim.tme ? 1 : 0,
                     (unsigned long long)ctx.test, (unsigned)ctx.frame.fbmsk,
+                    (int)state.prim.fge, (unsigned)state.fogR, (unsigned)state.fogG, (unsigned)state.fogB,
                     textureId, decodedW, decodedH,
                     (unsigned)state.prim.abe, (unsigned long long)ctx.alpha,
                     (int)state.prim.fst, (int)state.prim.iip,
+                    (unsigned)batch.vertices[0].fog, (unsigned)batch.vertices[1].fog, (unsigned)batch.vertices[2].fog,
                     minX, minY, maxX, maxY, minU, minV, maxU, maxV,
                     batch.vertices[0].x, batch.vertices[0].y, batch.vertices[0].z,
                     batch.vertices[0].s, batch.vertices[0].t, batch.vertices[0].q,
@@ -1511,6 +1631,17 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
               static_cast<int>(ctx.scissor.x1) - static_cast<int>(ctx.scissor.x0) + 1,
               static_cast<int>(ctx.scissor.y1) - static_cast<int>(ctx.scissor.y0) + 1);
 
+    // PS2 Z 语义：Z 越大越近；换算后 d=1-z/2^24，所以 GEQUAL→LEQUAL、GREATER→LESS。
+    rlEnableDepthTest();
+    switch (ztest)
+    {
+    case 2u: glDepthFunc(GL_LEQUAL); break;
+    case 3u: glDepthFunc(GL_LESS); break;
+    default: glDepthFunc(GL_ALWAYS); break;
+    }
+    // ZBUF.zmask 为 true 表示禁止写 Z。
+    glDepthMask(ctx.zbuf.zmask ? GL_FALSE : GL_TRUE);
+
     // fbmsk 是逐位写掩码（1 = 不写），PS2 的位序与 32 位像素一致，
     // 正好可以用 glColorMask 表达：某通道掩码全为 0 才允许写。
     {
@@ -1534,7 +1665,9 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
     rlSetUniform(locTexFunc, &texFunc, RL_SHADER_UNIFORM_FLOAT, 1);
     const float textureHasAlpha = (ctx.tex0.tcc != 0u) ? 1.0f : 0.0f;
     rlSetUniform(locTextureHasAlpha, &textureHasAlpha, RL_SHADER_UNIFORM_FLOAT, 1);
-    const float fogEnable = state.prim.fge ? 1.0f : 0.0f;
+    // [PROBE] PS2X_GS_NOFOG=1：强制关闭雾，用来判断画面是否被雾色覆盖。
+    static const bool noFog = envFlag("PS2X_GS_NOFOG");
+    const float fogEnable = (state.prim.fge && !noFog) ? 1.0f : 0.0f;
     rlSetUniform(locFogEnable, &fogEnable, RL_SHADER_UNIFORM_FLOAT, 1);
     const float fogColor[3] = {static_cast<float>(state.fogR) / 255.0f,
                                static_cast<float>(state.fogG) / 255.0f,
@@ -1887,6 +2020,7 @@ void GsGlRenderer::clearTarget(const GSContext &context, uint32_t rgba)
                 (fbmsk & 0x0000FF00u) == 0u,
                 (fbmsk & 0x00FF0000u) == 0u,
                 (fbmsk & 0xFF000000u) == 0u);
+    glDepthMask(GL_TRUE);
     rlClearScreenBuffers();
     rlColorMask(true, true, true, true);
     rlDisableScissorTest();
@@ -2311,8 +2445,8 @@ GsBackendCapabilities GSGpuBackend::Capabilities() const
 {
     GsBackendCapabilities caps{};
     caps.name = "gl";
-    // 原型没有深度附件，ZBUF 相关绘制被入口丢弃；其余能力与 CPU 后端同口径。
-    caps.depthTest = false;
+    // target 现在带深度 renderbuffer，ZTST/ZBUF 已在 drawPrimitive 里映射到 GL 深度状态。
+    caps.depthTest = true;
     return caps;
 }
 

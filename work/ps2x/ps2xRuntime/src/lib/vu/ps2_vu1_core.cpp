@@ -2,6 +2,7 @@
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_probe_stats.h"
 #include "ps2_vu1_detail.h"
 
 #include <algorithm>
@@ -21,6 +22,51 @@ namespace
     {
         return static_cast<uint8_t>(1u << (3u - component));
     }
+
+    // [M2 3D 诊断] 只统计 VU1 单元，供 [3d] 摘要使用。
+    struct Vu1ProbeCounters
+    {
+        std::atomic<uint64_t> msacals{0};
+        std::atomic<uint64_t> instructions{0};
+        std::atomic<uint64_t> maxCycles{0};
+        std::atomic<uint64_t> reservedHits{0};
+        std::atomic<uint32_t> lastReservedPc{0};
+        std::atomic<uint32_t> lastReservedInstruction{0};
+        std::atomic<uint64_t> xgkicks{0};
+        std::atomic<uint64_t> xgkickBytes{0};
+        std::atomic<uint64_t> xgkickAborts{0};
+        std::atomic<uint64_t> stallD{0};
+        std::atomic<uint64_t> stallT{0};
+        std::atomic<uint64_t> budgetHits{0};
+        std::atomic<uint32_t> codePairs{0};
+        std::atomic<uint32_t> codeHash{0};
+        std::atomic<uint64_t> codeGeneration{~0ull};
+        std::atomic<uint32_t> lastKickPc{0};
+        std::atomic<uint32_t> lastKickTop{0};
+    };
+    Vu1ProbeCounters g_vu1Probe;
+}
+
+VU1ProbeStats getVU1ProbeStats()
+{
+    VU1ProbeStats stats{};
+    stats.msacals = g_vu1Probe.msacals.load(std::memory_order_relaxed);
+    stats.instructions = g_vu1Probe.instructions.load(std::memory_order_relaxed);
+    stats.maxCyclesPerKick = g_vu1Probe.maxCycles.load(std::memory_order_relaxed);
+    stats.reservedHits = g_vu1Probe.reservedHits.load(std::memory_order_relaxed);
+    stats.lastReservedPc = g_vu1Probe.lastReservedPc.load(std::memory_order_relaxed);
+    stats.lastReservedInstruction = g_vu1Probe.lastReservedInstruction.load(std::memory_order_relaxed);
+    stats.xgkicks = g_vu1Probe.xgkicks.load(std::memory_order_relaxed);
+    stats.xgkickBytes = g_vu1Probe.xgkickBytes.load(std::memory_order_relaxed);
+    stats.xgkickAborts = g_vu1Probe.xgkickAborts.load(std::memory_order_relaxed);
+    stats.stallD = g_vu1Probe.stallD.load(std::memory_order_relaxed);
+    stats.stallT = g_vu1Probe.stallT.load(std::memory_order_relaxed);
+    stats.budgetHits = g_vu1Probe.budgetHits.load(std::memory_order_relaxed);
+    stats.codePairs = g_vu1Probe.codePairs.load(std::memory_order_relaxed);
+    stats.codeHash = g_vu1Probe.codeHash.load(std::memory_order_relaxed);
+    stats.lastKickPc = g_vu1Probe.lastKickPc.load(std::memory_order_relaxed);
+    stats.lastKickTop = g_vu1Probe.lastKickTop.load(std::memory_order_relaxed);
+    return stats;
 }
 
 void VU1Interpreter::addVfRead(InstructionUsage &usage, uint8_t reg, uint8_t lanes)
@@ -853,6 +899,7 @@ void VU1Interpreter::progressXgkick()
         if (m_xgkick.copiedBytes > XgkickPipeline::kBufferSize - 16u)
         {
             reportReservedInstruction(false, 0xFFFFFFFBu);
+            g_vu1Probe.xgkickAborts.fetch_add(1, std::memory_order_relaxed);
             m_xgkick.active = false;
             return;
         }
@@ -885,6 +932,7 @@ void VU1Interpreter::progressXgkick()
             else
             {
                 reportReservedInstruction(false, 0xFFFFFFF8u);
+                g_vu1Probe.xgkickAborts.fetch_add(1, std::memory_order_relaxed);
                 m_xgkick.active = false;
                 return;
             }
@@ -892,6 +940,7 @@ void VU1Interpreter::progressXgkick()
             if (tagBytes > XgkickPipeline::kBufferSize - qwordOffset)
             {
                 reportReservedInstruction(false, 0xFFFFFFFBu);
+                g_vu1Probe.xgkickAborts.fetch_add(1, std::memory_order_relaxed);
                 m_xgkick.active = false;
                 return;
             }
@@ -920,6 +969,37 @@ void VU1Interpreter::finishXgkick()
     if (!m_xgkick.active)
         return;
 
+    // [PROBE] PS2X_VU1_DUMPKICK=1：循环保留最后 8 次大 kick（>=800B）的原始字节流，
+    // 另存一份 VU1 数据内存，用来和 PCSX2 GS dump 的真实包流逐字段对比。
+    if (std::getenv("PS2X_VU1_DUMPKICK") != nullptr)
+    {
+        static uint32_t kickDumpSeq = 0u;
+        if (m_xgkick.totalBytes >= 800u && m_xgkick.totalBytes <= (1u << 20))
+        {
+            char path[64];
+            std::snprintf(path, sizeof(path), "/tmp/ps2x_xgkick_%u.bin", kickDumpSeq % 8u);
+            if (FILE *fp = std::fopen(path, "wb"))
+            {
+                std::fwrite(m_xgkick.packet.data(), 1u, m_xgkick.totalBytes, fp);
+                std::fclose(fp);
+            }
+            if (kickDumpSeq == 0u && m_activeVuData && m_activeVuDataSize >= 16384u)
+            {
+                if (FILE *fp = std::fopen("/tmp/ps2x_vu1data.bin", "wb"))
+                {
+                    std::fwrite(m_activeVuData, 1u, 16384u, fp);
+                    std::fclose(fp);
+                }
+            }
+            ++kickDumpSeq;
+        }
+    }
+
+    if (m_unit == Unit::VU1)
+    {
+        g_vu1Probe.xgkicks.fetch_add(1, std::memory_order_relaxed);
+        g_vu1Probe.xgkickBytes.fetch_add(m_xgkick.totalBytes, std::memory_order_relaxed);
+    }
     if (m_activeMemory)
         m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);
     else if (m_activeGs)
@@ -1575,6 +1655,12 @@ VU1Interpreter::DecodedInstructionPair VU1Interpreter::getDecodedInstructionPair
 
 void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
 {
+    if (m_unit == Unit::VU1)
+    {
+        g_vu1Probe.reservedHits.fetch_add(1, std::memory_order_relaxed);
+        g_vu1Probe.lastReservedPc.store(m_state.pc, std::memory_order_relaxed);
+        g_vu1Probe.lastReservedInstruction.store(instruction, std::memory_order_relaxed);
+    }
     RUNTIME_ERROR(
         "[VU" << (m_unit == Unit::VU1 ? "1" : "0")
               << " reserved " << (upper ? "upper" : "lower")
@@ -1606,6 +1692,56 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
     m_state.vf[0][1] = 0.0f;
     m_state.vf[0][2] = 0.0f;
     m_state.vf[0][3] = 1.0f;
+    if (m_unit == Unit::VU1)
+    {
+        const uint64_t kicks = g_vu1Probe.msacals.fetch_add(1, std::memory_order_relaxed) + 1u;
+        g_vu1Probe.lastKickPc.store(m_state.pc, std::memory_order_relaxed);
+        g_vu1Probe.lastKickTop.store(top, std::memory_order_relaxed);
+        if (memory != nullptr)
+        {
+            const uint64_t generation = memory->getVU1CodeGeneration();
+            if (generation != g_vu1Probe.codeGeneration.load(std::memory_order_relaxed))
+            {
+                uint32_t hash = 2166136261u;
+                for (uint32_t i = 0; i < codeSize; ++i)
+                    hash = (hash ^ vuCode[i]) * 16777619u;
+                uint32_t pairs = 0u;
+                for (uint32_t i = 0u; i + 8u <= codeSize; i += 8u)
+                {
+                    uint64_t pair = 0u;
+                    std::memcpy(&pair, vuCode + i, sizeof(pair));
+                    if (pair != 0u)
+                        ++pairs;
+                }
+                g_vu1Probe.codeHash.store(hash, std::memory_order_relaxed);
+                g_vu1Probe.codePairs.store(pairs, std::memory_order_relaxed);
+                // [PROBE] PS2X_VU1_DUMPCODE=1：每次代码哈希变化时按哈希落盘 16KB 微内存，
+                // 供与 PCSX2 存档里的 vu1MicroMem.bin 逐字节对比（判断 MPG 上传是否损坏）。
+                if (std::getenv("PS2X_VU1_DUMPCODE") != nullptr)
+                {
+                    char path[64];
+                    std::snprintf(path, sizeof(path), "/tmp/ps2x_vu1_%08x.bin", hash);
+                    if (FILE *fp = std::fopen(path, "wb"))
+                    {
+                        std::fwrite(vuCode, 1u, codeSize, fp);
+                        std::fclose(fp);
+                    }
+                }
+                g_vu1Probe.codeGeneration.store(generation, std::memory_order_relaxed);
+                RUNTIME_LOG("[3d:code] gen=" << generation
+                                             << " hash=0x" << std::hex << hash << std::dec
+                                             << " pairs=" << pairs
+                                             << " size=" << codeSize << std::endl);
+            }
+        }
+        if (kicks <= 4u)
+        {
+            RUNTIME_LOG("[3d:kick] n=" << kicks
+                                       << " pc=0x" << std::hex << m_state.pc << std::dec
+                                       << " top=" << top << " itop=" << itop
+                                       << " cycles=" << m_cycle << std::endl);
+        }
+    }
     run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
 }
 
@@ -1633,9 +1769,12 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     const int previousRoundingMode = std::fegetround();
     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
     const uint64_t budgetEnd = m_cycle + maxCycles;
+    const uint64_t kickStartCycle = m_cycle;
     bool programEnded = false;
     while (m_cycle < budgetEnd && !m_stopRequested)
     {
+        if (m_unit == Unit::VU1)
+            g_vu1Probe.instructions.fetch_add(1, std::memory_order_relaxed);
         commitReadyPipelines();
         if (m_state.pc + 8u > codeSize)
             break;
@@ -1834,6 +1973,18 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         m_pendingHaltT = false;
     }
     m_state.cycles = m_cycle;
+    if (m_unit == Unit::VU1)
+    {
+        const uint64_t used = m_cycle - kickStartCycle;
+        if (used > g_vu1Probe.maxCycles.load(std::memory_order_relaxed))
+            g_vu1Probe.maxCycles.store(used, std::memory_order_relaxed);
+        if (m_state.stoppedByD)
+            g_vu1Probe.stallD.fetch_add(1, std::memory_order_relaxed);
+        if (m_state.stoppedByT)
+            g_vu1Probe.stallT.fetch_add(1, std::memory_order_relaxed);
+        if (!programEnded && !m_state.stoppedByD && !m_state.stoppedByT && m_cycle >= budgetEnd)
+            g_vu1Probe.budgetHits.fetch_add(1, std::memory_order_relaxed);
+    }
     if (useVuRounding && previousRoundingMode != -1)
         std::fesetround(previousRoundingMode);
 }

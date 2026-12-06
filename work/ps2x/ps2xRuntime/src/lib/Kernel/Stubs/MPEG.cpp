@@ -212,6 +212,21 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             return s_enabled;
         }
 
+        // 音频槽释放时“把写指针恢复成释放前的值”（跳过 0x5636A0 的回退写入）。
+        // 与 +0x10 补账分开控制：A/B 结果显示补账是 OP 能连续播的前提，
+        // 而回退抑制会让 C 段音频环报 -3、画面起不来。
+        // 实测（新游戏全流程）：补账 ON + 回退抑制 OFF 时 OP/B/C/D 全部正常播完，因此默认关闭。
+        // PS2X_MOVIE_RING_WPRESTORE=1 可重新打开，仅用于对照。
+        bool movieRingWpRestoreEnabled()
+        {
+            static const bool s_enabled = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_RING_WPRESTORE");
+                return value != nullptr && value[0] == '1' && value[1] == '\0';
+            }();
+            return s_enabled;
+        }
+
         // 音频负载入队记账：替代补账 hook 的正规动作（见 docs §20.36）。
         // guest 的音频通路写死只做 mode=1 投递（0x589CD8 入口把 a3 置 0 → publish mode=1），
         // 因此音频环 A 视图（+0x10 可读量 / +0x14 游标）在 guest 代码里没有任何写入者。
@@ -336,7 +351,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 }
             }
             // ENQ 开启时由投递点记账，写游标补账必须让位，避免重复计入。
-            if (!isAudio || movieRingEnqueueEnabled() || !movieRingPatchEnabled() || !movieRingTopOffEnabled())
+            // 注意：这笔 +0x10 补账必须在 claim（写侧预留）时就做。实测把它挪到
+            // publish(mode=1) 之后再补，音频能出声但视频不上屏（泵仍在取帧）。
+            // 位置本身参与影片泵 job 链的节拍，原因见 docs §20.46。
+            if (!isAudio || movieRingEnqueueEnabled() || !movieRingPatchEnabled() ||
+                !movieRingTopOffEnabled())
             {
                 return;
             }
@@ -354,6 +373,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
 
         // 音频槽在释放路径上不再回退写指针（原 0x56380C 的临时补丁）。
         // 该函数写入 +0x18 后不再读取它，所以在返回后恢复旧值等价于跳过那次写入。
+        // 该补丁默认关闭（PS2X_MOVIE_RING_WPRESTORE=1 才启用），见 movieRingWpRestoreEnabled 注释。
         void movieAudioRingReleaseHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const bool freshEntry = (ctx->pc == 0x5636A0u);
@@ -374,12 +394,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpRollback, static_cast<int>(mode), 0u);
             }
-            if (isAudio && movieRingPatchEnabled())
+            if (isAudio && movieRingPatchEnabled() && movieRingWpRestoreEnabled())
             {
                 FAST_WRITE32(ring + 0x18u, savedWp);
             }
             // mode=1 提交的账目探针（只读）：这次提交有没有把额度加回 +0x0C / +0x10。
-            // 只看 mode=1：mode=0 走 0x563850，本来就只清零描述符并回调，不加额度。
+            // 0x5636A0 的 mode 语义（已按反汇编核对）：mode=0 是读侧回滚（+0x14/+0x10/+0x28），
+            // mode=1 是写侧回滚（+0x18/+0x0C/+0x30）；0x563850 只是“非法 mode”分支，不是 mode=0。
             if (isAudio && mode != 0u && len != 0u)
             {
                 const uint32_t size = FAST_READ32(ring + 0x20u);
@@ -595,20 +616,51 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         {
             // 0x563650 是同一重编译块的另一个公开入口（映射到 sub_005634D0）。
             const bool freshEntry = (ctx->pc == 0x5634D0u || ctx->pc == 0x563650u);
+            const uint32_t entryPc = freshEntry ? ctx->pc : 0u;
             const uint32_t ring = freshEntry ? getRegU32(ctx, 4) : 0u;
             const uint32_t mode = freshEntry ? getRegU32(ctx, 5) : 0u;
             const uint32_t desc = freshEntry ? getRegU32(ctx, 6) : 0u;
             const uint32_t len = (desc != 0u) ? FAST_READ32(desc + 4u) : 0u;
             const uint32_t src = (desc != 0u) ? FAST_READ32(desc + 0u) : 0u;
             const bool isAudio = freshEntry && isMovieAudioRing(rdram, ring);
+            // 投递前快照：用来确认“len != 0 的正常提交”到底有没有动 +0x10。
+            const uint32_t cBefore = isAudio ? FAST_READ32(ring + 0x0Cu) : 0u;
+            const uint32_t aBefore = isAudio ? FAST_READ32(ring + 0x10u) : 0u;
+            const uint32_t wpBefore = isAudio ? FAST_READ32(ring + 0x18u) : 0u;
+            const uint32_t rpBefore = isAudio ? FAST_READ32(ring + 0x14u) : 0u;
 
             sub_005634D0_0x5634d0(rdram, ctx, runtime);
 
             if (freshEntry)
             {
+                // PS2X_MOVIE_PUB_PROBE=1：只读，确认 0x5635F8 的 bnel 是否让正常提交跳过 +0x10。
+                static const bool s_pubProbe = (std::getenv("PS2X_MOVIE_PUB_PROBE") != nullptr);
+                if (s_pubProbe && isAudio)
+                {
+                    const uint32_t cAfter = FAST_READ32(ring + 0x0Cu);
+                    const uint32_t aAfter = FAST_READ32(ring + 0x10u);
+                    const uint32_t wpAfter = FAST_READ32(ring + 0x18u);
+                    const uint32_t rpAfter = FAST_READ32(ring + 0x14u);
+                    static std::atomic<uint32_t> s_pubN{0u};
+                    const uint32_t k = s_pubN.fetch_add(1u);
+                    if (k < 40u || (k % 256u) == 0u)
+                    {
+                        RUNTIME_LOG("[pubp] n=" << std::dec << k
+                                                << " ent=0x" << std::hex << entryPc
+                                                << " slot=" << std::dec << movieRingSlotIndex(ring)
+                                                << " mode=" << mode
+                                                << " len=0x" << std::hex << len
+                                                << " src=0x" << src
+                                                << " c=0x" << cBefore << "->0x" << cAfter
+                                                << " a10=0x" << aBefore << "->0x" << aAfter
+                                                << " wp=0x" << wpBefore << "->0x" << wpAfter
+                                                << " rp=0x" << rpBefore << "->0x" << rpAfter
+                                                << std::dec << std::endl);
+                    }
+                }
                 movieRingProbeRecord(rdram, runtime, ring, kRingOpPublish, static_cast<int>(mode), len);
                 // 只观测、不写入：实测在 mode=1 投递后补 +0x10 会让它长期停在满值 0x5DCC，
-                // 泵据此读到未就绪区域，直接黑屏。记账方向作废，保留探针待重新定性（docs §20.37）。
+                // 泵据此读到未就绪区域，直接黑屏。记账方向作废，保留探针待重新定性（docs §20.46）。
                 if (isAudio && mode == 1u && len != 0u && movieRingEnqueueEnabled())
                 {
                     const uint32_t before = FAST_READ32(ring + 0x10u);
@@ -993,6 +1045,34 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 s_last = ret;
                 RUNTIME_LOG("[mready] n=" << std::dec << n
                                            << " a0=0x" << std::hex << a0
+                                           << " ret=0x" << ret << std::dec << std::endl);
+            }
+        }
+
+        // 0x592B38 = 影片步进的前置检查（带协程式重入标签）。
+        // 直接测它本身的返回值：非 0 会让调用者整帧提前返回、不调 GetPicture。
+        void movieStepCheckProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x592B38u);
+            const uint32_t obj = getRegU32(ctx, 4);
+            sub_00592B38_0x592b38(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            const uint32_t ret = getRegU32(ctx, 2);
+            const uint32_t s0 = obj != 0u ? FAST_READ32(obj + 0x1FC0u) : 0u;
+            const uint32_t f168 = s0 != 0u ? FAST_READ32(s0 + 0x168u) : 0u;
+            static uint32_t s_n = 0u;
+            const uint32_t n = s_n++;
+            static uint32_t s_last = 0xFFFFFFFFu;
+            if (ret != s_last || (n % 120u) == 0u)
+            {
+                s_last = ret;
+                RUNTIME_LOG("[mcheck] n=" << std::dec << n
+                                           << " obj=0x" << std::hex << obj
+                                           << " s0=0x" << s0
+                                           << " f168=0x" << f168
                                            << " ret=0x" << ret << std::dec << std::endl);
             }
         }
@@ -2399,7 +2479,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x539B18u, &movieState2ProbeHook) &&
                                        runtime->replaceFunction(0x543038u, &moviePosUpdateProbeHook) &&
                                        runtime->replaceFunction(0x592880u, &movieStepProbeHook) &&
-                                       runtime->replaceFunction(0x594618u, &movieReadyCheckProbeHook);
+                                       runtime->replaceFunction(0x594618u, &movieReadyCheckProbeHook) &&
+                                       runtime->replaceFunction(0x592B38u, &movieStepCheckProbeHook);
             (void)movieTraceEnabled();
             RUNTIME_LOG("[ring-hook] audioSlots=slot4(0x7AE860)|slot5(0x7AE8A0)"
                         << " claim=" << submitOk

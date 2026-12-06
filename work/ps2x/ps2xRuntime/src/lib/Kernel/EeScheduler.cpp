@@ -40,8 +40,11 @@ namespace
     constexpr uint32_t WEF_OR = 0x01u;
     constexpr uint32_t WEF_CLEAR = 0x10u;
     constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
-    // NTSC 场频 60Hz：VBlank 每 16.67ms 一次；游戏自己按每两场渲染一次得到 30fps。
-    constexpr auto kVBlankPeriod = std::chrono::microseconds(16667);
+    // NTSC 场频是 60000/1001 Hz（≈59.94），不是 60.00。此前用 16667µs 让场钟比真实快 0.1%，
+    // 与 MPEG 的 PTS→场数换算（MPEG.cpp 的 mpegPtsDeltaToVSyncQ32，按 59.94 算）不同源。
+    // 改成真实场频后，场钟与影片时间轴按同一速率推进；影片出帧的 ±1 帧量化和交付提前量
+    // 由 MPEG.cpp 的 GetPicture 处理（见那里的 handoffTargetQ32 注释）。
+    constexpr auto kVBlankPeriod = std::chrono::microseconds(16683);
     constexpr auto kVBlankDuration = std::chrono::microseconds(500);
     constexpr uint64_t kAlarmTickMicroseconds = 64u;
     constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
@@ -113,7 +116,8 @@ namespace
         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
     }
 
-    constexpr uint64_t kVBlankPeriodCycles = microsecondsToEeCycles(16667u);
+    // 与上面的 kVBlankPeriod 保持一致：一个 NTSC 场 = 1001/60000 s ≈ 16683µs。
+    constexpr uint64_t kVBlankPeriodCycles = microsecondsToEeCycles(16683u);
     constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
     constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
 

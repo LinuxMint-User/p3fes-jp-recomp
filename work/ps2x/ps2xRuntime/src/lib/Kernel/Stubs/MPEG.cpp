@@ -4778,6 +4778,35 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         // 重编译产物里曾用常量 1 硬顶，导致播完永远退不出影片模式。
         // 由宿主按真实状态维护：出帧时置 1，结束闩锁时置 0。
         mpegGuestWrite32(rdram, 0x7B4A20u, 0u);
+
+        // 影片会话完成链（docs §20.43）：上层场景机 0x10A6A0 只接受影片槽
+        // [slot+4] == 3/4；任务层 0x586740 只有在“设备状态字节 +1 == 4”时才把
+        // [slot+4] 置 4。实测播完时设备只走到 3（[ptick] dev1=3），收尾那一步
+        // （0x5477B0）没被走到，所以会话永远不结束。这里按真实的下一状态补上：
+        // 当前槽指针由 guest 自己发布在 0x7B6008，设备指针在 slot+0x40。
+        uint32_t movieSlot = 0u;
+        if (uint8_t *slotPtr = getMemPtr(rdram, 0x7B6008u))
+        {
+            movieSlot = *reinterpret_cast<uint32_t *>(slotPtr);
+        }
+        if (movieSlot >= 0x100000u && movieSlot < 0x02000000u && (movieSlot & 3u) == 0u)
+        {
+            uint32_t movieDevice = 0u;
+            if (uint8_t *devPtr = getMemPtr(rdram, movieSlot + 0x40u))
+            {
+                movieDevice = *reinterpret_cast<uint32_t *>(devPtr);
+            }
+            if (movieDevice >= 0x100000u && movieDevice < 0x02000000u)
+            {
+                if (uint8_t *statePtr = getMemPtr(rdram, movieDevice + 1u))
+                {
+                    *statePtr = 4u;
+                }
+            }
+            mpegGuestWrite32(rdram, movieSlot + 4u, 4u);
+            RUNTIME_LOG("[mpeg:end] slot=0x" << std::hex << movieSlot
+                        << " dev=0x" << movieDevice << std::dec << std::endl);
+        }
         RUNTIME_LOG("[mpeg:end] signaled picture-end callbacks mpeg=0x" << std::hex << mpegAddr
                     << std::dec << std::endl);
     }

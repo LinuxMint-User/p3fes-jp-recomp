@@ -271,6 +271,7 @@ private:
     void queueQ(float value, uint32_t latency, uint32_t statusDi);
     void queueP(float value, uint32_t latency);
     void queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask);
+    void traceVu1Load(uint32_t address, uint32_t vf, const float data[4]);
     void queueVfWrite(uint8_t reg, uint8_t laneMask, const float value[4], uint32_t latency);
     void queueViWrite(uint8_t reg, int32_t value, uint32_t latency);
     void queueAccWrite(uint8_t laneMask, const float value[4], uint32_t latency);

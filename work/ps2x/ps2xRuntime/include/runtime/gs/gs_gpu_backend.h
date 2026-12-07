@@ -80,6 +80,11 @@ public:
         uint32_t textureWidth = 0u;
         uint32_t textureHeight = 0u;
         bool textureLinear = false;
+        uint8_t texturePsm = 0u;
+        uint32_t textureCbp = 0u;
+        uint8_t textureCpsm = 0u;
+        uint8_t textureCsm = 0u;
+        uint8_t textureCsa = 0u;
         // UploadRegion：VRAM 写入的像素快照。
         GsRegionUpload region{};
         // Present：GPU 成品帧 dump/上屏用（显示源帧 + 显示尺寸 + 读取原点 + vsync tick）。

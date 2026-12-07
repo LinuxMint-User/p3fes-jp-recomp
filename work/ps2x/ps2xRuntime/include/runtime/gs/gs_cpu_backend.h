@@ -127,6 +127,7 @@ private:
     struct DecodedClutKey
     {
         uint32_t generation = 0xFFFFFFFFu;
+        uint32_t cbp = 0xFFFFFFFFu;
         uint32_t cpsm = 0xFFFFFFFFu;
         uint32_t csm = 0xFFFFFFFFu;
         uint32_t csa = 0xFFFFFFFFu;
@@ -149,6 +150,7 @@ private:
         uint32_t tbw = 0xFFFFFFFFu;
         uint32_t cbp = 0xFFFFFFFFu;
         uint32_t cpsm = 0xFFFFFFFFu;
+        uint32_t csm = 0xFFFFFFFFu;
         uint32_t csa = 0xFFFFFFFFu;
         uint32_t tw = 0xFFFFFFFFu;
         uint32_t th = 0xFFFFFFFFu;

@@ -1,6 +1,8 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_probe_stats.h"
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 enum VIFCmd : uint8_t
@@ -44,6 +46,111 @@ namespace
     VifProbeCounters g_vifProbe;
 
     constexpr uint8_t kGifFmtImage = 2u;
+
+    // [PROBE] PS2X_VIF1_DUMPUNPACK=1：按“签名”打印 VIF1 UNPACK 参数（格式/掩码/CL/WL/模式/源数据）。
+    // 同一签名只打印首次出现（附首个源数据 16 字节与全局序号），避免 30000 条上限把 3D 场景截掉。
+    bool vifUnpackDumpEnabled()
+    {
+        static const bool enabled = std::getenv("PS2X_VIF1_DUMPUNPACK") != nullptr;
+        return enabled;
+    }
+
+    struct VifUnpackSignature
+    {
+        uint64_t key;
+        uint64_t mask;
+        uint32_t count;
+        uint8_t src[16];
+    };
+    constexpr uint32_t kUnpackSigCapacity = 512u;
+    VifUnpackSignature g_unpackSigs[kUnpackSigCapacity];
+    uint32_t g_unpackSigUsed = 0u;
+    uint64_t g_unpackTotal = 0u;
+    bool g_unpackSigFullReported = false;
+
+    void logVifUnpack(uint32_t maskFlag, uint32_t vn, uint32_t vl, uint32_t num,
+                      uint32_t imm, uint32_t dest, uint32_t cl, uint32_t wl, uint32_t stcycl,
+                      uint32_t mode, uint32_t mask, uint32_t bytes,
+                      const uint8_t *src, uint32_t srcAvailable, uint32_t srcAddr)
+    {
+        if (!vifUnpackDumpEnabled())
+            return;
+        const uint64_t key = static_cast<uint64_t>(dest & 0x3FFu) |
+                             (static_cast<uint64_t>(maskFlag) << 10) |
+                             (static_cast<uint64_t>(vn) << 11) |
+                             (static_cast<uint64_t>(vl) << 13) |
+                             (static_cast<uint64_t>(num) << 15) |
+                             (static_cast<uint64_t>(mode) << 23) |
+                             (static_cast<uint64_t>(stcycl) << 25) |
+                             (static_cast<uint64_t>((imm >> 14) & 1u) << 41);
+        const uint64_t keyMask = mask;
+        const uint64_t n = g_unpackTotal++;
+        const uint32_t srcBytes = (bytes < 16u) ? bytes : 16u;
+
+        uint32_t slot = kUnpackSigCapacity;
+        for (uint32_t i = 0; i < g_unpackSigUsed; ++i)
+        {
+            if (g_unpackSigs[i].key == key && g_unpackSigs[i].mask == keyMask)
+            {
+                slot = i;
+                break;
+            }
+        }
+        VifUnpackSignature *entry = nullptr;
+        uint32_t sigIndex = slot;
+        if (slot < kUnpackSigCapacity)
+        {
+            entry = &g_unpackSigs[slot];
+            ++entry->count;
+            // 每 512 次重放一次源数据快照，覆盖后出现的场景（比如 3D），不刷屏。
+            if ((entry->count & 0x1FFu) != 0u)
+                return;
+        }
+        else
+        {
+            if (g_unpackSigUsed >= kUnpackSigCapacity)
+            {
+                if (!g_unpackSigFullReported)
+                {
+                    g_unpackSigFullReported = true;
+                    std::fprintf(stderr, "[vif:unpack] signature table full (%u)\n",
+                                 kUnpackSigCapacity);
+                }
+                return;
+            }
+            sigIndex = g_unpackSigUsed++;
+            entry = &g_unpackSigs[sigIndex];
+            entry->key = key;
+            entry->mask = keyMask;
+            entry->count = 1u;
+        }
+
+        std::memset(entry->src, 0, sizeof(entry->src));
+        if (src && srcAvailable >= srcBytes)
+            std::memcpy(entry->src, src, srcBytes);
+
+        char hex[33] = {};
+        static const char *digits = "0123456789abcdef";
+        for (uint32_t i = 0; i < 16u; ++i)
+        {
+            hex[i * 2u] = digits[(entry->src[i] >> 4) & 0xFu];
+            hex[i * 2u + 1u] = digits[entry->src[i] & 0xFu];
+        }
+        if (srcAddr == 0xFFFFFFFFu)
+            std::fprintf(stderr,
+                         "[vif:unpack] sig=%u cnt=%u n=%llu m=%u vn=%u vl=%u num=%u imm=0x%04x "
+                         "dest=0x%03x cl=%u wl=%u stcycl=0x%04x mode=%u mask=%08x bytes=%u "
+                         "srcAddr=na src=%s\n",
+                         sigIndex, entry->count, static_cast<unsigned long long>(n), maskFlag, vn,
+                         vl, num, imm, dest, cl, wl, stcycl, mode, mask, bytes, hex);
+        else
+            std::fprintf(stderr,
+                         "[vif:unpack] sig=%u cnt=%u n=%llu m=%u vn=%u vl=%u num=%u imm=0x%04x "
+                         "dest=0x%03x cl=%u wl=%u stcycl=0x%04x mode=%u mask=%08x bytes=%u "
+                         "srcAddr=0x%x src=%s\n",
+                         sigIndex, entry->count, static_cast<unsigned long long>(n), maskFlag, vn,
+                         vl, num, imm, dest, cl, wl, stcycl, mode, mask, bytes, srcAddr, hex);
+    }
 
     uint32_t pendingGifImageQwc(const uint8_t *data, uint32_t sizeBytes)
     {
@@ -318,6 +425,13 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
     g_vifProbe.calls.fetch_add(1, std::memory_order_relaxed);
     g_vifProbe.bytes.fetch_add(sizeBytes, std::memory_order_relaxed);
 
+    // [PROBE] UNPACK 源数据的 guest 物理地址基址，用于和 PCSX2 EE RAM 同地址对照。
+    uint32_t guestBase = 0xFFFFFFFFu;
+    if (data >= m_rdram && data < m_rdram + PS2_RAM_SIZE)
+        guestBase = static_cast<uint32_t>(data - m_rdram);
+    else if (data >= m_scratchpad && data < m_scratchpad + PS2_SCRATCHPAD_SIZE)
+        guestBase = PS2_SCRATCHPAD_BASE + static_cast<uint32_t>(data - m_scratchpad);
+
     uint32_t pos = 0;
 
     while (pos + 4 <= sizeBytes)
@@ -371,6 +485,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_STCYCL)
         {
             vif1_regs.cycle = imm;
+            if (vifUnpackDumpEnabled())
+                std::fprintf(stderr, "[vif:stcycl] cl=%u wl=%u\n", imm & 0xFFu, (imm >> 8) & 0xFFu);
             continue;
         }
         else if (opcode == VIF_OFFSET)
@@ -397,6 +513,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         else if (opcode == VIF_STMOD)
         {
             vif1_regs.mode = imm & 3u;
+            if (vifUnpackDumpEnabled())
+                std::fprintf(stderr, "[vif:stmod] mode=%u\n", vif1_regs.mode);
             continue;
         }
         else if (opcode == VIF_MSKPATH3)
@@ -466,6 +584,8 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             std::memcpy(&maskValue, data + pos, sizeof(maskValue));
             vif1_regs.mask = maskValue;
             pos += 4;
+            if (vifUnpackDumpEnabled())
+                std::fprintf(stderr, "[vif:stmask] 0x%08x\n", maskValue);
             continue;
         }
         else if (opcode == VIF_STROW)
@@ -474,6 +594,10 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 break;
             std::memcpy(vif1_regs.row, data + pos, 16);
             pos += 16;
+            if (vifUnpackDumpEnabled())
+                std::fprintf(stderr, "[vif:strow] %08x %08x %08x %08x\n",
+                             vif1_regs.row[0], vif1_regs.row[1],
+                             vif1_regs.row[2], vif1_regs.row[3]);
             continue;
         }
         else if (opcode == VIF_STCOL)
@@ -482,6 +606,10 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 break;
             std::memcpy(vif1_regs.col, data + pos, 16);
             pos += 16;
+            if (vifUnpackDumpEnabled())
+                std::fprintf(stderr, "[vif:stcol] %08x %08x %08x %08x\n",
+                             vif1_regs.col[0], vif1_regs.col[1],
+                             vif1_regs.col[2], vif1_regs.col[3]);
             continue;
         }
         else if (opcode == VIF_MPG)
@@ -595,6 +723,13 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 vuAddr = (vuAddr + (vif1_regs.tops & 0x3FFu)) & 0x3FFu;
 
             const bool zeroExtend = (imm & 0x4000u) != 0u;
+
+            logVifUnpack(maskEnable ? 1u : 0u, vn, vl, num, imm, vuAddr, cl, wl,
+                         vif1_regs.cycle & 0xFFFFu,
+                         vif1_regs.mode & 3u, vif1_regs.mask, totalBytes,
+                         (pos < sizeBytes) ? (data + pos) : nullptr,
+                         (pos < sizeBytes) ? (sizeBytes - pos) : 0u,
+                         (guestBase == 0xFFFFFFFFu) ? guestBase : (guestBase + pos));
 
             if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
             {
@@ -721,17 +856,47 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                     }
                     else if (vl == 3u && vn == 3u)
                     {
-                        // V4-5: packed color-like format in a single 16-bit value.
+                        // V4-5: 16-bit packed RGBA5551，按 PCSX2 UNPACK_V4_5 展开到 8 位：
+                        // R=bits0-4<<3, G=bits5-9<<3, B=bits10-14<<3, A=bit15<<7(=0 或 0x80)。
                         uint16_t packed = 0;
                         std::memcpy(&packed, srcVec, sizeof(packed));
-                        decompressed[0] = packed & 0x1Fu;
-                        decompressed[1] = (packed >> 5) & 0x1Fu;
-                        decompressed[2] = (packed >> 10) & 0x1Fu;
-                        decompressed[3] = (packed >> 15) & 0x01u;
+                        decompressed[0] = (static_cast<uint32_t>(packed) & 0x1Fu) << 3;
+                        decompressed[1] = (static_cast<uint32_t>(packed) >> 2) & 0xF8u;
+                        decompressed[2] = (static_cast<uint32_t>(packed) >> 7) & 0xF8u;
+                        decompressed[3] = (static_cast<uint32_t>(packed) >> 8) & 0x80u;
                     }
                     else
                     {
                         handledFormat = false;
+                    }
+
+                    // 3-component unpacks use the V4 unpacker on real hardware (PCSX2 v2.8.2
+                    // VIFfuncTable: upkNum 8..10 -> UNPACK_V4), so W is read from src[3],
+                    // i.e. the first component of the following source vector.
+                    if (handledFormat && components == 3 && vl <= 2u)
+                    {
+                        const uint32_t elementBytes = (vl == 0u) ? 4u : ((vl == 1u) ? 2u : 1u);
+                        const uint32_t sourceOffset = static_cast<uint32_t>(srcVec - srcBase);
+                        const uint32_t sourceSpan = sourceVectorCount * bytesPerVector;
+                        if (sourceOffset + 4u * elementBytes <= sourceSpan)
+                        {
+                            if (vl == 0u)
+                            {
+                                uint32_t extra = 0;
+                                std::memcpy(&extra, srcVec + 12, sizeof(extra));
+                                decompressed[3] = extra;
+                            }
+                            else if (vl == 1u)
+                            {
+                                uint16_t extra = 0;
+                                std::memcpy(&extra, srcVec + 6, sizeof(extra));
+                                decompressed[3] = extend16(extra);
+                            }
+                            else
+                            {
+                                decompressed[3] = extend8(srcVec[3]);
+                            }
+                        }
                     }
 
                     // Unknown compressed format fallback: preserve legacy raw-copy behavior.
@@ -744,8 +909,21 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
 
                     const bool canAdd = (vl != 3u || vn != 3u);
                     const uint32_t mode = vif1_regs.mode & 3u;
-                    const uint32_t colIdx = (cyclePos > 3u) ? 3u : cyclePos;
-                    const uint32_t maskCycle = (cyclePos > 3u) ? 3u : cyclePos;
+                    // STMASK: 4 groups of 4 components.  Hardware advances the group counter
+                    // once per written vector (PCSX2 v2.8.2 _nVifUnpackLoop: ++vif.cl, reset
+                    // when vif.cl >= STCYCL.WL) and writeXYZW selects group min(vif.cl,3).
+                    // So the group is the position inside the WL-long write cycle.
+                    const uint32_t cyclePosMask = writeIndex % wl;
+                    const uint32_t maskCycle = (cyclePosMask < 3u) ? cyclePosMask : 3u;
+                    const uint32_t colIdx = maskCycle;
+
+                    // V2 unpacks replicate both components into z/w (real hardware behavior,
+                    // PCSX2 UNPACK_V2); several games depend on it.
+                    if (handledFormat && canAdd && components == 2)
+                    {
+                        decompressed[2] = decompressed[0];
+                        decompressed[3] = decompressed[1];
+                    }
 
                     for (uint32_t field = 0u; field < 4u; ++field)
                     {
@@ -766,11 +944,23 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                             if (handledFormat)
                             {
                                 writeVal = decompressed[field];
-                                if (canAdd && (mode == 1u || mode == 2u))
+                                if (canAdd)
                                 {
-                                    writeVal = writeVal + vif1_regs.row[field];
-                                    if (mode == 2u)
+                                    // PCSX2 writeXYZW: mode 1 adds MaskRow, mode 2 adds and
+                                    // stores MaskRow, mode 3 stores MaskRow without adding.
+                                    if (mode == 1u)
+                                    {
+                                        writeVal = writeVal + vif1_regs.row[field];
+                                    }
+                                    else if (mode == 2u)
+                                    {
+                                        writeVal = writeVal + vif1_regs.row[field];
                                         vif1_regs.row[field] = writeVal;
+                                    }
+                                    else if (mode == 3u)
+                                    {
+                                        vif1_regs.row[field] = writeVal;
+                                    }
                                 }
                             }
                         }

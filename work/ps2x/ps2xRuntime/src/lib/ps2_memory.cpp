@@ -4,6 +4,7 @@
 #include "ps2_log.h"
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -1600,6 +1601,65 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 
                     if (!chainBuf.empty())
                     {
+                        // [PROBE] VIF1 链刚拷贝完时（原始内存还没被游戏复用），若包含宿舍坐标
+                        // -139.710083f（C8 B5 0B C3），立即落盘 EE RAM + scratchpad。
+                        if (channelBase == 0x10009000u && std::getenv("PS2X_DUMP_EE_RAM") != nullptr)
+                        {
+                            static std::atomic<bool> s_eepDumpDone{false};
+                            if (!s_eepDumpDone.load(std::memory_order_relaxed))
+                            {
+                                bool found = false;
+                                for (size_t i = 0u; i + 4u <= chainBuf.size(); ++i)
+                                {
+                                    if (chainBuf[i] == 0xC8u && chainBuf[i + 1u] == 0xB5u &&
+                                        chainBuf[i + 2u] == 0x0Bu && chainBuf[i + 3u] == 0xC3u)
+                                    {
+                                        found = true;
+                                        break;
+                                    }
+                                }
+                                // 还必须是 V4-32 且 num=24/84 的 UNPACK 链（排除碰巧包含该浮点的数据块）。
+                                bool hasVertexUnpack = false;
+                                if (found)
+                                {
+                                    for (size_t i = 0u; i + 4u <= chainBuf.size(); ++i)
+                                    {
+                                        const uint32_t w = static_cast<uint32_t>(chainBuf[i]) |
+                                                           (static_cast<uint32_t>(chainBuf[i + 1u]) << 8) |
+                                                           (static_cast<uint32_t>(chainBuf[i + 2u]) << 16) |
+                                                           (static_cast<uint32_t>(chainBuf[i + 3u]) << 24);
+                                        if ((w & 0xFFFF0000u) == 0x6C180000u ||
+                                            (w & 0xFFFF0000u) == 0x6C540000u)
+                                        {
+                                            hasVertexUnpack = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                found = found && hasVertexUnpack;
+                                if (found && !s_eepDumpDone.exchange(true))
+                                {
+                                    if (FILE *f = std::fopen("/tmp/ps2x_eeram.bin", "wb"))
+                                    {
+                                        std::fwrite(m_rdram, 1u, PS2_RAM_SIZE, f);
+                                        std::fclose(f);
+                                    }
+                                    if (FILE *f = std::fopen("/tmp/ps2x_scratch.bin", "wb"))
+                                    {
+                                        std::fwrite(m_scratchpad, 1u, PS2_SCRATCHPAD_SIZE, f);
+                                        std::fclose(f);
+                                    }
+                                    if (FILE *f = std::fopen("/tmp/ps2x_vif1chain.bin", "wb"))
+                                    {
+                                        std::fwrite(chainBuf.data(), 1u, chainBuf.size(), f);
+                                        std::fclose(f);
+                                    }
+                                    std::fprintf(stderr, "[probe:eeram] dumped at chained DMA chainBytes=%zu\n",
+                                                 chainBuf.size());
+                                }
+                            }
+                        }
+
                         PendingTransfer pt;
                         pt.fromScratchpad = false;
                         pt.srcAddr = 0;

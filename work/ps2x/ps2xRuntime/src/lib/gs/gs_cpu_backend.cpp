@@ -2808,7 +2808,7 @@ namespace
 
 bool GSCpuBackend::DecodedClutKey::operator==(const DecodedClutKey &other) const
 {
-    return generation == other.generation && cpsm == other.cpsm &&
+    return generation == other.generation && cbp == other.cbp && cpsm == other.cpsm &&
            csm == other.csm && csa == other.csa && psm == other.psm && ta0 == other.ta0 &&
            ta1 == other.ta1 && aem == other.aem;
 }
@@ -2847,6 +2847,7 @@ const uint32_t *GSCpuBackend::DecodedClutFor(const GSTex0Reg &tex, const GSTexaR
 {
     DecodedClutKey key{};
     key.generation = m_clutGeneration;
+    key.cbp = tex.cbp;
     key.cpsm = tex.cpsm;
     key.csm = tex.csm;
     key.csa = tex.csa;
@@ -2922,7 +2923,7 @@ namespace
 bool GSCpuBackend::DecodedTextureKey::operator==(const DecodedTextureKey &other) const
 {
     return tbp0 == other.tbp0 && tbw == other.tbw && cbp == other.cbp && cpsm == other.cpsm &&
-           csa == other.csa && tw == other.tw && th == other.th && psm == other.psm &&
+           csm == other.csm && csa == other.csa && tw == other.tw && th == other.th && psm == other.psm &&
            ta0 == other.ta0 && ta1 == other.ta1 && aem == other.aem;
 }
 
@@ -3027,9 +3028,15 @@ const GSCpuBackend::DecodedTexture *GSCpuBackend::AcquireDecodedTexture(const GS
     if (paletted)
     {
         // 调色板纹理只缓存索引，CLUT 仍逐图元解码（支持调色板动画）。
+        // CLUT 参数（cbp/cpsm/csm/csa）与 TEXA 一起进键：同一张贴图换调色板或换
+        // TEXA 时必须换槽，否则会复用上一次展开好的 gpuRgba（旧色/旧 alpha）。
         key.cbp = tex.cbp;
         key.cpsm = tex.cpsm;
+        key.csm = tex.csm;
         key.csa = tex.csa;
+        key.ta0 = texa.ta0;
+        key.ta1 = texa.ta1;
+        key.aem = texa.aem ? 1u : 0u;
     }
     else
     {

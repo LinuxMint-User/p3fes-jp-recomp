@@ -45,6 +45,155 @@ namespace
         std::atomic<uint32_t> lastKickTop{0};
     };
     Vu1ProbeCounters g_vu1Probe;
+
+    // [PROBE] PS2X_VU1_STORETRACE=1：记录 VU1 数据内存写入与 VF 写入轨迹。
+    // XGKICK 结束时筛出落在 kick 缓冲范围内的写入，用于定位顶点色 G/A lane 被谁写成 0。
+    struct Vu1StoreTraceEntry
+    {
+        uint32_t pc;
+        uint32_t address;
+        uint32_t laneMask;
+        uint32_t words[4];
+    };
+    struct Vu1VfTraceEntry
+    {
+        uint32_t pc;
+        uint32_t laneMask;
+        uint32_t value[4];
+        uint8_t reg;
+        uint8_t _pad[3];
+    };
+    constexpr uint32_t kVu1StoreTraceCapacity = 1u << 16;
+    constexpr uint32_t kVu1VfTraceCapacity = 1u << 14;
+    Vu1StoreTraceEntry g_vu1StoreTrace[kVu1StoreTraceCapacity];
+    Vu1VfTraceEntry g_vu1VfTrace[kVu1VfTraceCapacity];
+    std::atomic<uint32_t> g_vu1StoreTraceWrite{0};
+    std::atomic<uint32_t> g_vu1VfTraceWrite{0};
+
+    bool vu1StoreTraceEnabled()
+    {
+        static const bool enabled = std::getenv("PS2X_VU1_STORETRACE") != nullptr;
+        return enabled;
+    }
+
+    // [PROBE] 有序内存事件（store + load）：同一个环形缓冲按写入顺序保存，
+    // XGKICK 时整段落盘，用于直接回答“某个向量是谁写的、又是谁读走的”。
+    struct Vu1MemTraceEntry
+    {
+        uint32_t pc;
+        uint32_t address;
+        uint32_t aux; // store: laneMask, load: 目的 VF
+        uint32_t isLoad;
+        uint32_t words[4];
+    };
+    constexpr uint32_t kVu1MemTraceCapacity = 1u << 16;
+    Vu1MemTraceEntry g_vu1MemTrace[kVu1MemTraceCapacity];
+    std::atomic<uint32_t> g_vu1MemTraceWrite{0};
+
+    void recordVu1MemTrace(uint32_t isLoad, uint32_t pc, uint32_t address, uint32_t aux,
+                           const uint32_t words[4])
+    {
+        const uint32_t index =
+            g_vu1MemTraceWrite.fetch_add(1, std::memory_order_relaxed) % kVu1MemTraceCapacity;
+        Vu1MemTraceEntry &entry = g_vu1MemTrace[index];
+        entry.pc = pc;
+        entry.address = address;
+        entry.aux = aux;
+        entry.isLoad = isLoad;
+        std::memcpy(entry.words, words, sizeof(entry.words));
+    }
+
+    void recordVu1Store(uint32_t pc, uint32_t address, uint32_t laneMask,
+                        const uint32_t words[4])
+    {
+        const uint32_t index =
+            g_vu1StoreTraceWrite.fetch_add(1, std::memory_order_relaxed) % kVu1StoreTraceCapacity;
+        Vu1StoreTraceEntry &entry = g_vu1StoreTrace[index];
+        entry.pc = pc;
+        entry.address = address;
+        entry.laneMask = laneMask;
+        std::memcpy(entry.words, words, sizeof(entry.words));
+        recordVu1MemTrace(0u, pc, address, laneMask, words);
+    }
+
+    void recordVu1Load(uint32_t pc, uint32_t address, uint32_t vf, const uint32_t words[4])
+    {
+        recordVu1MemTrace(1u, pc, address, vf, words);
+    }
+
+    void recordVu1VfWrite(uint32_t pc, uint8_t reg, uint32_t laneMask, const float value[4])
+    {
+        const uint32_t index =
+            g_vu1VfTraceWrite.fetch_add(1, std::memory_order_relaxed) % kVu1VfTraceCapacity;
+        Vu1VfTraceEntry &entry = g_vu1VfTrace[index];
+        entry.pc = pc;
+        entry.reg = reg;
+        entry.laneMask = laneMask;
+        std::memcpy(entry.value, value, sizeof(entry.value));
+    }
+
+    void dumpVu1StoreTrace(uint32_t sourceAddress, uint32_t totalBytes,
+                           uint32_t dataSize, uint32_t seq)
+    {
+        char path[64];
+        std::snprintf(path, sizeof(path), "/tmp/ps2x_vu1trace_%u.txt", seq);
+        FILE *fp = std::fopen(path, "wb");
+        if (!fp)
+            return;
+
+        std::fprintf(fp, "# kick src=0x%x bytes=%u dataSize=%u\n",
+                     sourceAddress, totalBytes, dataSize);
+
+        // 有序读写事件（同一环形缓冲，按发生顺序），只落最后 4096 条：
+        // L = LQ 读（addr/vf/读到的 4 个 word），S = SQ/SD/SQI 写（addr/掩码/写入值）。
+        const uint32_t memTotal = g_vu1MemTraceWrite.load(std::memory_order_relaxed);
+        const uint32_t memCount =
+            (memTotal < kVu1MemTraceCapacity) ? memTotal : kVu1MemTraceCapacity;
+        const uint32_t memStart =
+            (memTotal + kVu1MemTraceCapacity - memCount) % kVu1MemTraceCapacity;
+        constexpr uint32_t kMemTail = 4096u;
+        const uint32_t memShow = (memCount < kMemTail) ? memCount : kMemTail;
+        for (uint32_t i = 0; i < memShow; ++i)
+        {
+            const Vu1MemTraceEntry &entry =
+                g_vu1MemTrace[(memStart + memCount - memShow + i) % kVu1MemTraceCapacity];
+            if (entry.isLoad)
+                std::fprintf(fp,
+                             "L pc=0x%05x addr=0x%04x vf%02u words=%08x %08x %08x %08x\n",
+                             entry.pc, entry.address, entry.aux,
+                             entry.words[0], entry.words[1],
+                             entry.words[2], entry.words[3]);
+            else
+                std::fprintf(fp,
+                             "S pc=0x%05x addr=0x%04x mask=%x words=%08x %08x %08x %08x\n",
+                             entry.pc, entry.address, entry.aux,
+                             entry.words[0], entry.words[1],
+                             entry.words[2], entry.words[3]);
+        }
+
+        constexpr uint32_t kVfTail = 4096u;
+        const uint32_t vfTotal = g_vu1VfTraceWrite.load(std::memory_order_relaxed);
+        const uint32_t vfCount = (vfTotal < kVfTail) ? vfTotal : kVfTail;
+        const uint32_t vfStart =
+            (vfTotal + kVu1VfTraceCapacity - vfCount) % kVu1VfTraceCapacity;
+        for (uint32_t i = 0; i < vfCount; ++i)
+        {
+            const Vu1VfTraceEntry &entry =
+                g_vu1VfTrace[(vfStart + i) % kVu1VfTraceCapacity];
+            std::fprintf(fp,
+                         "V pc=0x%05x vf%02u mask=%x value=%08x %08x %08x %08x\n",
+                         entry.pc, entry.reg, entry.laneMask,
+                         entry.value[0], entry.value[1],
+                         entry.value[2], entry.value[3]);
+        }
+
+        std::fclose(fp);
+        RUNTIME_LOG("[3d:vu1trace] seq=" << seq
+                                         << " src=0x" << std::hex << sourceAddress << std::dec
+                                         << " bytes=" << totalBytes
+                                         << " memEvents=" << memShow
+                                         << " vfWrites=" << vfCount << std::endl);
+    }
 }
 
 VU1ProbeStats getVU1ProbeStats()
@@ -699,8 +848,29 @@ void VU1Interpreter::queueP(float value, uint32_t latency)
     reportReservedInstruction(false, 0xFFFFFFF9u);
 }
 
+void VU1Interpreter::traceVu1Load(uint32_t address, uint32_t vf, const float data[4])
+{
+    if (m_unit != Unit::VU1 || !vu1StoreTraceEnabled())
+        return;
+    uint32_t words[4];
+    std::memcpy(words, data, sizeof(words));
+    recordVu1Load(m_state.pc, address, vf, words);
+}
+
 void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask)
 {
+    if (m_unit == Unit::VU1 && vu1StoreTraceEnabled())
+    {
+        recordVu1Store(m_state.pc, address, laneMask, words);
+        // [PROBE] 常量区观察：0x3FA0..0x3FC0 正是 3D 颜色乘数（vf20）所在区域。
+        // 若这里打出 S，说明该乘数由 VU1 自己写入，pc 就是生产者；否则来自 VIF1 上传。
+        if (address >= 0x3FA0u && address <= 0x3FC0u)
+            std::fprintf(stderr,
+                         "[watch:const] S pc=0x%05x addr=0x%04x mask=%x "
+                         "words=%08x %08x %08x %08x\n",
+                         m_state.pc, address, laneMask,
+                         words[0], words[1], words[2], words[3]);
+    }
     for (PendingStore &store : m_storePipeline)
     {
         if (!store.valid)
@@ -721,6 +891,8 @@ void VU1Interpreter::queueVfWrite(uint8_t reg, uint8_t laneMask,
 {
     if (reg == 0u || laneMask == 0u)
         return;
+    if (m_unit == Unit::VU1 && vu1StoreTraceEnabled())
+        recordVu1VfWrite(m_state.pc, reg, laneMask, value);
     for (PendingVfWrite &write : m_vfWritePipeline)
     {
         if (!write.valid)
@@ -969,15 +1141,19 @@ void VU1Interpreter::finishXgkick()
     if (!m_xgkick.active)
         return;
 
-    // [PROBE] PS2X_VU1_DUMPKICK=1：循环保留最后 8 次大 kick（>=800B）的原始字节流，
-    // 另存一份 VU1 数据内存，用来和 PCSX2 GS dump 的真实包流逐字段对比。
-    if (std::getenv("PS2X_VU1_DUMPKICK") != nullptr)
+    // [PROBE] PS2X_VU1_DUMPKICK=1 / PS2X_VU1_STORETRACE=1：循环保留最后 8 次大 kick
+    //（>=800B）的原始字节流与写入轨迹，用来和 PCSX2 GS dump 的真实包流逐字段对比。
+    const bool dumpKick = std::getenv("PS2X_VU1_DUMPKICK") != nullptr;
+    const bool traceStores = vu1StoreTraceEnabled();
+    if ((dumpKick || traceStores) &&
+        m_xgkick.totalBytes >= 800u && m_xgkick.totalBytes <= (1u << 20))
     {
         static uint32_t kickDumpSeq = 0u;
-        if (m_xgkick.totalBytes >= 800u && m_xgkick.totalBytes <= (1u << 20))
+        const uint32_t dumpIndex = kickDumpSeq % 8u;
+        if (dumpKick)
         {
             char path[64];
-            std::snprintf(path, sizeof(path), "/tmp/ps2x_xgkick_%u.bin", kickDumpSeq % 8u);
+            std::snprintf(path, sizeof(path), "/tmp/ps2x_xgkick_%u.bin", dumpIndex);
             if (FILE *fp = std::fopen(path, "wb"))
             {
                 std::fwrite(m_xgkick.packet.data(), 1u, m_xgkick.totalBytes, fp);
@@ -991,8 +1167,23 @@ void VU1Interpreter::finishXgkick()
                     std::fclose(fp);
                 }
             }
-            ++kickDumpSeq;
         }
+        if (traceStores && m_activeVuData && m_activeVuDataSize > 0u)
+        {
+            dumpVu1StoreTrace(m_xgkick.sourceAddress, m_xgkick.totalBytes,
+                              m_activeVuDataSize, dumpIndex);
+            // 每 32 次大 kick 打一次 0x3FB0 的当前值（颜色乘数），用于确认它与 VU1 写入/上传的先后关系。
+            static uint32_t constSnap = 0u;
+            if ((constSnap++ & 0x1Fu) == 0u && m_activeVuDataSize >= 0x3FC0u)
+            {
+                uint32_t words[4];
+                std::memcpy(words, m_activeVuData + 0x3FB0u, sizeof(words));
+                std::fprintf(stderr,
+                             "[watch:const] kick mem3fb0=%08x %08x %08x %08x\n",
+                             words[0], words[1], words[2], words[3]);
+            }
+        }
+        ++kickDumpSeq;
     }
 
     if (m_unit == Unit::VU1)
@@ -1740,6 +1931,27 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
                                        << " pc=0x" << std::hex << m_state.pc << std::dec
                                        << " top=" << top << " itop=" << itop
                                        << " cycles=" << m_cycle << std::endl);
+        }
+        // [PROBE] PS2X_VU1_DUMPDATA=1：MSCAL 入口（VIF1 上传完成、VU1 尚未执行）
+        // 落盘 16KB 数据内存，用来区分"输入就被 UNPACK 弄丢"还是"VU1 执行算错"。
+        if (vuData != nullptr && dataSize >= 16384u &&
+            std::getenv("PS2X_VU1_DUMPDATA") != nullptr)
+        {
+            static uint32_t dataDumpSeq = 0u;
+            char path[64];
+            std::snprintf(path, sizeof(path), "/tmp/ps2x_vu1data_in_%u.bin",
+                          dataDumpSeq % 8u);
+            if (FILE *fp = std::fopen(path, "wb"))
+            {
+                std::fwrite(vuData, 1u, 16384u, fp);
+                std::fclose(fp);
+            }
+            RUNTIME_LOG("[3d:vu1data] in seq=" << dataDumpSeq
+                                               << " pc=0x" << std::hex << m_state.pc
+                                               << std::dec
+                                               << " top=" << top << " itop=" << itop
+                                               << " size=" << dataSize << std::endl);
+            ++dataDumpSeq;
         }
     }
     run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);

@@ -18,6 +18,15 @@
 #include "ps2_context.h"
 #include "runtime/ps2_address.h"
 
+// VU0 VF0 is a constant register. Evaluate the destination once and skip the
+// value expression for VF0 so generated instruction side effects stay intact.
+#define PS2_VU0_VF_WRITE(ctx, reg, value) \
+    do { \
+        const uint8_t ps2_vf_write_reg = static_cast<uint8_t>(reg); \
+        if (ps2_vf_write_reg != 0) \
+            (ctx)->vu0_vf[ps2_vf_write_reg] = (value); \
+    } while (false)
+
 static inline int32_t Ps2ExtractEpi32(__m128i v, int index)
 {
     switch (index & 3)
@@ -796,8 +805,20 @@ inline __m128i ps2_psubsw(__m128i a, __m128i b)
 #define PS2_PCEQB(a, b) _mm_cmpeq_epi8((__m128i)(a), (__m128i)(b))
 
 // Packed Absolute (PABS)
-#define PS2_PABSW(a) _mm_abs_epi32((__m128i)(a))
-#define PS2_PABSH(a) _mm_abs_epi16((__m128i)(a))
+// PABSW/PABSH saturate the minimum value (0x80000000 -> 0x7FFFFFFF, 0x8000 -> 0x7FFF)
+// as the R5900 does (PCSX2 MMI.cpp).
+inline __m128i ps2_pabsw(__m128i a)
+{
+    const __m128i r = _mm_abs_epi32(a);
+    return _mm_xor_si128(r, _mm_cmpeq_epi32(r, _mm_set1_epi32(static_cast<int>(0x80000000u))));
+}
+inline __m128i ps2_pabsh(__m128i a)
+{
+    const __m128i r = _mm_abs_epi16(a);
+    return _mm_xor_si128(r, _mm_cmpeq_epi16(r, _mm_set1_epi16(static_cast<short>(0x8000u))));
+}
+#define PS2_PABSW(a) ps2_pabsw((__m128i)(a))
+#define PS2_PABSH(a) ps2_pabsh((__m128i)(a))
 #define PS2_PABSB(a) _mm_abs_epi8((__m128i)(a))
 
 // Packed Pack (PPAC) - Packs larger elements into smaller ones
@@ -907,6 +928,51 @@ inline __m128i ps2_u64_to_epi64_pair(uint64_t value)
     return _mm_set1_epi64x(static_cast<long long>(value));
 }
 
+// Full 128-bit HI/LO move-from (EE manual, PMFHL.fmt). HI = {hi, hi1}, LO = {lo, lo1}:
+// words 0/1 of each pipeline live in hi/lo, words 2/3 in hi1/lo1.
+inline uint32_t ps2_hl_word(uint64_t v, int i) { return static_cast<uint32_t>(v >> (32 * i)); }
+inline uint16_t ps2_sat16(uint32_t w)
+{
+    const int32_t v = static_cast<int32_t>(w);
+    return static_cast<uint16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+}
+inline int64_t ps2_sat32_of64(uint32_t hiWord, uint32_t loWord)
+{
+    const int64_t v = static_cast<int64_t>((static_cast<uint64_t>(hiWord) << 32) | loWord);
+    return v > 0x7FFFFFFFLL ? 0x7FFFFFFFLL : (v < -0x80000000LL ? -0x80000000LL : v);
+}
+inline __m128i ps2_pmfhl_lw(uint64_t hi, uint64_t lo, uint64_t hi1, uint64_t lo1)
+{
+    return _mm_set_epi32(static_cast<int>(ps2_hl_word(hi1, 0)), static_cast<int>(ps2_hl_word(lo1, 0)),
+                         static_cast<int>(ps2_hl_word(hi, 0)), static_cast<int>(ps2_hl_word(lo, 0)));
+}
+inline __m128i ps2_pmfhl_uw(uint64_t hi, uint64_t lo, uint64_t hi1, uint64_t lo1)
+{
+    return _mm_set_epi32(static_cast<int>(ps2_hl_word(hi1, 1)), static_cast<int>(ps2_hl_word(lo1, 1)),
+                         static_cast<int>(ps2_hl_word(hi, 1)), static_cast<int>(ps2_hl_word(lo, 1)));
+}
+inline __m128i ps2_pmfhl_slw(uint64_t hi, uint64_t lo, uint64_t hi1, uint64_t lo1)
+{
+    return _mm_set_epi64x(ps2_sat32_of64(ps2_hl_word(hi1, 0), ps2_hl_word(lo1, 0)),
+                          ps2_sat32_of64(ps2_hl_word(hi, 0), ps2_hl_word(lo, 0)));
+}
+inline __m128i ps2_pmfhl_lh(uint64_t hi, uint64_t lo, uint64_t hi1, uint64_t lo1)
+{
+    auto h = [](uint64_t v, int i) { return static_cast<short>(static_cast<uint16_t>(v >> (16 * i))); };
+    return _mm_set_epi16(h(hi1, 2), h(hi1, 0), h(lo1, 2), h(lo1, 0), h(hi, 2), h(hi, 0), h(lo, 2), h(lo, 0));
+}
+inline __m128i ps2_pmfhl_sh(uint64_t hi, uint64_t lo, uint64_t hi1, uint64_t lo1)
+{
+    auto s = [](uint64_t v, int i) { return static_cast<short>(ps2_sat16(ps2_hl_word(v, i))); };
+    return _mm_set_epi16(s(hi1, 1), s(hi1, 0), s(lo1, 1), s(lo1, 0), s(hi, 1), s(hi, 0), s(lo, 1), s(lo, 0));
+}
+#define PS2_PMFHL4_LW(hi, lo, hi1, lo1) ps2_pmfhl_lw(hi, lo, hi1, lo1)
+#define PS2_PMFHL4_UW(hi, lo, hi1, lo1) ps2_pmfhl_uw(hi, lo, hi1, lo1)
+#define PS2_PMFHL4_SLW(hi, lo, hi1, lo1) ps2_pmfhl_slw(hi, lo, hi1, lo1)
+#define PS2_PMFHL4_LH(hi, lo, hi1, lo1) ps2_pmfhl_lh(hi, lo, hi1, lo1)
+#define PS2_PMFHL4_SH(hi, lo, hi1, lo1) ps2_pmfhl_sh(hi, lo, hi1, lo1)
+
+// Legacy two-argument forms (kept for previously generated code; they ignore HI1/LO1).
 #define PS2_PMFHL_LW(hi, lo) _mm_unpacklo_epi64(ps2_u64_to_epi64_pair(lo), ps2_u64_to_epi64_pair(hi))
 #define PS2_PMFHL_UW(hi, lo) _mm_unpackhi_epi64(ps2_u64_to_epi64_pair(lo), ps2_u64_to_epi64_pair(hi))
 #define PS2_PMFHL_SLW(hi, lo) _mm_packs_epi32(ps2_u64_to_epi64_pair(lo), ps2_u64_to_epi64_pair(hi))
@@ -1036,9 +1102,15 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
 }
 #define PS2_QFSRV(rs, rt, sa) ps2_qfsrv((__m128i)(rs), (__m128i)(rt), (uint32_t)(sa))
 #define PS2_PCPYLD(rs, rt) _mm_unpacklo_epi64(rt, rs)
-#define PS2_PEXEH(rs) _mm_shufflelo_epi16(_mm_shufflehi_epi16(rs, _MM_SHUFFLE(2, 3, 0, 1)), _MM_SHUFFLE(2, 3, 0, 1))
-#define PS2_PEXEW(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(2, 3, 0, 1))
-#define PS2_PROT3W(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(0, 3, 2, 1))
+// R5900 permutations (PCSX2 MMI.cpp), from low word to high:
+// PEXEH [2,1,0,3 | 6,5,4,7], PREVH [3,2,1,0 | 7,6,5,4], PEXCH [0,2,1,3 | 4,6,5,7] (halfwords),
+// PEXEW [2,1,0,3], PROT3W [1,2,0,3], PEXCW [0,2,1,3] (words).
+#define PS2_PEXEH(rt) _mm_shufflelo_epi16(_mm_shufflehi_epi16((rt), _MM_SHUFFLE(3, 0, 1, 2)), _MM_SHUFFLE(3, 0, 1, 2))
+#define PS2_PREVH(rt) _mm_shufflelo_epi16(_mm_shufflehi_epi16((rt), _MM_SHUFFLE(0, 1, 2, 3)), _MM_SHUFFLE(0, 1, 2, 3))
+#define PS2_PEXCH(rt) _mm_shufflelo_epi16(_mm_shufflehi_epi16((rt), _MM_SHUFFLE(3, 1, 2, 0)), _MM_SHUFFLE(3, 1, 2, 0))
+#define PS2_PEXEW(rt) _mm_shuffle_epi32((rt), _MM_SHUFFLE(3, 0, 1, 2))
+#define PS2_PROT3W(rt) _mm_shuffle_epi32((rt), _MM_SHUFFLE(3, 0, 2, 1))
+#define PS2_PEXCW(rt) _mm_shuffle_epi32((rt), _MM_SHUFFLE(3, 1, 2, 0))
 
 // Additional VU0 operations
 #define PS2_VSQRT(x) sqrtf(x)
@@ -1108,5 +1180,26 @@ static inline void Ps2SetGprLow64(R5900Context *ctx, int reg, __m128i new_low)
         if (reg_idx != 0)                  \
             ctx_ptr->r[reg_idx] = (val);   \
     } while (0)
+
+// PMULTH keeps eight signed 16x16-bit products without adding them.
+// LO={p0,p1,p4,p5}, HI={p2,p3,p6,p7}; rd={p0,p2,p4,p6}.
+// hi/lo are the low 64-bit halves; hi1/lo1 the high ones. Operands are taken by value: rd may equal rs/rt.
+// rd=0 does not remove the HI/LO effects.
+inline void ps2_pmulth(R5900Context *ctx, __m128i rs, __m128i rt, unsigned rd)
+{
+    int16_t a[8], b[8];
+    int32_t products[8];
+    std::memcpy(a, &rs, sizeof(a));
+    std::memcpy(b, &rt, sizeof(b));
+    for (unsigned i = 0; i < 8; ++i)
+        products[i] = int32_t(a[i]) * int32_t(b[i]);
+    const auto pair = [&](unsigned first) {
+        return uint64_t(uint32_t(products[first])) |
+               (uint64_t(uint32_t(products[first + 1])) << 32);
+    };
+    ctx->lo = pair(0); ctx->hi = pair(2);
+    ctx->lo1 = pair(4); ctx->hi1 = pair(6);
+    SET_GPR_VEC(ctx, rd, _mm_setr_epi32(products[0], products[2], products[4], products[6]));
+}
 
 #endif // PS2_RUNTIME_MACROS_H

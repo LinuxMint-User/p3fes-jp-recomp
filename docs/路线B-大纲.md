@@ -2061,6 +2061,172 @@ tag=`[ST,RGBAQ,XYZF2]`）**：RGBAQ qword 形如 `23000000 00000000 1f000000 000
 1. VU1 数据内存里颜色输入的 lane 布局（VIF1 UNPACK V4-8/V4-16 写入是否完整 4 lane）；
 2. 微程序里生成 RGBAQ qword 的指令序列（是否漏实现/错误实现某条影响 lane1/3 的指令）。
 
+## 20.48 PCSX2 v2.8.2 语义复核与 VIF1 修正（2026-12-07）
+
+**版本更正**：此前查的是 PCSX2 v1.6.x 源码，已全部改按 **v2.8.2**（用户实际安装版）
+复核。v2.8.2 源码已入库备用，入口
+[Vif_Unpack.cpp](file:///run/media/echan/DATA/项目/GitHub%20Projects/P3FES-port2psv-project/docs/ps2-hw/pcsx2-2.8.2/pcsx2/Vif_Unpack.cpp)、
+[microVU_Lower.inl](file:///run/media/echan/DATA/项目/GitHub%20Projects/P3FES-port2psv-project/docs/ps2-hw/pcsx2-2.8.2/pcsx2/x86/microVU_Lower.inl)，
+完整清单见 [SOURCES.txt](file:///run/media/echan/DATA/项目/GitHub%20Projects/P3FES-port2psv-project/docs/ps2-hw/SOURCES.txt)
+第 D 节（tag `v2.8.2`，GPLv3，仅作参考）。
+
+**核对结论**：
+
+| 语义 | v2.8.2 实现 | 本仓库处理 |
+|---|---|---|
+| STMASK 组选择 | 每写一个向量 `++vif.cl`，`vif.cl >= STCYCL.WL` 归零；组号 = `min(vif.cl,3)`（即写入计数 % WL） | 已按此修正 |
+| UNPACK_V2 | 写 `v0,v1,v0,v1`（复制到 z/w） | 已补 |
+| V3（3 分量） | 函数表 upkNum 8..10 指向 `UNPACK_V4`，W 读 `src[3]`（下一源向量首分量） | 已补，越界时保留原 lane |
+| MODE 1/2/3 | 1 加 MaskRow；2 加并回写；3 只回写 MaskRow、不累加 | 已补 mode 3 |
+| SQ/SQD/SQI | DEST 是逐 lane 写掩码（`mVUsaveReg` 只写选中 lane，其余保持） | 与 `queueStore(addr, words, dest)` 一致，**不是 bug** |
+| STCYCL.WL=0 | 按 256 处理 | 本仓库按 1；**未改**，等 dump 的 `stcycl=` 值判断是否真实出现 |
+
+**更正记录**：上一轮把 mask 组改成 `(writeIndex / CL) & 3` 是对 2.8.2 的误读（WL=1 时
+会逐向量轮换掩码组、把 lane 写保护掉），已回退为 `min(writeIndex % WL, 3)`。
+
+**代码改动**（仅
+[ps2_vif1_interpreter.cpp](file:///run/media/echan/DATA/项目/GitHub%20Projects/P3FES-port2psv-project/work/ps2x/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp)）：
+mask 组公式回退、V2 复制、V3 的 W lane、MODE=3；`[vif:unpack]` 探针新增
+`stcycl=0x%04x` 原始 STCYCL 值（另有 `[vif:stmask]/[vif:strow]/[vif:stcol]/[vif:stmod]`）。
+VU1 侧（`ps2_vu1_*.cpp`）本轮未改。
+
+**第 2 轮运行（2026-12-07 19:40，exit 0）**：逐条 UNPACK dump 仍在 30000 条处截断
+（line 121301），没覆盖到 3D 阶段——这是探针设计问题。可用的旁证有两条：
+1) 13:58 抓的宿舍帧 VIF1 链里，落在 3D 区（dest 0x180..0x3E0）的 UNPACK 全是
+   **非掩码 V4-32（0x6C）**；V4-32 整 qword 拷 4 lane，不存在丢 lane 的路径。
+2) `[vif:strow]` / `[vif:stcol]` 计数均为 0，游戏从不设置 MaskRow/MaskCol。
+   → VIF1 丢 G/A 的嫌疑大幅下降，但需签名表最终确认。
+
+**第 3 轮探针（覆盖全场景 + 有序读写轨迹）**：
+- UNPACK 探针：每个签名打首次 + 每 512 次打一次源数据快照，不再有 30000 条上限；
+- VU1 轨迹：`PS2X_VU1_STORETRACE=1` 时，按发生顺序记录 **LQ 读**（pc/地址/目的 VF/读到值）
+  与 **SQ 写**（pc/地址/掩码/写入值），每次大 XGKICK 落最后 4096 条到
+  `/tmp/ps2x_vu1trace_<n>.txt`（8 个文件循环，最后一个是最近一帧）。
+
+```bash
+bash tools/build.sh gl33
+bash tools/run_env.sh gl33   # 两个探针开关已写入 tools/run.env
+```
+
+已定位的链路（第 3 轮 trace 实测）：
+1. 顶点色输入是**完整的**：`L pc=0x0478/0x0480...` 读到的颜色是 (R,G,B,255)；
+2. `L pc=0x0498 addr=0x3FB0 vf20` 读到的**颜色乘数**是 `(x, 0, x, 0)`（x=0.3546/0.5025/1.0 等）；
+3. `pc=0x04D8..0x04F0 SQ` 把 `color * vf20` 写入顶点色缓冲，G/A 因此恒为 0；
+4. 之后 `LQ 0x1168 → FTOI0 0x1250 → SQI 0x1280` 送进 kick，得到 (R,0,B,0)。
+   → 根因是 **0x3FB0 处的乘数缺 lane1/3**，不是顶点色本身，也不是 SQ 写掩码。
+5. VIF1 侧实测：`dest=0x3fb vn=3 vl=0 num=1`（V4-32、非掩码），首帧源数据就是
+   `(0.3546,0,0.3546,0)`，其后每帧上传全零；`srcAddr=na`（来自链缓冲）。
+   该地址的写入者尚未确定（VU1 写 vs VIF 上传），已加 `[watch:const]` 探针。
+
+**已修（与 PCSX2 2.8.2 对齐）**：V4-5 解包原来只取 `&0x1f`（值域 0..31），
+改为 5→8 位扩展：`(p&0x1f)<<3`、`(p>>2)&0xF8`、`(p>>7)&0xF8`、`(p>>8)&0x80`
+（alpha 为 0 或 0x80）。该格式用于 5551 打包颜色，不走 V4-32 的 3D 颜色链，
+因此预期不改变本次 G/A 问题，属独立修正。
+
+判读：在所有 `[vif:unpack]` 行里找 dest 落在 3D 顶点区（0x180..0x3E0）的签名，
+看 `m/vn/vl/num/stcycl/mask` 与 `src=` 前 16 字节。
+- `m=1` 且 mask 把 lane1/3 设成 3（写保护）→ 根因在 VIF1 掩码；
+- `m=0`、`vn=3 vl=2`（V4-8）且 src 四通道齐全 → VIF1 无罪，转查微程序生成 RGBAQ 的指令序列；
+- 若出现 `stcycl=0x0000`，先确认 WL=0 的真实行为（PCSX2 当 256，我们当 1）。
 
 
 
+
+
+**第 4 轮：回移上游 ps2xRecomp 指令级修正（2026-12-07）**
+
+对照 `frangarcj/p3fes-recompiled`（GPL-3.0，commit c9134fe）逐项 diff 后，只回移
+指令级修正，不引入 register_locals/emitter/FAST_MEM 等大改：
+
+- `mmi_translation_helpers.cpp`：PABSW/PABSH 取 rt（原误用 rs）；PADDUH/PSUBUH
+  改为无符号饱和；PMFHL 改用 `PS2_PMFHL4_*`（HI={hi,hi1}、LO={lo,lo1} 四字）；
+  PMTHL.LW 写 lo/hi/lo1/hi1；PEXEH/PREVH/PMULTH/PROT3W/PEXCH/PEXCW 改走宏。
+- `vu_translation_helpers.cpp`：VU0 目的写统一走 `PS2_VU0_VF_WRITE`（VF0 常量）。
+- `ps2_runtime_macros.h`：新增 PABS 饱和、PMFHL4、`ps2_pmulth`、`PS2_VU0_VF_WRITE`；
+  按 PCSX2 2.8.2 修正 PEXEH/PREVH/PEXCH/PEXEW/PROT3W/PEXCW 的置换。
+  逐条比对 `work/ref/pcsx2/pcsx2/MMI.cpp` 确认：PEXEH=[2,1,0,3|6,5,4,7]、
+  PREVH=[3,2,1,0|7,6,5,4]、PEXCH=[0,2,1,3|4,6,5,7]、PEXEW=[2,1,0,3]、
+  PROT3W=[1,2,0,3]、PEXCW=[0,2,1,3]；PMFHL.LW/UW/SLW、PMTHL、PMULTH 亦一致。
+
+**生效范围**：`work/recomp/output` 是 11-09 的旧产物，`tools/build.sh` 只跑 ninja、
+不会重生成。因此本轮真正影响运行的是运行时宏：生成代码里 `PS2_PEXEW` 有 9 处
+（0x339580/0x33BD90/0x33CB10/0x49D6A0/0x49D7C0，libgraph/libm 的 float 打包路径），
+旧的 PEXEW 会把低 64 位的两个 word 反向，导致 SQ 四 float 里的 lane 取到垃圾值。
+
+`PS2_PMFHL_LW` 的 5 处（0x52F678、0x531E88×4）已手工改成 `PS2_PMFHL4_LW`
+（与重生成后的输出一致，重生成会覆盖且等价）。典型序列是 `multu1 → madd → pmfhl.lw
+→ pcpyud`，旧二参数宏取的是 HI 的符号扩展字、而不是 multu1 的 64 位积。
+其余 MMI 宏（PMULTH/PABS 饱和等）生成代码里没有使用，需重生成后才会生效。
+
+判读：宿舍 3D 颜色 G/A 是否不再恒 0；若仍为 0，再考虑重生成
+（构建 ps2_recomp 后跑 `ps2_recomp work/recomp/p3fes.toml`）。
+
+**第 5 轮：修 GL 后端的仿射贴图（2026-12-07）**
+
+回移 PEXEW/PMFHL 后 3D 模型出现，但墙面/地面呈彩虹条纹。对比 CPU 光栅化后确认
+GL 路径把 GS 的 STQ 处理错了：
+
+- GPU 路径在**顶点阶段**先算 `u = s/q`、`v = t/q`，再让 GL 线性插值（w=1）。
+  Q 随顶点变化时这是仿射贴图，远处/斜视面会被拉出条纹。
+- CPU 路径（`gs_cpu_backend.cpp` 约 3672-3682）是按 GS 语义：**屏幕空间线性插值
+  S/T/Q，逐像素再除 Q**。
+
+修正（[gs_gpu_backend.cpp](file:///run/media/echan/DATA/项目/GitHub%20Projects/P3FES-port2psv-project/work/ps2x/ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp)）：
+
+- 顶点着色器不再用 `aPosition.z`（Q）做 `gl_Position.w`，改为 w=1；
+  Q 作为 `vTexQ` varying 传到片元；
+- 三角形顶点的 `u/v` 改送原始 S/T，`GlVertex.w` 存 Q；
+- 片元着色器在采样前做 `uv = vTexCoord / q`（`|q|<=1e-8` 时取 1）。
+- 精灵（sprite）路径保持原样：CPU 精灵也是逐顶点预除，Q 基本为常量，两者等价。
+
+判读：3D 墙面/地面的彩虹斜纹是否消失、纹理是否按透视正确收敛。若仍有彩色噪点，
+则下一层再查 PSMT8/CLUT 解码或纹理页寻址。
+
+**第 6 轮：CLUT 解码缓存漏 cbp（2026-12-07）**
+
+静态审查 `gs_cpu_backend.cpp` 的解码缓存，找到一个确定的调色板串味 bug：
+
+- `DecodedClutKey`（`gs_cpu_backend.h`）没有 `cbp` 字段，`DecodedClutFor` 只比较
+  `generation/cpsm/csm/csa/psm/texa`。`m_decodedClut` 是全局单槽，于是**不同 CBP 的
+  调色板纹理互相复用上一次展开的 256 色**——所有调色板贴图共用同一个调色板，
+  正好表现为 08 轮之后 3D 表面清一色彩虹条纹。
+- 调色板纹理的 `DecodedTextureKey` 也漏了 `csm/ta0/ta1/aem`，同一张贴图换 TEXA 或
+  CSM 但 CLUT 世代未变时会复用旧 `gpuRgba`（旧 alpha/旧色），对应 2D 界面偶发花屏。
+
+修正：`cbp` 进 `DecodedClutKey` 及比较；`csm` 进 `DecodedTextureKey` 及比较；
+调色板分支把 `csm/csa/ta0/ta1/aem` 一并写进纹理键（换 CLUT/TEXA 即换槽，
+槽重建时会清 `gpuRgba` 并置 `clutGeneration=0xFFFFFFFF`）。
+
+判读：3D 墙面/地面是否恢复成正常贴图（不再是同一套彩虹色），2D 偶发错误频率是否下降。
+若仍有条纹，再做 GPU/CPU 同帧对拍（`PS2X_GS_GPU_PRESENT=1`）定位是共享解码还是 GL 采样。
+
+**第 7 轮：用 PCSX2 GS dump 做参考对照（2026-12-07）**
+
+前几轮都在本项目里加探针猜。本轮改为用机器上已有的 PCSX2 单帧 GS dump 当“正确答案”：
+
+- `~/.config/PCSX2/snaps/..._20261206220956.gs.zst` 解压后自带截图就是宿舍「1F 休闲区」
+  4/7 夜，和问题画面同一场景；另一个 dump 是标题画面。
+- dump 布局：`fake_crc(4) + header_size(4) + GSDumpHeader(36) + serial + 640x480 截图 +
+  状态块 + 包流`，状态块起点 `0x12C036`，内容为 `GSState::Freeze` 格式。
+- VRAM 在状态块内偏移 **425（0x1A9）**，按字段 sizeof 求和得到，并用
+  `m_tr.rect=8x3、total/start/end=0x60、write=1` 交叉校验。注意状态块尾部是
+  **4 个 GIFPath**（不是 2 个），按 2 个会算成 465。
+- 工具：`/tmp/gs_parse.py` → `/tmp/ref_vram.bin`（恰好 4,194,304 字节）。
+
+已确认：
+
+1. 参考帧 VRAM 里 `tbp=0x2bc0/0x3100/0x3ec0` 三块**不是**地板/墙面，而是 logo/月亮/建筑。
+   我们 `[gpu:prim]` 记录的这三个 tbp 很可能不是 PCSX2 房间实际用的 TEX0。3D 走
+   PATH1/XGKICK，与 2D 的 TEX0 解析路径不同，这是首要嫌疑。
+2. 本项目最新宿舍 VRAM dump（`/tmp/ps2x_vram_1600.bin`）与参考对比：约 85% 的 64B 块不同，
+   三个房间贴图区块几乎全不同；但该帧是否就是房间稳定帧尚未确认（本次运行在 ~1600 帧结束，
+   且当帧 3D 绘制到 fbp=140）。该 diff 暂不作为结论。
+3. `tbp=0x2bc0` 在本项目 VRAM 里解码出来是 UI/logo 碎片，不是地板——与“采样到错地址”一致。
+
+下一轮顺序：
+
+1. 解析 `.gs` 包流，抽出房间 draw 实际写入的 TEX0（tbp/tbw/tw/th/psm/cbp/cpsm），与本项目
+   `[gpu:prim]` 逐字段对比：
+   - TEX0 不同 → 查 PATH1/XGKICK 的寄存器打包与 CTXT0/CTXT1 上下文解析；
+   - TEX0 相同 → 再比 VRAM 内容，查我们的图片上传/写入链路。
+2. 需要 VRAM diff 时，重新抓一帧“宿舍稳定画面”，确认 `[gpu:prim]` 里房间 draw 已发生后再 dump。

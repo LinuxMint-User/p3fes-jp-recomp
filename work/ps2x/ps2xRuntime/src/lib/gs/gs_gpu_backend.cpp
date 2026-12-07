@@ -281,17 +281,20 @@ GS_ATTR vec3 aTexCoord;
 GS_ATTR float aDepth;
 GS_VARY_OUT vec4 vColor;
 GS_VARY_OUT vec2 vTexCoord;
+GS_VARY_OUT float vTexQ;
 GS_VARY_OUT float vFog;
 uniform vec2 uViewport;
 void main()
 {
-    float w = max(aPosition.z, 1.0e-6);
+    // 位置不做透视除法：x/y 已是屏幕坐标。GS 的 S/T/Q 按屏幕空间线性插值，
+    // 逐像素再算 S/Q，所以 q 只作为普通 varying 送下去（见片元着色器）。
     vec2 ndc = vec2(aPosition.x * uViewport.x * 2.0 - 1.0,
                     aPosition.y * uViewport.y * 2.0 - 1.0);
     float zNdc = aDepth * 2.0 - 1.0;
-    gl_Position = vec4(ndc * w, zNdc * w, w);
+    gl_Position = vec4(ndc, zNdc, 1.0);
     vColor = aColor;
     vTexCoord = aTexCoord.xy;
+    vTexQ = aPosition.z;
     vFog = aTexCoord.z;
 }
 )";
@@ -299,6 +302,7 @@ void main()
     const char *kFragmentBody = R"(
 GS_VARY_IN vec4 vColor;
 GS_VARY_IN vec2 vTexCoord;
+GS_VARY_IN float vTexQ;
 GS_VARY_IN float vFog;
 GS_FRAG_DECL
 uniform sampler2D uTexture;
@@ -344,7 +348,9 @@ void main()
     vec4 c = vColor;
     if (uUseTexture > 0.5)
     {
-        vec2 uv = vTexCoord;
+        // GS 的 S/T/Q 在屏幕空间线性插值，再逐像素除出纹理坐标。
+        float q = (abs(vTexQ) > 1.0e-8) ? vTexQ : 1.0;
+        vec2 uv = vTexCoord / q;
         if (uWrapMode < 0.5) uv = mod(uv, vec2(1.0));
         else if (uWrapMode < 1.5) uv = clamp(uv, vec2(0.0), vec2(1.0));
         else if (uWrapMax.x <= uWrapMin.x || uWrapMax.y <= uWrapMin.y) uv = clamp(uv, vec2(0.0), vec2(1.0));
@@ -624,6 +630,10 @@ struct GsGlRenderer
     uint64_t presentDumps = 0u;
     int texDumpRemaining = 0;
     int texDumpWritten = 0;
+    // [PROBE] 上传即 dump：每个新纹理内容只导出一次，用来判断"解码后的贴图本身"是否已经花掉。
+    int texUploadDumpRemaining = 0;
+    int texUploadDumpWritten = 0;
+    std::vector<uint64_t> texUploadDumpKeys;
     uint64_t lastReportMs = 0u;
 
     bool init();
@@ -641,7 +651,8 @@ struct GsGlRenderer
     // 而一次 glBindFramebuffer 的开销远小于一整帧丢失。
     void bindFramebuffer(unsigned int framebufferId);
     unsigned int acquireTexture(uint64_t key, const std::vector<uint8_t> &pixels,
-                                int width, int height, bool linear);
+                                int width, int height, bool linear, uint8_t psm,
+                                uint32_t cbp, uint8_t cpsm, uint8_t csm, uint8_t csa);
     bool ensureScratch(Target &target);
     bool copyTargetRegion(Target &target, int x, int y, int width, int height);
     // 上屏用的双缓冲：主线程合成分辨率时必须拿到一张"不会再被写入"的纹理，
@@ -678,7 +689,8 @@ bool GsGlRenderer::init()
     if (const char *value = std::getenv("PS2X_GS_GPU_DUMP_LIMIT"))
         dumpLimit = std::strtoull(value, nullptr, 0);
     // 成品帧对拍：把每次 Present 的显示缓冲按 CPU 的裁剪方式读回。
-    dumpPresent = envFlag("PS2X_GS_GPU_PRESENT");
+    // PS2X_GS_PRESENT_PNG 只导出 GPU 成品帧 PNG，不启用 CPU 参考光栅化。
+    dumpPresent = envFlag("PS2X_GS_GPU_PRESENT") || envFlag("PS2X_GS_PRESENT_PNG");
     displayPresent = envFlag("PS2X_GS_GPU_DISPLAY");
     if (const char *value = std::getenv("PS2X_GS_GPU_PRESENT_INTERVAL"))
         presentDumpInterval = std::max<uint64_t>(1u, std::strtoull(value, nullptr, 0));
@@ -698,6 +710,8 @@ bool GsGlRenderer::init()
     // 自检：把 GL 纹理本身 dump 出来，用于区分"上传数据是黑"还是"采样/uv 错"。
     if (const char *value = std::getenv("PS2X_GS_GPU_TEXDUMP"))
         texDumpRemaining = std::atoi(value);
+    if (const char *value = std::getenv("PS2X_GS_TEXDUMP"))
+        texUploadDumpRemaining = std::atoi(value);
 
     const std::string preamble =
         (rlGetVersion() == RL_OPENGL_ES_20 || rlGetVersion() == RL_OPENGL_ES_30) ? kShaderPreambleEs2
@@ -924,7 +938,8 @@ GsGlRenderer::Target *GsGlRenderer::ensureTarget(uint32_t fbp, uint32_t fbw, uin
 }
 
 unsigned int GsGlRenderer::acquireTexture(uint64_t key, const std::vector<uint8_t> &pixels,
-                                          int width, int height, bool linear)
+                                          int width, int height, bool linear, uint8_t psm,
+                                          uint32_t cbp, uint8_t cpsm, uint8_t csm, uint8_t csa)
 {
     for (auto &entry : textures)
     {
@@ -964,6 +979,57 @@ unsigned int GsGlRenderer::acquireTexture(uint64_t key, const std::vector<uint8_
     rlTextureParameters(id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
     rlTextureParameters(id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
     ++textureUploads;
+
+    // [PROBE] PS2X_GS_TEXDUMP=<N>：把新上传的**调色板**纹理导出到 /tmp，用来确认
+    // "解码后的贴图"是否已经花掉（与 GL 采样无关）。只抓 T4/T8 家族（3D 场景贴图），
+    // 按内容哈希去重（相同贴图每帧重传也只导一次），最多 N 张。
+    const bool palettedPsm = psm == GS_PSM_T4 || psm == GS_PSM_T4HL || psm == GS_PSM_T4HH ||
+                             psm == GS_PSM_T8 || psm == GS_PSM_T8H;
+    if (texUploadDumpRemaining > 0 && palettedPsm)
+    {
+        const size_t count = pixels.size();
+        uint64_t hash = 1469598103934665603ull;
+        const size_t step = std::max<size_t>(1u, count / 512u);
+        for (size_t i = 0u; i < count; i += step)
+        {
+            hash ^= pixels[i];
+            hash *= 1099511628211ull;
+        }
+        bool seen = false;
+        for (uint64_t dumpedHash : texUploadDumpKeys)
+        {
+            if (dumpedHash == hash)
+            {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen)
+        {
+            texUploadDumpKeys.push_back(hash);
+            Image image{};
+            image.data = const_cast<unsigned char *>(pixels.data());
+            image.width = width;
+            image.height = height;
+            image.mipmaps = 1;
+            image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+            const std::string path = "/tmp/ps2x_gputex_" +
+                                     std::to_string(texUploadDumpWritten) + "_psm" +
+                                     std::to_string(static_cast<unsigned>(psm)) + "_cbp" +
+                                     std::to_string(cbp) + "_cpsm" +
+                                     std::to_string(static_cast<unsigned>(cpsm)) + "_csm" +
+                                     std::to_string(static_cast<unsigned>(csm)) + "_csa" +
+                                     std::to_string(static_cast<unsigned>(csa)) + "_" +
+                                     std::to_string(width) + "x" + std::to_string(height) + ".png";
+            ExportImage(image, path.c_str());
+            RUNTIME_LOG("[texdump] idx=" << texUploadDumpWritten << " psm=" << static_cast<unsigned>(psm)
+                                         << " cbp=" << cbp << " cpsm=" << static_cast<unsigned>(cpsm)
+                                         << " csm=" << static_cast<unsigned>(csm) << " csa=" << static_cast<unsigned>(csa)
+                                         << " size=" << width << "x" << height << " path=" << path << std::endl);
+            ++texUploadDumpWritten;
+            --texUploadDumpRemaining;
+        }
+    }
 
     slot->used = true;
     slot->key = key;
@@ -1359,7 +1425,9 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
         textureId = acquireTexture(command.textureKey, *command.texturePixels,
                                    static_cast<int>(command.textureWidth),
                                    static_cast<int>(command.textureHeight),
-                                   command.textureLinear);
+                                   command.textureLinear, command.texturePsm,
+                                   command.textureCbp, command.textureCpsm,
+                                   command.textureCsm, command.textureCsa);
         decodedW = static_cast<int>(command.textureWidth);
         decodedH = static_cast<int>(command.textureHeight);
         if (textureId == 0u)
@@ -1368,6 +1436,69 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
             return;
         }
         useTexture = 1.0f;
+
+        // [PROBE] PS2X_GS_3DTEXDUMP=<N>：导出 3D（非 sprite）draw 实际使用的解码纹理，
+        // 按 tbp/cbp/tw/th/psm 去重，绕过 texdump 的内容哈希去重，
+        // 便于把图元日志里的 tbp/cbp 与真实上传像素一一对应。
+        static const int s_3dTexDumpLimit = []()
+        {
+            const char *value = std::getenv("PS2X_GS_3DTEXDUMP");
+            return (value != nullptr) ? std::atoi(value) : 0;
+        }();
+        static const uint64_t s_3dTexDumpFrom = []()
+        {
+            const char *value = std::getenv("PS2X_GS_3DTEXDUMP_FROM");
+            return (value != nullptr) ? std::strtoull(value, nullptr, 0) : 0ull;
+        }();
+        // 只导出指定 tbp 的贴图（逗号分隔，如 "0x2bc0,0x3100"），避免被过场/菜单的贴图占满名额。
+        static const std::vector<uint32_t> s_3dTexDumpTbps = []()
+        {
+            std::vector<uint32_t> out;
+            const char *value = std::getenv("PS2X_GS_3DTEXDUMP_TBP");
+            if (value == nullptr || value[0] == '\0')
+                return out;
+            const std::string spec = value;
+            size_t start = 0u;
+            while (start < spec.size())
+            {
+                const size_t comma = spec.find(',', start);
+                const std::string item = spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                if (!item.empty())
+                    out.push_back(static_cast<uint32_t>(std::strtoul(item.c_str(), nullptr, 0)));
+                if (comma == std::string::npos)
+                    break;
+                start = comma + 1u;
+            }
+            return out;
+        }();
+        static std::vector<uint64_t> s_3dTexDumpKeys;
+        const bool tbpWanted = s_3dTexDumpTbps.empty() ||
+                               std::find(s_3dTexDumpTbps.begin(), s_3dTexDumpTbps.end(), ctx.tex0.tbp0) != s_3dTexDumpTbps.end();
+        if (s_3dTexDumpLimit > 0 && tbpWanted && batch.tick >= s_3dTexDumpFrom && !isSprite &&
+            command.texturePixels != nullptr && !command.texturePixels->empty())
+        {
+            // 用 GL 纹理键去重：同一 tbp 的贴图内容被重新解码/上传时会再次导出，
+            // 避免像按 tbp/cbp/尺寸去重那样只看到旧内容。
+            const uint64_t dumpKey = command.textureKey;
+            if (std::find(s_3dTexDumpKeys.begin(), s_3dTexDumpKeys.end(), dumpKey) == s_3dTexDumpKeys.end() &&
+                s_3dTexDumpKeys.size() < static_cast<size_t>(s_3dTexDumpLimit))
+            {
+                s_3dTexDumpKeys.push_back(dumpKey);
+                Image image{};
+                image.data = const_cast<unsigned char *>(command.texturePixels->data());
+                image.width = decodedW;
+                image.height = decodedH;
+                image.mipmaps = 1;
+                image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+                const std::string path = "/tmp/ps2x_3dtex_" +
+                                         std::to_string(s_3dTexDumpKeys.size() - 1u) +
+                                         "_tick" + std::to_string(batch.tick) +
+                                         "_tbp" + std::to_string(static_cast<unsigned>(ctx.tex0.tbp0)) +
+                                         "_cbp" + std::to_string(static_cast<unsigned>(ctx.tex0.cbp)) +
+                                         "_" + std::to_string(decodedW) + "x" + std::to_string(decodedH) + ".png";
+                ExportImage(image, path.c_str());
+            }
+        }
 
         const uint64_t clampReg = ctx.clamp;
         const uint32_t wrapU = static_cast<uint32_t>(clampReg & 3u);
@@ -1409,11 +1540,10 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
         }
         else
         {
-            // STQ：GS 的纹理坐标是 S/Q、T/Q（与 CPU 光栅化一致）。
-            // 曾经把 s/t 原样送进 shader，等于只采样纹理左上角 1/q 的区域。
-            const float q = (std::fabs(vertex.q) > 1.0e-8f) ? std::fabs(vertex.q) : 1.0f;
-            u = vertex.s / q;
-            v = vertex.t / q;
+            // STQ：S/T 原样送下去，由片元着色器按插值后的 Q 逐像素做除法
+            //（与 CPU 光栅化一致；逐顶点预除会在 Q 变化时退化成仿射贴图）。
+            u = vertex.s;
+            v = vertex.t;
         }
     };
 
@@ -1529,7 +1659,12 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
             out.u = 0.0f;
             out.v = 0.0f;
             if (useTexture > 0.5f)
+            {
                 texCoordFor(position, out.u, out.v);
+                // STQ 的 Q 交给片元着色器；FST 已是归一化纹理坐标，q 保持 1。
+                if (!state.prim.fst)
+                    out.w = position.q;
+            }
         }
     }
 
@@ -1557,13 +1692,14 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
         }
         std::printf("[gpu:prim] tick=%llu fbp=%u fbw=%u psm=%u n=%d sprite=%d "
                     "scissor=%u,%u-%u,%u ofx=%.0f ofy=%.0f "
-                    "tbp=0x%04x tbw=%u tw=%u th=%u tp=0x%02x tfx=%u tcc=%u tme=%d "
+                    "tbp=0x%04x tbw=%u tw=%u th=%u tp=0x%02x tfx=%u tcc=%u "
+                    "cbp=0x%04x cpsm=%u csm=%u csa=%u tme=%d "
                     "test=0x%llx fbmsk=0x%x fge=%d fogcol=%u,%u,%u "
                     "tex=%u/%dx%d abe=%u alpha=0x%llx fst=%d iip=%d fv=%u,%u,%u "
                     "pos=[%.1f,%.1f]-[%.1f,%.1f] uv=[%.3f,%.3f]-[%.3f,%.3f] "
                     "v0=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
                     "v1=(%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
-                    "v2=(%.1f,%.1f rgba=%u,%u,%u,%u)\n",
+                    "v2=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u)\n",
                     (unsigned long long)batch.tick, (unsigned)ctx.frame.fbp,
                     (unsigned)ctx.frame.fbw, (unsigned)ctx.frame.psm,
                     vertexCount, isSprite ? 1 : 0,
@@ -1573,6 +1709,8 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
                     (unsigned)ctx.tex0.tbp0, (unsigned)ctx.tex0.tbw,
                     (unsigned)state.textureWidth, (unsigned)state.textureHeight,
                     (unsigned)ctx.tex0.psm, (unsigned)ctx.tex0.tfx, (unsigned)ctx.tex0.tcc,
+                    (unsigned)ctx.tex0.cbp, (unsigned)ctx.tex0.cpsm,
+                    (unsigned)ctx.tex0.csm, (unsigned)ctx.tex0.csa,
                     state.prim.tme ? 1 : 0,
                     (unsigned long long)ctx.test, (unsigned)ctx.frame.fbmsk,
                     (int)state.prim.fge, (unsigned)state.fogR, (unsigned)state.fogG, (unsigned)state.fogB,
@@ -1589,7 +1727,8 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
                     batch.vertices[1].s, batch.vertices[1].t, batch.vertices[1].q,
                     (unsigned)batch.vertices[1].r, (unsigned)batch.vertices[1].g,
                     (unsigned)batch.vertices[1].b, (unsigned)batch.vertices[1].a,
-                    batch.vertices[2].x, batch.vertices[2].y,
+                    batch.vertices[2].x, batch.vertices[2].y, batch.vertices[2].z,
+                    batch.vertices[2].s, batch.vertices[2].t, batch.vertices[2].q,
                     (unsigned)batch.vertices[2].r, (unsigned)batch.vertices[2].g,
                     (unsigned)batch.vertices[2].b, (unsigned)batch.vertices[2].a);
         std::fflush(stdout);
@@ -2625,6 +2764,11 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
             command.textureWidth = texWidth;
             command.textureHeight = texHeight;
             command.textureLinear = batch.state.linearFilter;
+            command.texturePsm = static_cast<uint8_t>(batch.state.context.tex0.psm & 0x3Fu);
+            command.textureCbp = batch.state.context.tex0.cbp;
+            command.textureCpsm = batch.state.context.tex0.cpsm;
+            command.textureCsm = batch.state.context.tex0.csm;
+            command.textureCsa = batch.state.context.tex0.csa;
         }
     }
 
@@ -2917,6 +3061,31 @@ void GSGpuBackend::Sync(GSSyncReason reason)
 
 PresentationFrame GSGpuBackend::Present(const GSPresentationRequest &request)
 {
+    // [PROBE] PS2X_GS_VRAMDUMP_EVERY=<n>：每 n 帧导出一次 4MB VRAM 到
+    // /tmp/ps2x_vram_<frame>.bin（最多 8 份），用于离线对比同一区块在
+    // 不同 PSM 下的解码结果。
+    static const uint32_t s_vramDumpEvery = []
+    {
+        const char *value = std::getenv("PS2X_GS_VRAMDUMP_EVERY");
+        return (value != nullptr && value[0] != '\0') ? static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) : 0u;
+    }();
+    static uint32_t s_vramDumpCount = 0u;
+    static uint64_t s_vramDumpFrame = 0u;
+    const uint64_t vramDumpFrameIndex = s_vramDumpFrame++;
+    if (s_vramDumpEvery != 0u && (vramDumpFrameIndex % s_vramDumpEvery) == 0u && s_vramDumpCount < 8u)
+    {
+        std::vector<uint8_t> vram;
+        m_cpu->SnapshotVram(vram);
+        const std::string path = "/tmp/ps2x_vram_" + std::to_string(vramDumpFrameIndex) + ".bin";
+        if (FILE *file = std::fopen(path.c_str(), "wb"))
+        {
+            std::fwrite(vram.data(), 1u, vram.size(), file);
+            std::fclose(file);
+            ++s_vramDumpCount;
+            RUNTIME_LOG("[vramdump] frame=" << vramDumpFrameIndex << " bytes=" << vram.size() << " path=" << path << std::endl);
+        }
+    }
+
     // CPU 后端仍是"参考帧"和游戏逻辑的驱动；GL 画面是独立渲染出来的权威上屏来源。
     PresentationFrame frame = m_cpu->Present(request);
     if (frame.width == 0u || frame.height == 0u)

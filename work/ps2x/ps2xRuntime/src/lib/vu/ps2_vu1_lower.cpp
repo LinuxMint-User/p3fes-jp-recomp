@@ -93,6 +93,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
         {
             float tmp[4];
             std::memcpy(tmp, vuData + addr, 16);
+            traceVu1Load(addr, it, tmp);
             applyDest(m_state.vf[it], tmp, dest);
         }
         return;

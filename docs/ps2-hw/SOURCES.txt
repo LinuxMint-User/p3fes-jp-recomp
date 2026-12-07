@@ -165,3 +165,64 @@ skipped: EE/VU/SPU2 extras from the same mirror (eeprogramming.pdf,
   PS2Optimisations.pdf, tx79architecture.pdf, SPU2_Overview_Manual.pdf) -
   out of scope for the current GS rasterizer/CPU work; available at the
   mirror URL above if needed later.
+
+====================================================================
+D. PCSX2 SOURCE EXCERPTS, tag v2.8.2 (GPLv3)
+Collected: 2026-12-07
+Source: https://github.com/PCSX2/pcsx2  tag v2.8.2
+(all files served via https://raw.githubusercontent.com/PCSX2/pcsx2/v2.8.2/<path>)
+Local root: docs/ps2-hw/pcsx2-2.8.2/  (upstream relative paths preserved)
+License: GPLv3, see pcsx2-2.8.2/COPYING.GPLv3. Reference only, not linked.
+====================================================================
+
+pcsx2/Vif_Unpack.cpp
+  info: VIF UNPACK semantics. writeXYZW (mask group = min(vif.cl,3), vif.cl
+        counts written vectors and resets at STCYCL.WL), UNPACK_S/V2/V4/V4_5,
+        VIFfuncTable (V3 uses UNPACK_V4), _nVifUnpackLoop (fill/skip cycles,
+        WL==0 treated as 256), MODE 1/2/3 row handling.
+  verified: yes - byte-identical to raw v2.8.2 download.
+
+pcsx2/Vif_Unpack.h
+  info: UNPACKFUNCTYPE / vifStruct declarations used by Vif_Unpack.cpp.
+
+pcsx2/Vif_Codes.cpp
+  info: VIFcode dispatch. STCYCL stores CL/WL as raw u8 (no defaulting at
+        write time); STMASK/STMOD/STROW/STCOL/UNPACK entry points.
+
+pcsx2/Vif.h
+  info: vifCycle {cl,wl}, VIFregisters, vifStruct (tag.addr, cl, usn, ...).
+
+pcsx2/VU1microInterp.cpp
+  info: VU1 interpreter path incl. XGKICK transfer (VU1 memory -> GIF packet).
+
+pcsx2/VU.h
+  info: VU register/constant definitions (VI/VF enums, VU0_DEST_X=0x8..W=0x1).
+
+pcsx2/DebugTools/DisVUops.h
+  info: VU instruction field layouts (FT/FS/VIT/VIS/DEST) used by the
+        disassembler; note SQ uses _Fs_/_It_ while LQ uses _Ft_/_Is_.
+
+pcsx2/x86/microVU_Lower.inl
+  info: lower-instruction reference: LQ/LQD/LQI, SQ/SQD/SQI (DEST is a
+        per-lane write mask via mVUsaveReg), ILW/ISW, branches, FC/FS ops.
+  verified: yes - byte-identical to raw v2.8.2 download.
+
+pcsx2/x86/microVU_Upper.inl
+  info: upper-instruction reference: FMAC/MUL/OPM/etc. field use and
+        accumulator variants.
+
+pcsx2/x86/microVU_Misc.inl
+  info: mVUsaveReg partial-lane store logic (proves masked SQ does not
+        touch unmasked lanes).
+  verified: yes - byte-identical to raw v2.8.2 download.
+
+pcsx2/x86/microVU_Analyze.inl
+  info: mVUanalyzeSQ etc. - no additional mask restriction on SQ/SQD/SQI.
+
+pcsx2/x86/microVU_IR.h
+  info: microVU register allocation / IR helpers.
+
+NOTE: a full untracked PCSX2 checkout also exists at work/ref/pcsx2
+(gitignored). Its Vif_Unpack.cpp / microVU_Lower.inl / microVU_Misc.inl are
+identical to the v2.8.2 files above, i.e. that tree is the same version.
+The docs/ps2-hw copy is the tracked one that survives a fresh clone.

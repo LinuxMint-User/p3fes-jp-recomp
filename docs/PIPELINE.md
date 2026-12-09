@@ -56,3 +56,11 @@ bash tools/run_env.sh gl33
 
 - Ghidra：`tools/ghidra_11.4.1_PUBLIC/`（本机 11.4.1；该目录被 gitignore，新机器需自备）。MIPS 反汇编以它为准。
 - objdump：本机 `/usr/bin/objdump` 不识别 MIPS（`objdump -i | grep -i mips` 为空）；换机器先这样检查。
+
+## 7. 发行模型
+
+- 发布物：转译器 + 运行时源码 + 一键构建工具；不含 ISO、资源、转译产物或成品 VPK。
+- 用户流程：本地工具读自备 ISO → 只取 ELF 转译 → 交叉编译出 VPK → 安装 VPK、把 ISO 拷到 Vita → 运行时直读 ISO。
+- 运行时首版必须实现 ISO9660 + CVM 读取；构建器不负责解包资源。
+- 记忆卡缺失时，运行时创建 PCSX2 兼容的 8 MB 镜像。
+- 细节见 `docs/DECISIONS.md` C-013～C-015。

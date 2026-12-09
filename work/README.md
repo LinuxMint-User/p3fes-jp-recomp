@@ -15,7 +15,7 @@
 | `assets/` | CVM 解包资源（BGM 等，`ps2_audio` 使用） | 否 |
 | `game/` | 运行时工作目录：符号链接、记忆卡、日志 | 否 |
 | `deps/` | 离线构建依赖（raylib、ELFIO） | 否 |
-| `ref/` | PCSX2 2.8.2 全量源码（需自行准备，不入库） | 否 |
+| `ref/` | PCSX2 2.8.2 全量源码（对照用；新环境需自行准备并确认版本） | 否 |
 
 ## 从零重建
 
@@ -71,7 +71,7 @@ bash tools/run.sh gl33 --env
 
 ## 已知限制与已清理项
 
-- `ref/pcsx2/` 没有 `.git` 和 commit 记录，版本按 **2.8.2** 记（对照用版本；换环境需自备同版本）；重取时用同一版本。
+- `ref/pcsx2/` 是开发机的 2.8.2 快照，没有 `.git` 和 commit 记录。新环境使用前先确认是否已有 PCSX2 源码及其版本，尽量与 2.8.2 对齐；有了再按需要比对，不要假定它一定存在。
 - 以下历史残留已确认不需要并删除：`ref/op_clips/`（6 个片头 mp4）、`ghidra_export/functions.csv`、`ghidra_proj/`、`diag/texdump/`、`extracted/lib31/*.asm`。
 - 若以后要片头片段：从 `assets/data/SFD` 重新导出，没有精确剪辑点。
 - 若以后要函数表：用 Ghidra + `ps2xRecomp/tools/ghidra/ExportPS2Functions.java` 重新导出，输出格式可能与旧文件不同。

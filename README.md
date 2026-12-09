@@ -96,7 +96,7 @@ bash tools/run.sh gl33 --env
 - 发布物不含成品 VPK；转译代码只在用户本地生成，不应回传或公开。
 - 由游戏 ELF 生成的 C++ 属于游戏的衍生作品，不应提交到仓库或随二进制分发。
 - `work/ps2x/` 是 [PS2Recomp](https://github.com/ran-j/PS2Recomp)（GPLv3）的源码快照，相关部分按 GPLv3 分发；仓库整体许可证尚未单独声明。
-- 参考与依赖：PS2Recomp、PCSX2（行为对照）、FFmpeg、Ghidra、raylib。
+- 参考与依赖：PS2Recomp、PCSX2 2.8.2（行为对照，源码需自行准备）、FFmpeg、Ghidra、raylib。
 
 ## 状态说明
 

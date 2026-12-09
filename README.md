@@ -1,0 +1,83 @@
+# Persona 3 FES（日版 `SLPM-66690`）静态重编译移植
+
+> **Route B**: static recompilation of the game's MIPS R5900 code to C++, running on a hand-written HLE runtime — no full PS2 emulator.
+>
+> 把 MIPS 代码静态翻译成 C++，再由自研运行时补齐硬件/系统服务（GS、音频、CD、MPEG、IOP、调度）。开发中，**尚不可玩**。
+
+> [!IMPORTANT]
+> 本仓库**不含游戏数据**：没有 ISO、ELF、IRX、CVM，也没有由它们生成的 C++。
+> 你需要自备日版 *Persona 3 FES*（`SLPM-66690`），并自行完成解包。
+
+## 现状
+
+- 已能：启动 → 标题 → 进入 OP。
+- 卡在：OP 约 4 帧后冻结。最新结论与归因进度见 [`docs/STATUS.md`](docs/STATUS.md)、[`docs/DECISIONS.md`](docs/DECISIONS.md)。
+- 未验证：3D、战斗、存档流程、PS Vita。
+- 目标后端：桌面 `gl33`；PSV 为后续目标。
+
+## 原理
+
+```text
+SLPM_666.90 ──► ps2_recomp ──► C++（每个函数/入口一个 .cpp）
+                                      │
+               ps2xRuntime（HLE）─────┼──► ps2EntryRunner
+               EE 内核 · GS · 音频 · CD · MPEG · IOP · 输入
+```
+
+转译产物直接执行游戏逻辑；运行时负责平台能力，不做逐周期 CPU 模拟。
+
+## 你需要
+
+- Linux x86_64、CMake、Ninja、支持 C++20 的编译器、OpenGL 3.3、FFmpeg 开发库。
+- 自备 ISO，解包后放置：
+  - `work/jp/SLPM_666.90` —— 重编译输入；
+  - `work/extracted/` —— `SLPM_666.90`、`SYSTEM.CNF`、`DATA.CVM`、`BTL.CVM`、`BGM.CVM`、`LIB31/`；
+  - `work/game/` 已用符号链接指向上述文件。
+- 构建依赖目录 `work/deps`（体积大，不入库；构建脚本按离线模式使用，需要自行准备）。
+- 运行**不需要 BIOS**；`roms/` 里的 BIOS 仅用于 PCSX2 对照分析。
+
+## 构建与运行
+
+```bash
+# 1) 生成一版转译产物（仅首次或改转译配置时需要；约 1.2 万个 cpp，耗时较长）
+bash tools/recompile.sh <tag>
+ln -sfn out/<tag> work/recomp/output
+
+# 2) 构建运行时
+bash tools/build.sh gl33
+
+# 3) 运行（日志同时写入 /tmp/run_user.log）
+bash tools/run_env.sh gl33
+```
+
+本机归档在 `work/recomp/out/2026-12-08_2210/`（只读、**不入库**）；新克隆没有转译产物，必须先执行第 1 步。
+
+## 目录
+
+| 路径 | 内容 |
+|---|---|
+| `roms/` | 自备的 ISO / BIOS，只读，不入库 |
+| `work/` | 可重建中间产物：解包、资源、依赖、构建目录、转译产物 |
+| `tools/` | 重编译、构建、运行、闸门与上游检查脚本 |
+| `docs/` | 状态、流水线、结论台账、记录规范与硬件资料 |
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [`docs/STATUS.md`](docs/STATUS.md) | 当前进度与下一步 |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | 结论台账（只认 `active`） |
+| [`docs/PIPELINE.md`](docs/PIPELINE.md) | 分层规则、产物版本、固定命令、闸门 |
+| [`AGENTS.md`](AGENTS.md) | 给 AI/协作者的工作规范 |
+| [`docs/路线B-大纲.md`](docs/路线B-大纲.md) | 路线定义与历史实验（冻结） |
+
+## 许可与来源
+
+- 本仓库不含任何游戏数据；请使用自己合法持有的光盘镜像，不要提交或分发游戏文件。
+- 由游戏 ELF 生成的 C++ 属于游戏的衍生作品，不应提交到仓库或随二进制分发。
+- `work/ps2x/` 是 [PS2Recomp](https://github.com/ran-j/PS2Recomp)（GPLv3）的源码快照，相关部分按 GPLv3 分发；仓库整体许可证尚未单独声明。
+- 参考与依赖：PS2Recomp、PCSX2（行为对照）、FFmpeg、Ghidra、raylib。
+
+## 状态说明
+
+个人研究项目，暂无发布版本，不承诺支持。欢迎 issue 讨论，但请先读 `docs/STATUS.md` 与 `docs/DECISIONS.md`。

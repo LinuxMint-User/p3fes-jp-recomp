@@ -1,12 +1,12 @@
 # AGENTS.md
 
-> 本文件只规定“怎么在这个项目里工作”。项目背景与路线定义见 `docs/路线B-大纲.md` §1–§2。
+> 本文件只规定“怎么在这个项目里工作”。项目背景与路线定义见 `docs/legacy/路线B-大纲.md` §1–§2。
 > 环境前提：Linux + bash + python3 + GNU coreutils（`date` / `timeout`）；换平台先核对脚本。
 
 ## 新会话第一步（不要跳过）
 
 0. 先跑 `date '+%F %T %Z (%z)'`、`git status --short`、`git log --oneline -5`，确认当前时间、分支与未提交改动。
-1. 按顺序读：`docs/STATUS.md` → `docs/DECISIONS.md` 的 `active` 行 → `docs/PIPELINE.md` → `work/ps2x/UPSTREAM.md` → `docs/LEGACY-CLASSIFICATION.md`；`docs/路线B-大纲.md` 是冻结历史，只按小节或 ID 查，不要整篇读。
+1. 按顺序读：`docs/STATUS.md` → `docs/DECISIONS.md` 的 `active` 行 → `docs/PIPELINE.md` → `work/ps2x/UPSTREAM.md` → `docs/LEGACY-CLASSIFICATION.md`；`docs/legacy/路线B-大纲.md` 是冻结历史，只按小节或 ID 查，不要整篇读。
 2. 向用户复述三句话：**现在做到哪、卡在哪、下一步建议**。复述前不要动代码。
 
 ## 与用户协作
@@ -81,7 +81,7 @@
 | `docs/PIPELINE.md` | 分层规则、产物版本、固定命令、闸门 |
 | `docs/LEGACY-CLASSIFICATION.md` | 旧线 122 文件的 A/B/C/D/T 分类（参考） |
 | `work/ps2x/UPSTREAM.md` | 上游仓库、快照提交、本地补丁记录 |
-| `docs/路线B-大纲.md` | 冻结历史：路线定义与十轮实验（按小节查） |
+| `docs/legacy/路线B-大纲.md` | 冻结历史：路线定义与十轮实验（按小节查） |
 | `docs/journal/YYYY-MM.md` | 非权威过程记录；本月文件已建，每轮追加 |
 
 ## 交付格式

@@ -84,7 +84,8 @@ bash tools/run_env.sh gl33
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | 结论台账（只认 `active`） |
 | [`docs/PIPELINE.md`](docs/PIPELINE.md) | 分层规则、产物版本、固定命令、闸门 |
 | [`AGENTS.md`](AGENTS.md) | 给 AI/协作者的工作规范 |
-| [`docs/路线B-大纲.md`](docs/路线B-大纲.md) | 路线定义与历史实验（冻结） |
+| [`docs/legacy/路线B-大纲.md`](docs/legacy/路线B-大纲.md) | 路线定义与历史实验（冻结） |
+| [`docs/legacy/`](docs/legacy/README.md) | 历史文档索引（路线 A、路线 B 实验） |
 
 ## 许可与来源
 

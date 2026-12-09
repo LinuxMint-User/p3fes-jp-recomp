@@ -2230,3 +2230,220 @@ GL 路径把 GS 的 STQ 处理错了：
    - TEX0 不同 → 查 PATH1/XGKICK 的寄存器打包与 CTXT0/CTXT1 上下文解析；
    - TEX0 相同 → 再比 VRAM 内容，查我们的图片上传/写入链路。
 2. 需要 VRAM diff 时，重新抓一帧“宿舍稳定画面”，确认 `[gpu:prim]` 里房间 draw 已发生后再 dump。
+
+**第 8 轮：断点全部移除；确认“3D 停摆是 EE 侧停止提交”，不是渲染慢（2026-12-08）**
+
+### 8.1 断点尝试全部失败，已移除
+
+- 固定场次（`PS2X_STOP_AT_TICK=1700`）等价于限时：进房间快慢不同，被用户否决；
+- “画到指定贴图”（`tbp=0x2bc0:tw=7`）在 13:55 那轮宿舍命中过，但 14:05 那轮到 tick 8695 都没画到，不通用；
+- “连续 N 场有 3D 三角形”把记忆卡 2D 界面误判成 3D——PS2 的 2D 矩形也是三角形拼的；
+- “F10 手动按停”同样被否决（等于让用户自己数秒）。
+
+已删除：`GsStopDeadlineTick` / `GsLast3dDrawTick`、`PS2X_GS_STOP_AFTER_TEX0/STOP_AFTER_3D/STOP_DELAY`、F10 分支。
+现在运行**不会自动停止**，退出靠手动关窗口。
+
+### 8.2 新增探针 `[xfer]`
+
+`PS2X_GS_XFERLOG=1`：EE 调度器每 60 场打印一次增量——`pkt`（GIF 包数）、`vert`（kick 顶点数）、
+`up/upb`（纹理上传次数/字节）。用于判断 GS 侧数据流是否还在动。
+
+### 8.3 关键证据：tick 1740 之后 GS 数据流彻底归零
+
+```
+[xfer] tick=1740 pkt+=13015 vert+=364128 up+=44 upb+=179232
+[xfer] tick=1800 pkt+=0 vert+=0 up+=0 upb+=0      ← 之后一直为 0
+[3d] vif1B=3350960 mscal=493 vuins=2619543 xg=1466 ... gsPkt=1874 gsVtx=50406
+[host] fps=60.0 exec=204ms copy=0ms upload=338ms draw=1456ms frame=2000ms
+[3d] vif1B=0 mscal=0 mscnt=0 vuins=0 xg=0 pc=0 top=0 gsPkt=0 gsVtx=0
+[host] fps=60.0 exec=0ms copy=0ms upload=419ms draw=1580ms frame=1999ms
+```
+
+- VU1：`vif1B=0`、`mscal=0`、`vuins=0`、`xg=0`、`pc=0`——没有人再往 VIF1 提交数据、也不再启动微程序；
+- EE：`exec=0ms`——guest 代码基本不执行；
+- 但 vsync 仍按 60Hz 推进、音频线程（`[issue]`/`[feedret]`）仍在跑、`[d388]` 设备轮询持续。
+
+结论：**3D 场景画到最后一帧后，EE 侧停止提交 VIF1/GS 数据，VU1 空闲，GS 收不到新包，
+屏幕冻结在最后那帧错误画面上。** 花屏不是“这一帧算错”，而是停在这里的旧帧。
+`frame=2000ms`（draw 1.4~1.6s + upload 0.4s）是结果，不是原因。
+
+### 8.4 下次从这里继续：`[sched-t]` 线程状态
+
+停摆后连续两次采样：
+
+| id | st | wait | ticks |
+|---|---|---|---|
+| 1 | 5 | 0 | 797976（两次不变） |
+| 2 | 2 | 2 | 876 |
+| 3 | 5 | 0 | 1 |
+| 4 | 4 | 0 | 0 |
+| 5 | 2 | 1 | 92074 → 117157（在涨） |
+| 6 | 0 | 0 | 94562 → 115767（在涨） |
+| 7 | 3 | 1 | 16 |
+| 8 | 3 | 1 | 1187 |
+
+主线程 id=1 的 `ticks` 不涨（不再执行），id=5/6 在涨（音频/设备线程）。
+下一步：确认 `st/wait` 枚举含义（EE 线程状态：Ready/Running/Wait/Suspend/Dormant），
+查 id=1 停在哪个等待点；结合 `[ee:suspend]/[ee:resume] target=4 cur=6` 判断是谁抢占了提交线程。
+
+### 8.5 3DTEXDUMP 名额问题
+
+`PS2X_GS_3DTEXDUMP=300` 在 tick 440 就被启动/菜单贴图占满，宿舍贴图一张没导出。
+下次要改为：提高上限、按 tbp 过滤，或只在目标场景后导出（不要依赖已经删掉的断点）。
+
+### 8.6 当前 `tools/run.env` 探针
+
+- `PS2X_GS_3DTEXDUMP=300`、`PS2X_GS_3DTEXDUMP_FROM=0`
+- `PS2X_GS_XFERLOG=1`
+- `PS2X_GS_PRESENT_PNG=1`、`PS2X_GS_GPU_PRESENT_INTERVAL=50`、`PS2X_GS_GPU_PRESENT_LIMIT=100`
+- 断点相关变量已全部移除。
+
+---
+
+## 第 9 轮：主线程冻结的根因——重编译漏译函数入口
+
+### 9.1 结论先行
+
+第 8 轮看到的「主线程 id=1 ticks 不涨、VIF1/GS 停摆」，根因不是调度器 bug，也不是渲染慢，而是：
+
+**重编译产物里缺少一批运行时可达的函数入口。** 游戏通过 `JALR`（尤其是虚表调用）跳到这些地址时，运行时 `hasFunction()` 失败，调度器把主线程置为 Dormant 冻结；主线程不再每帧 `signal(sem 4)`，渲染线程卡在 `sceGsSyncV`，3D 数据流归零。
+
+### 9.2 证据链
+
+```
+[ee:skip-missing] / [guest-branch:missing-target] kind=IndirectCall op=JALR source=... target=0x4be7a0
+[stop] ...
+[ee:sample-t] id=1 st=5 wait=0 waitId=0 pc=0x4be7a0   ← 主线程被置 Dormant
+[ee:sample-t] id=2 st=2 wait=2 waitId=4               ← 渲染线程等 sem 4
+[xfer] tick=... pkt+=0 vert+=0 up+=0 upb+=0           ← GS 无新数据
+```
+
+逐个修复后 missing 目标依次推进（每修一个就暴露下一个）：
+
+`0x4BE7A0` → `0x563168` → `0x5630B0` → `0x562738` → `0x58CD30` → `0x58F558`
+
+其中 `0x563168/0x5630B0/0x562738` 来自运行时虚表 `0x7AE728`、`0x7AE240`；`0x58CD30/0x58F558` 来自 `0x7CBEB0`、`0x7CBF30`。这些表都是**运行时构造**的，ELF 静态段里没有内容，所以静态分析（Ghidra）不知道它们是函数入口，把它们并进了上一个函数的「线性死代码」范围。
+
+- `0x4BE8A0` 是分派器：`lui/addiu` 拼出 `0x4BE720`、`0x4BE7A0`、`0x4BE820` 后 `jalr`；Ghidra 只认出第一和第三个。
+- `0x58CD30` 是空桩：`jr $ra` + `move $v0,$zero`，只有 2 条指令，没有栈帧序言。
+
+### 9.3 已做的修复
+
+| 位置 | 改动 |
+|---|---|
+| `work/recomp/p3fes.toml` `entry_points` | 手工 12 个 + 静态扫描 1160 条（栈帧序言）+ 283 条（空桩 `jr $ra`）+ 运行时扫描 2164 条；累计约 3600 条入口 |
+| `work/recomp/p3fes.toml` `skip` | 排除 3 个「数据被当代码」的畸形函数（见 9.4） |
+| `work/ps2x/ps2xRuntime/include/ps2_runtime_macros.h` | 8 处 `isnan(...)` → `std::isnan(...)`，GCC 16 下未限定 `isnan` 不再可见 |
+| `work/ps2x/ps2xRuntime/src/lib/ps2_runtime.cpp` | 新增 `PS2X_STOP_ON_MISSING=1`：遇到 `missing-target` 立即 `requestStop()`（内容断点，替代估时间关窗）；停止前把主存里所有指向代码段的 4 字节值写入 `/tmp/entry_scan.txt` |
+| `tools/run.env` | 新增 `PS2X_STOP_ON_MISSING=1` |
+
+入口扫描的三级过滤（脚本在 `/tmp/scan_entries3.py`、`/tmp/filter_scan3.py`）：
+
+1. 静态 A：`addiu $sp,$sp,-N` 且前一条是 `nop` 或 `jr $ra`（被上一函数吞并的常规函数）；
+2. 静态 B：`jr $ra` 开头且前一条是 `nop`（虚函数空桩）；
+3. 运行时：扫描 rdram 32MB 中所有值 ∈ `[0x100000, 0x7CFE00)` 的 4 字节，再筛「落在已知函数 `[start,end)` 内部」且「指令像函数开头（`addiu sp` / `jr $ra` / `lui` / `addiu rt,$zero,imm`）」。
+
+### 9.4 另一个坑：数据被当代码，GCC 编译爆炸
+
+重新生成后构建卡在 `[370/374]` 二十分钟以上。定位到四个畸形「函数」——分析器把数据区从某个起点一直线性反汇编到下一个已知函数起点：
+
+| 起点 | 范围 | 实际内容 | 生成规模 |
+|---|---|---|---|
+| `0x6B7220` | `0x6B7220-0x780BE0` | ASCII `"G3_DStroke_Node.c"` | 167.9 万行 / 47 万 label |
+| `0x5E6568` | `0x5E6568-0x680AE0` | 格式串 `" i = %d\n"` | 97 万行 |
+| `0x79A1B0` | `0x79A1B0-0x7BD290` | 全 `0x00` | 19 万行 |
+| `0x5A28E0` | `0x5A28E0-0x5CEA68` | 代码尾巴 + 数据 | 29.7 万行（保留未 skip） |
+
+前三个已加入 `skip`，重新生成后变成 14 行的 `TODO_NAMED` 占位，构建恢复正常。
+`0x5A28E0` 可能是真代码尾巴，暂未 skip，构建时仍会慢几分钟。
+
+### 9.5 当前状态与下一步
+
+- 最后一轮已补 2164 条运行时扫描入口，**尚未验证**（写完本文档时正在重编）。
+- 验证点：
+  1. 日志是否还出现 `[guest-branch:missing-target]`；
+  2. 进宿舍后 `[xfer]` 的 `pkt/vert` 是否持续增长；
+  3. 是否还黑屏。
+- 若仍 missing：读 `/tmp/entry_scan.txt`，用 `/tmp/filter_scan3.py` 增量过滤后补 entry_points，重新生成 + 构建。
+- **原始问题（宿舍地板 T4 地毯花屏）仍未开始查**，被主线程冻结挡在前面。等 3D 能持续出帧后，回到 `work/diag/texdump/` 的 texsheet（用户指认 #180 为地毯，`PSMT4` 256×256）继续。
+
+### 9.6 尚未提交
+
+本轮改动（`p3fes.toml`、`ps2_runtime_macros.h`、`ps2_runtime.cpp`、`tools/run.env`、本文档）均未提交。
+
+---
+
+## 第 10 轮：OP 影片播放约 4 帧后冻结
+
+### 10.1 现象
+
+启动黑屏已解决，进 OP 后画面动约 4 帧即冻结，声音稍后也停。主线程仍在影片循环里空转，
+但不再进 `0x592880` 的解码分支。
+
+### 10.2 已排除
+
+| 假设 | 依据 |
+|---|---|
+| 缺桩 | 新旧二进制符号集合完全一致（各 11772 个 `sub_XXXX`，`comm` 双向为空）；无 missing-target |
+| CD 同步补丁干扰 | `PS2X_CD_SYNC_PATCH=0` 无变化 |
+| 唤醒链缺失 | `PS2X_FORCE_WAKE=0`（且开启也无变化） |
+| RAW8 路径 | 无桩警告 |
+| 出帧节奏等待 | 无 `[picwait]`/`[picarm]` |
+
+新构建与旧 es2 二进制的同口径差异：`sceMpegGetPicture` 4 次（旧完整播放）；
+`[cd:read]` 停在 n=105（旧 196+）；`[ring-*]` 970 条（旧 8981）；`[mpegsem]` 停 n≈1350（旧 13750）；
+`[starve]` 40 次（旧 2 次）。
+
+### 10.3 帧槽（slot）管线：卡在“已解码、待显示”
+
+槽数组内层基址 `inner = [[obj+0x1FC0]]`（实测 `0x19CD108`），槽位在 `inner+0x180` 起、步长 `0xF0`：
+
+- `0x594618` 扫槽找 `state == 0`，返回槽地址；`0x592B38` 在返回 0 时把结果置 `-1`，
+  `0x592880` 见到非 0 就整帧跳过解码。
+- 槽状态迁移（`[slotwatch]` 实测）：`1`（分配 pc=0x594678）→ `2`（解码完成 pc=0x5946b8）→ `0`（释放 pc=0x5946f0）。
+- 卡死时两个槽都停在 `2`，且**之后槽数组再无任何写入**；`[mpegsem]`/`[ring]` 仍继续跑。
+
+释放链：`0x58F638 → 0x58FBD8 → 0x593CC8 → 0x594068 → 0x5946E0`。
+实测 `0x58FBD8` 每帧都跑（n=300+），但 `0x593CC8`/`0x594068`/`0x5946E0` 只有 2 次——释放链在显示侧断掉。
+
+### 10.4 显示闸门：对象状态 2 永远没人改成 1
+
+链路（`[disp]` 实测）：
+
+```
+0x58FBD8 → 0x593558（显示步）
+           ├ s0 = 0x57C040(...) → 0x57C098：按 a3 扫描全局对象表，找 +0x188 == a3
+           │  表：数量 [0x99D214]=8，首对象 [0x99D218]=0x9AA8C0，步长 0x420
+           └ 0x579998(s0) → 0x57C3F0(s0)：[s0+0x188] == 2 时返回 0
+              → 0x593558 见 0 就跳到 0x593680，不调 0x593CC8
+```
+
+- 对象表固定 8 个，全程不变；开机时 0–3 号 `+0x188` 被 `0x57BE30`（pc=0x57be54）置 `1`；
+  影片开始时 0 号被 `0x57C0E8`（pc=0x57C190）置 `2`，之后**无任何写入**。
+- 唯一一次 `0x579998` 返回 0：对象 `0x9AA8C0` 的 `+0x188 == 2` → 显示步直接跳过。
+- `0x593558` 总共只被调用 **58 次**（日志 9428 行）后彻底停止，而 `0x592880` 继续到 300+。
+- `0x57C098` 在没匹配到时也返回表头，所以“`s0 != 0`”不代表真命中对象。
+- `0x57C1C8`（第二个入口）是 `2 → 1` 的激活动作，但只能经 `0x593CC8` 尾跳进入，
+  而 `0x593CC8` 只在 `state != 2` 时才被调用——当前状态正好落在“被跳过”的一侧。
+
+### 10.5 待验证的实验（代码已写，未跑）
+
+`MPEG.cpp` 的 `movieDisplayGateProbeHook` 中：当 `0x579998` 因 `state==2` 返回 0 时，
+把 `[obj+0x188]` 由 `2` 改成 `1`（`PS2X_MOVIE_DISP_FORCE=0` 可关）。
+
+- 若 OP 恢复播放 → 确认缺失的就是这条 `2 → 1` 迁移；下一步找本来该调用它的 guest 路径
+  （或确认该动作在真机上由被 HLE 掉的服务完成）。
+- 若无效 → 说明 `0x593558` 停调的根因在更上游（调用者 `0x58FBD8` 的分支条件），转查 `0x58FBD8` 循环条件。
+
+### 10.6 探针与工程注意
+
+`MPEG.cpp` 内的只读探针（均可单独关闭）：`[mstep]`/`[mstep-x]`、`[mcheck]`/`[mcheck-x]`、
+`[mfstep]`、`[mvprobe]`、`[mvckpt]`、`[resume]`、`[relcnt]`、`[slotwatch]`、`[disp]`、`[disp-force]`。
+`tools/run.env` 里 `PS2X_WATCH` 可监视最多 4 个固定地址的写入（本次用来抓 `+0x188` 与对象表）。
+
+**教训**：改 `ps2_runtime.h` 会触发全部 11772 个重编译产物重建。探针应优先放在
+`MPEG.cpp`（只编 1 个 TU + 链接）；确需改头文件时，还原内容后要把 mtime 拨回构建之前
+（`touch -d`），否则 `ninja` 仍会全量重编。
+
+本轮改动（`MPEG.cpp`、`tools/run.env`、本文档）均未提交。
+

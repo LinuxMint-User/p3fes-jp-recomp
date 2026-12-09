@@ -2,10 +2,25 @@
 #define PS2_GS_COMMON_H
 
 #include "runtime/gs/gs_types.h"
+#include <atomic>
 #include <cstdint>
 
 namespace GSInternal
 {
+// [PROBE] 纹理上传累计量（字节 / 次数）。EE 调度器按场打印增量，
+// 用来判断进入 3D 场景后上传是否停滞（即是否被 EE 侧阻塞）。
+inline std::atomic<uint64_t> &GsUploadBytes()
+{
+    static std::atomic<uint64_t> value{0ull};
+    return value;
+}
+
+inline std::atomic<uint64_t> &GsUploadCount()
+{
+    static std::atomic<uint64_t> value{0ull};
+    return value;
+}
+
 static inline uint32_t bitsPerPixel(uint8_t psm)
 {
     switch (psm)

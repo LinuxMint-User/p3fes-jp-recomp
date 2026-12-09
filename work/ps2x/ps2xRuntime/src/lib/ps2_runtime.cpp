@@ -1488,8 +1488,35 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
         ctx->pc = targetPc;
     }
 
-    if (policy == MissingFunctionPolicy::Stop)
+    // [PROBE] PS2X_STOP_ON_MISSING=1：一遇到缺失函数就请求停止。
+    // 用它作为"内容断点"，替代靠估摸时间手动关窗。
+    static const bool s_stopOnMissing = []()
     {
+        const char *value = std::getenv("PS2X_STOP_ON_MISSING");
+        return value != nullptr && value[0] == '1';
+    }();
+
+    if (policy == MissingFunctionPolicy::Stop || s_stopOnMissing)
+    {
+        // [PROBE] 停止前扫描主存里所有指向代码段的 4 字节值，落盘供批量补 entry_points。
+        // 虚表是运行时构造的，静态扫不到；这里有 rdram 就能一次拿全。
+        if (s_stopOnMissing && rdram != nullptr)
+        {
+            if (FILE *fp = std::fopen("/tmp/entry_scan.txt", "w"))
+            {
+                for (uint32_t off = 0u; off + 4u <= 0x2000000u; off += 4u)
+                {
+                    uint32_t value = 0u;
+                    std::memcpy(&value, rdram + off, sizeof(value));
+                    if (value >= 0x100000u && value < 0x7CFE00u)
+                    {
+                        std::fprintf(fp, "%08x\n", value);
+                    }
+                }
+                std::fclose(fp);
+                std::printf("[probe] entry scan written to /tmp/entry_scan.txt\n");
+            }
+        }
         requestStop();
     }
 }
@@ -1507,6 +1534,20 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     {
         static uint32_t s_seq = 0, s_dec = 0, s_pic = 0, s_init = 0, s_disp = 0;
         static uint32_t s_cbA = 0, s_cbB = 0, s_stream = 0;
+        static uint32_t s_c80 = 0, s_c3a8 = 0, s_c0a8 = 0, s_gpic = 0, s_graw = 0;
+        // 0x592880 内部逐调用点计数：定位 267 次执行停在 0x5928E0..0x592940 的哪一跳。
+        static uint32_t s_j1 = 0, s_j2 = 0, s_j3 = 0, s_j4 = 0, s_j5 = 0, s_j6 = 0, s_j7 = 0;
+        switch (sourcePc)
+        {
+        case 0x5928D8u: ++s_j1; break; // -> 0x592B38
+        case 0x5928F4u: ++s_j2; break; // -> 0x592E40
+        case 0x592904u: ++s_j3; break; // -> 0x593390
+        case 0x59290Cu: ++s_j4; break; // -> 0x592EC8
+        case 0x592914u: ++s_j5; break; // -> 0x59BFA8
+        case 0x592928u: ++s_j6; break; // -> 0x563A10
+        case 0x592940u: ++s_j7; break; // -> 0x595F90
+        default: break;
+        }
         switch (targetPc)
         {
         case 0x590408u: ++s_seq; break;
@@ -1516,6 +1557,12 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         case 0x595A60u: ++s_cbA; break;
         case 0x595B68u: ++s_cbB; break;
         case 0x5623C0u: ++s_stream; break;
+        // 解码链逐跳计数：0x595F90 -> 0x579C80 -> 0x5953A8 -> 0x5950A8 -> GetPicture
+        case 0x579C80u: ++s_c80; break;
+        case 0x5953A8u: ++s_c3a8; break;
+        case 0x5950A8u: ++s_c0a8; break;
+        case 0x501708u: ++s_gpic; break;
+        case 0x501750u: ++s_graw; break;
         default: break;
         }
         if ((++s_disp % 3000000u) == 0u)
@@ -1523,7 +1570,13 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             RUNTIME_LOG("[mvprobe] seq=" << s_seq << " dec=" << s_dec
                         << " pic=" << s_pic << " init=" << s_init
                         << " cbA=" << s_cbA << " cbB=" << s_cbB
-                        << " stream=" << s_stream << std::endl);
+                        << " stream=" << s_stream
+                        << " c80=" << s_c80 << " c3a8=" << s_c3a8
+                        << " c0a8=" << s_c0a8 << " gpic=" << s_gpic
+                        << " graw=" << s_graw
+                        << " j=" << s_j1 << "/" << s_j2 << "/" << s_j3 << "/"
+                        << s_j4 << "/" << s_j5 << "/" << s_j6 << "/" << s_j7
+                        << std::endl);
         }
     }
     // [sjtrace] "向流对象要数据"调用链探针（只读）
@@ -1625,6 +1678,22 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     // this charge bounds straight-line call chains that have no local loop.
     if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
     {
+        // [mvckpt] 解码链上的调用是否被调度检查点截断（截断后本次不执行目标函数）。
+        if ((targetPc == 0x595F90u || targetPc == 0x579C80u || targetPc == 0x5953A8u ||
+             targetPc == 0x5950A8u || targetPc == 0x501708u ||
+             targetPc == 0x565488u || targetPc == 0x594618u) ||
+            (targetPc >= 0x590000u && targetPc < 0x597000u) ||
+            (sourcePc >= 0x5928C0u && sourcePc <= 0x5929B0u))
+        {
+            static std::atomic<uint32_t> s_mvCkpt{0u};
+            const uint32_t n = s_mvCkpt.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 40u || (n % 500u) == 0u)
+            {
+                RUNTIME_LOG("[mvckpt] n=" << std::dec << n
+                            << " target=0x" << std::hex << targetPc
+                            << " src=0x" << sourcePc << std::dec << std::endl);
+            }
+        }
         return false;
     }
 
@@ -2345,6 +2414,9 @@ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
     }
 }
 
+// [slotwatch] 影片槽位数组写入监视基址；由 MPEG 侧首次调用时设置，0 = 关闭。
+uint32_t g_ps2SlotWatchBase = 0u;
+
 void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 1u, value, 0u, "WRITE8", ctx);
@@ -2780,7 +2852,24 @@ void PS2Runtime::run()
                                                     << " waitId=" << threadSnapshot.waitId
                                                     << " pc=0x" << std::hex << threadSnapshot.pc
                                                     << " entry=0x" << threadSnapshot.entry << std::dec
+                                                    << " v0=0x" << std::hex << threadSnapshot.gpr2
+                                                    << " s1=0x" << threadSnapshot.gpr17 << std::dec
                                                     << std::endl);
+                    // [PROBE] 主线程落在 0x5108D0-0x5108F4 等场循环时，打印循环变量与全局值。
+                    if (threadSnapshot.pc >= 0x5108D0u && threadSnapshot.pc <= 0x5108F4u)
+                    {
+                        uint32_t tbl[2] = {0u, 0u};
+                        if (const uint8_t *probeRam = m_memory.getRDRAM())
+                        {
+                            std::memcpy(tbl, probeRam + 0x78268Cu, sizeof(tbl));
+                        }
+                        RUNTIME_LOG("[ee:waitloop] id=" << threadSnapshot.id
+                                                        << " pc=0x" << std::hex << threadSnapshot.pc
+                                                        << " v0=0x" << threadSnapshot.gpr2
+                                                        << " s1=0x" << threadSnapshot.gpr17
+                                                        << " g268C=" << tbl[0] << "," << tbl[1]
+                                                        << std::dec << std::endl);
+                    }
                 }
                 s_lastCycle = snap.eeCycle;
             }

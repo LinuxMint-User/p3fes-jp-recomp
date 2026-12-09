@@ -2825,6 +2825,8 @@ const uint16_t *GSCpuBackend::ClutEntriesFor(const GSTex0Reg &tex)
     key.cbp = tex.cbp;
     key.cpsm = tex.cpsm;
     key.csa = tex.csa;
+    // T4/T8 的条目数不同（16 vs 256），必须进键，否则会拿到只填了一半的调色板。
+    key.psm = tex.psm;
     if (clutCacheEnabled())
     {
         for (const ResolvedClutSlot &slot : m_resolvedCluts)
@@ -3947,6 +3949,10 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
     if (!data || sizeBytes == 0u || !m_vram)
         return;
 
+    // [PROBE] 上传吞吐累计，供 [xfer] 周期日志判读。
+    GSInternal::GsUploadBytes().fetch_add(sizeBytes, std::memory_order_relaxed);
+    GSInternal::GsUploadCount().fetch_add(1u, std::memory_order_relaxed);
+
     // [PROBE] PS2X_GS_TRXLOG=1：记录每个 image 数据包进来时的传输状态，以及是否被丢弃。
     // 用来判定"通用路径"是否因为 direction 门控把上传数据静默吞掉（原生快速路径不会）。
     if (m_transferState.direction != 0u)
@@ -4043,6 +4049,24 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
                             (unsigned long long)sig, (unsigned long long)before);
                 std::fflush(stdout);
             }
+        }
+    }
+
+    // [PROBE] PS2X_GS_TRXALL=1：记录所有图片传输的格式/地址，用来确认某类 PSM（如 T8）的上传到底有没有发生。
+    {
+        static const bool s_allProbe = []
+        {
+            const char *value = std::getenv("PS2X_GS_TRXALL");
+            return value != nullptr && value[0] == '1';
+        }();
+        static uint64_t s_allCount = 0u;
+        if (s_allProbe && s_allCount < 20000u)
+        {
+            ++s_allCount;
+            std::printf("[trxa] f=%llu dbp=0x%04x dpsm=0x%02x dbw=%u rrw=%u rrh=%u dsax=%u dsay=%u bytes=%u\n",
+                        (unsigned long long)GsPresentCount(), dbp, dpsm, dbw, rrw,
+                        m_transfer.trxreg.rrh, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, sizeBytes);
+            std::fflush(stdout);
         }
     }
 

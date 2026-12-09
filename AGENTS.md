@@ -11,6 +11,18 @@
 - `MPEG.cpp` 里 `FAST_READ32` / `FAST_WRITE32` / `FAST_READ16` 等宏展开时直接引用局部变量 `rdram`，不接受地址参数。任何使用它们的新辅助函数**必须显式带 `uint8_t *rdram` 形参**并在调用处传入；否则编译报 `'rdram'在此作用域中尚未声明`。同类宏：`getMemPtr(rdram, ...)`。
 - **AI 不执行构建和运行**：`tools/build.sh`、`run.sh`、`tools/run_env.sh` 由用户执行。AI 只负责改代码和给命令；写完代码自己逐行核对宏用法与形参，不要靠跑编译来验证。
 
+## Python 脚本
+
+- 不用匿名 heredoc（`python3 - <<'PY'`）；脚本先写到 `/tmp/<名>.py` 再执行。
+- 必须硬性限时：`timeout 60s python3 /tmp/<名>.py`；命令被推到后台就立刻 `StopCommand`。
+- 循环先算好上限，超过即退出；禁止 `while True`；大范围扫描先降采样或用向量化。
+- 跑完 `pgrep -af "python3 /tmp/"` 自检，有残留按 PID kill 并在回复中说明。
+
+
+## 解码产物必须人工过目
+
+- 任何由 AI 解码/抽取出来的图像（VRAM 帧缓冲、纹理、对照图等），都必须把文件交给用户看过并确认，不能自己看一眼就当成"正确"。
+- 拿参照物（如 PCSX2 的 .gs 显存）做对比前，先把校验图给用户过目；用户确认后才继续。
 
 ## 派发粒度
 

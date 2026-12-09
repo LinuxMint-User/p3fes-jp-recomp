@@ -10,7 +10,8 @@ work/ps2x-build*/
 work/deps/
 work/ghidra_proj/
 work/ghidra_export/
-work/recomp/output/
+work/recomp/output
+work/recomp/out/
 work/ref/
 work/pcsx2texdump/
 # 从游戏 ISO 解出的 OP 影片（版权素材，不入库）

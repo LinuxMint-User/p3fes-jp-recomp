@@ -106,10 +106,11 @@ private:
         uint32_t cbp = ~0u;
         uint32_t cpsm = ~0u;
         uint32_t csa = ~0u;
+        uint32_t psm = ~0u;
         bool operator==(const ResolvedClutKey &other) const
         {
             return generation == other.generation && cbp == other.cbp &&
-                   cpsm == other.cpsm && csa == other.csa;
+                   cpsm == other.cpsm && csa == other.csa && psm == other.psm;
         }
     };
     struct ResolvedClutSlot

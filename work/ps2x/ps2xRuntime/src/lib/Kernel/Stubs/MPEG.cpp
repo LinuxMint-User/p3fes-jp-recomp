@@ -1004,22 +1004,33 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t n = s_n++;
             uint32_t s0 = 0u;
             uint32_t f168 = 0u;
+            // [PROBE] 0x595778 的提前返回条件就是 [[obj+0x1FC0]+0x1128]!=0；
+            // 卡住时取图会停，所以把 0x1128 / 0x113C / 0x1140 一起打出来看谁先翻位。
+            uint32_t f1128 = 0u;
+            uint32_t f113c = 0u;
+            uint32_t f1140 = 0u;
             if (obj >= 0x100000u && obj < 0x2000000u)
             {
                 s0 = FAST_READ32(obj + 0x1FC0u);
                 if (s0 >= 0x100000u && s0 < 0x2000000u)
                 {
                     f168 = FAST_READ32(s0 + 0x168u);
+                    f1128 = FAST_READ32(s0 + 0x1128u);
+                    f113c = FAST_READ32(s0 + 0x113Cu);
+                    f1140 = FAST_READ32(s0 + 0x1140u);
                 }
             }
             static uint32_t s_last = 0xFFFFFFFFu;
-            if (f168 != s_last || (n % 60u) == 0u)
+            if (f1128 != s_last || (n % 60u) == 0u)
             {
-                s_last = f168;
+                s_last = f1128;
                 RUNTIME_LOG("[mstep] n=" << std::dec << n
                                           << " obj=0x" << std::hex << obj
                                           << " s0=0x" << s0
                                           << " f168=0x" << f168
+                                          << " f1128=0x" << f1128
+                                          << " f113c=0x" << f113c
+                                          << " f1140=0x" << f1140
                                           << std::dec << std::endl);
             }
         }
@@ -1046,6 +1057,42 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 RUNTIME_LOG("[mready] n=" << std::dec << n
                                            << " a0=0x" << std::hex << a0
                                            << " ret=0x" << ret << std::dec << std::endl);
+            }
+            // [mready-x] 槽位数组状态：[obj+0x1FC0]+0x178 是数量，+0x180 起步长 0xF0。
+            // 0x594618 找到“零值槽”就把它置 1 并返回该槽地址（非 0 → 本帧不解码）。
+            if (n < 24u || (n % 60u) == 0u)
+            {
+                uint32_t inner = 0u, cnt = 0u, e0 = 0u, e1 = 0u, e2 = 0u, e3 = 0u;
+                uint32_t q0 = 0u, q1 = 0u;
+                if (a0 >= 0x100000u && a0 < 0x2000000u)
+                {
+                    inner = FAST_READ32(a0 + 0x1FC0u);
+                    if (inner >= 0x100000u && inner < 0x2000000u)
+                    {
+                        cnt = FAST_READ32(inner + 0x178u);
+                        e0 = FAST_READ32(inner + 0x180u);
+                        e1 = FAST_READ32(inner + 0x180u + 0xF0u);
+                        e2 = FAST_READ32(inner + 0x180u + 0x1E0u);
+                        e3 = FAST_READ32(inner + 0x180u + 0x2D0u);
+                        // +0x58 是“显示可领取”标志：0x594738 要求它 == -1 且 state==2/4。
+                        q0 = FAST_READ32(inner + 0x180u + 0x58u);
+                        q1 = FAST_READ32(inner + 0x180u + 0xF0u + 0x58u);
+                        if (g_ps2SlotWatchBase == 0u)
+                        {
+                            g_ps2SlotWatchBase = inner + 0x178u;
+                            RUNTIME_LOG("[slotwatch-on] base=0x" << std::hex << g_ps2SlotWatchBase
+                                                                  << " inner=0x" << inner << std::dec << std::endl);
+                        }
+                    }
+                }
+                RUNTIME_LOG("[mready-x] n=" << std::dec << n
+                                            << " inner=0x" << std::hex << inner
+                                            << " cb=0x" << FAST_READ32(0x99BFA0u)
+                                            << " cnt=" << std::dec << cnt
+                                            << " e=" << e0 << "/" << e1 << "/" << e2 << "/" << e3
+                                            << " q=0x" << std::hex << q0 << "/0x" << q1
+                                            << " ret=0x" << ret
+                                            << " stop=0x" << ctx->pc << std::dec << std::endl);
             }
         }
 
@@ -1074,6 +1121,238 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                            << " s0=0x" << s0
                                            << " f168=0x" << f168
                                            << " ret=0x" << ret << std::dec << std::endl);
+            }
+            // [mcheck-x] 函数没回到 0x5928E0 就退出：说明内部某一跳被截断/卡住。
+            if (ctx->pc != 0x5928E0u && (n < 24u || (n % 100u) == 0u))
+            {
+                RUNTIME_LOG("[mcheck-x] n=" << std::dec << n
+                                            << " stop=0x" << std::hex << ctx->pc
+                                            << " ra=0x" << getRegU32(ctx, 31)
+                                            << " ret=0x" << ret << std::dec << std::endl);
+            }
+        }
+
+        // [relcnt] 槽位释放链（显示/呈现）各入口的调用计数：
+        // 0x58F638 -> 0x58FBD8 -> 0x593CC8 -> 0x594068 -> 0x5946E0（把槽位清 0）。
+        // 用来判断“卡死之后这条释放链还在不在跑”。
+        void movieReleaseCountProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            switch (pc)
+            {
+            case 0x58F638u: sub_0058F638_0x58f638(rdram, ctx, runtime); break;
+            case 0x58FBD8u: sub_0058FBD8_0x58fbd8(rdram, ctx, runtime); break;
+            case 0x593CC8u: sub_00593CC8_0x593cc8(rdram, ctx, runtime); break;
+            case 0x594068u: sub_00594068_0x594068(rdram, ctx, runtime); break;
+            case 0x5946E0u: sub_005946E0_0x5946e0(rdram, ctx, runtime); break;
+            default: return;
+            }
+            static const uint32_t kPcs[5] = {0x58F638u, 0x58FBD8u, 0x593CC8u, 0x594068u, 0x5946E0u};
+            static uint32_t s_n[5] = {};
+            for (int i = 0; i < 5; ++i)
+            {
+                if (kPcs[i] != pc)
+                {
+                    continue;
+                }
+                const uint32_t n = s_n[i]++;
+                if (n < 12u || (n % 60u) == 0u)
+                {
+                    RUNTIME_LOG("[relcnt] pc=0x" << std::hex << pc
+                                                 << " n=" << std::dec << n << std::endl);
+                }
+                break;
+            }
+        }
+
+        // [disp] 显示步闸门探针：0x593558 每帧是否被调用、它找对象/a3、以及
+        // 0x57C040→0x57C098（按 a3 扫描全局对象表）和 0x579998（state==2 时返回 0）的入参/返回。
+        void movieDisplayGateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            const uint32_t a0 = getRegU32(ctx, 4);
+            const uint32_t a1 = getRegU32(ctx, 5);
+            const uint32_t a2 = getRegU32(ctx, 6);
+            const uint32_t a3 = getRegU32(ctx, 7);
+            const uint32_t sp = getRegU32(ctx, 29);
+            switch (pc)
+            {
+            case 0x593558u: sub_00593558_0x593558(rdram, ctx, runtime); break;
+            case 0x57C040u: sub_0057C040_0x57c040(rdram, ctx, runtime); break;
+            case 0x57C098u: sub_0057C098_0x57c098(rdram, ctx, runtime); break;
+            case 0x579998u: sub_00579998_0x579998(rdram, ctx, runtime); break;
+            case 0x58FC58u: sub_0058FC58_0x58fc58(rdram, ctx, runtime); break;
+            case 0x590408u: sub_00590408_0x590408(rdram, ctx, runtime); break;
+            default: return;
+            }
+            if ((pc == 0x58FC58u || pc == 0x590408u) && sp >= 0x100000u && sp < 0x2000000u)
+            {
+                static std::atomic<uint32_t> s_loopN{0u};
+                const uint32_t k = s_loopN.fetch_add(1u, std::memory_order_relaxed);
+                if (k < 30u || (k % 300u) == 0u)
+                {
+                    RUNTIME_LOG("[dloop] pc=0x" << std::hex << pc
+                                                << " ret=0x" << getRegU32(ctx, 2)
+                                                << " w0=0x" << FAST_READ32(sp + 0u)
+                                                << " w4=0x" << FAST_READ32(sp + 4u)
+                                                << " w8=0x" << FAST_READ32(sp + 8u)
+                                                << " wC=0x" << FAST_READ32(sp + 12u)
+                                                << std::dec << std::endl);
+                }
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            // [实验] 0x579998 返回 0（对象 state==2）时把 state 改成 1，验证“2→1 的
+            // 状态迁移缺失”是不是显示不再推进的唯一原因。PS2X_MOVIE_DISP_FORCE=0 可关。
+            if (pc == 0x579998u && getRegU32(ctx, 2) == 0u && a0 >= 0x100000u && a0 < 0x2000000u)
+            {
+                static const bool s_force = []
+                {
+                    const char *v = std::getenv("PS2X_MOVIE_DISP_FORCE");
+                    return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+                }();
+                if (s_force && FAST_READ32(a0 + 0x188u) == 2u)
+                {
+                    FAST_WRITE32(a0 + 0x188u, 1u);
+                    if (n < 20u || (n % 120u) == 0u)
+                    {
+                        RUNTIME_LOG("[disp-force] obj=0x" << std::hex << a0
+                                                          << " 2->1 n=" << std::dec << n << std::endl);
+                    }
+                }
+            }
+            if (n < 60u || (n % 240u) == 0u)
+            {
+                RUNTIME_LOG("[disp] pc=0x" << std::hex << pc
+                                           << " a0=0x" << a0
+                                           << " a1=0x" << a1
+                                           << " a2=0x" << a2
+                                           << " a3=0x" << a3
+                                           << " ret=0x" << getRegU32(ctx, 2)
+                                           << std::dec << std::endl);
+            }
+        }
+
+        // [present] 画面呈现/槽位领取链：0x593D40 是呈现实体的 vtable 方法（只出现在
+        // 0x7cbf50 的地址表里，无直接 jal），0x594738 负责从槽数组领取
+        // “状态 2/4 且 +0x58==-1”的槽。卡死时两槽 status=2、+0x58=-1，条件已满足；
+        // 记录入口 n、ra（谁在每帧调它）、领取结果 rs 与槽状态，用来区分
+        // “呈现入口没人调”还是“领取失败”。
+        void moviePresentProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            const uint32_t a0 = getRegU32(ctx, 4);
+            const uint32_t a1 = getRegU32(ctx, 5);
+            const uint32_t a2 = getRegU32(ctx, 6);
+            const uint32_t ra = getRegU32(ctx, 31);
+            switch (pc)
+            {
+            case 0x593D40u: sub_00593CC8_0x593cc8(rdram, ctx, runtime); break;
+            case 0x594738u: sub_00594738_0x594738(rdram, ctx, runtime); break;
+            case 0x593E00u:
+            case 0x594008u: sub_00593E00_0x593e00(rdram, ctx, runtime); break;
+            case 0x598048u: sub_00598048_0x598048(rdram, ctx, runtime); break;
+            default: return;
+            }
+            static std::atomic<uint32_t> s_n[5];
+            const int idx = (pc == 0x593D40u) ? 0 : (pc == 0x594738u) ? 1 : (pc == 0x593E00u) ? 2 : (pc == 0x594008u) ? 3 : 4;
+            const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
+            if (n >= 20u && (n % 240u) != 0u)
+            {
+                return;
+            }
+            const uint32_t ret = getRegU32(ctx, 2);
+            uint32_t cnt = 0u, s0 = 0u, s1 = 0u, q0 = 0u, q1 = 0u, t38a = 0u, t38b = 0u;
+            const uint32_t inner = FAST_READ32(0x19CAD60u + 0x1FC0u);
+            if (inner >= 0x100000u && inner < 0x2000000u)
+            {
+                cnt = FAST_READ32(inner + 0x178u);
+                s0 = FAST_READ32(inner + 0x180u);
+                s1 = FAST_READ32(inner + 0x180u + 0xF0u);
+                q0 = FAST_READ32(inner + 0x180u + 0x58u);
+                q1 = FAST_READ32(inner + 0x180u + 0xF0u + 0x58u);
+                t38a = FAST_READ32(inner + 0x180u + 0x38u);
+                t38b = FAST_READ32(inner + 0x180u + 0xF0u + 0x38u);
+            }
+            RUNTIME_LOG("[present] pc=0x" << std::hex << pc
+                                          << " n=" << std::dec << n
+                                          << " a0=0x" << std::hex << a0
+                                          << " a1=0x" << a1
+                                          << " a2=0x" << a2
+                                          << " ra=0x" << ra
+                                          << " ret=0x" << ret
+                                          << " cnt=" << std::dec << cnt
+                                          << " s=" << s0 << "/" << s1
+                                          << " q=0x" << std::hex << q0 << "/0x" << q1
+                                          << " t38=0x" << t38a << "/0x" << t38b
+                                          << " m48=0x" << FAST_READ32(0x19CAD60u + 0x48u)
+                                          << " m4c=0x" << FAST_READ32(0x19CAD60u + 0x4Cu)
+                                          << " m58=0x" << FAST_READ32(0x19CAD60u + 0x58u)
+                                          << std::dec << std::endl);
+        }
+
+        // 0x595778 = 0x595F90 里判断“这一帧是否要解码”的唯一开关：
+        // 返回 [[a0+0x1FC0]+0x1128] != 0，为 0 时整帧走 tail 返回、不调 GetPicture。
+        // 这里打印它真实收到的 a0 和计算出的返回值，避免用错指针。
+        void movieDecodeFlagProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x595778u);
+            const uint32_t a0 = getRegU32(ctx, 4);
+            sub_00595778_0x595778(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            const uint32_t ret = getRegU32(ctx, 2);
+            static uint32_t s_n = 0u;
+            const uint32_t n = s_n++;
+            uint32_t inner = 0u;
+            uint32_t f1128 = 0u;
+            if (a0 >= 0x100000u && a0 < 0x2000000u)
+            {
+                inner = FAST_READ32(a0 + 0x1FC0u);
+                if (inner >= 0x100000u && inner < 0x2000000u)
+                {
+                    f1128 = FAST_READ32(inner + 0x1128u);
+                }
+            }
+            static uint32_t s_last = 0xFFFFFFFFu;
+            if (ret != s_last || (n % 60u) == 0u)
+            {
+                s_last = ret;
+                RUNTIME_LOG("[mflag] n=" << std::dec << n
+                                          << " a0=0x" << std::hex << a0
+                                          << " inner=0x" << inner
+                                          << " f1128=0x" << f1128
+                                          << " ret=" << std::dec << ret << std::endl);
+            }
+        }
+
+        // 0x595F90 = 单帧解码入口。确认它是否真的被调用，以及走的是 GetPicture(模式 2) 还是 RAW8。
+        void movieFrameStepEntryProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x595F90u);
+            const uint32_t obj = getRegU32(ctx, 7);
+            sub_00595F90_0x595f90(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            const uint32_t ret = getRegU32(ctx, 2);
+            const uint32_t mode = (obj >= 0x100000u && obj < 0x2000000u)
+                                      ? FAST_READ32(obj + 0x38u)
+                                      : 0u;
+            static uint32_t s_n = 0u;
+            const uint32_t n = s_n++;
+            static uint32_t s_lastKey = 0xFFFFFFFFu;
+            const uint32_t key = (mode << 16) ^ (ret & 0xFFFFu);
+            if (n < 12u || key != s_lastKey || (n % 60u) == 0u)
+            {
+                s_lastKey = key;
+                RUNTIME_LOG("[mfstep] n=" << std::dec << n
+                                          << " obj=0x" << std::hex << obj
+                                          << " mode=0x" << mode
+                                          << " ret=0x" << ret << std::dec << std::endl);
             }
         }
 
@@ -2479,8 +2758,26 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x539B18u, &movieState2ProbeHook) &&
                                        runtime->replaceFunction(0x543038u, &moviePosUpdateProbeHook) &&
                                        runtime->replaceFunction(0x592880u, &movieStepProbeHook) &&
+                                       runtime->replaceFunction(0x595778u, &movieDecodeFlagProbeHook) &&
+                                       runtime->replaceFunction(0x595F90u, &movieFrameStepEntryProbeHook) &&
                                        runtime->replaceFunction(0x594618u, &movieReadyCheckProbeHook) &&
-                                       runtime->replaceFunction(0x592B38u, &movieStepCheckProbeHook);
+                                       runtime->replaceFunction(0x592B38u, &movieStepCheckProbeHook) &&
+                                       runtime->replaceFunction(0x58F638u, &movieReleaseCountProbeHook) &&
+                                       runtime->replaceFunction(0x58FBD8u, &movieReleaseCountProbeHook) &&
+                                       runtime->replaceFunction(0x593CC8u, &movieReleaseCountProbeHook) &&
+                                       runtime->replaceFunction(0x594068u, &movieReleaseCountProbeHook) &&
+                                       runtime->replaceFunction(0x5946E0u, &movieReleaseCountProbeHook) &&
+                                       runtime->replaceFunction(0x593558u, &movieDisplayGateProbeHook) &&
+                                       runtime->replaceFunction(0x57C040u, &movieDisplayGateProbeHook) &&
+                                       runtime->replaceFunction(0x57C098u, &movieDisplayGateProbeHook) &&
+                                       runtime->replaceFunction(0x579998u, &movieDisplayGateProbeHook) &&
+                                       runtime->replaceFunction(0x58FC58u, &movieDisplayGateProbeHook) &&
+                                       runtime->replaceFunction(0x590408u, &movieDisplayGateProbeHook) &&
+                                       runtime->replaceFunction(0x593D40u, &moviePresentProbeHook) &&
+                                       runtime->replaceFunction(0x594738u, &moviePresentProbeHook) &&
+                                       runtime->replaceFunction(0x593E00u, &moviePresentProbeHook) &&
+                                       runtime->replaceFunction(0x594008u, &moviePresentProbeHook) &&
+                                       runtime->replaceFunction(0x598048u, &moviePresentProbeHook);
             (void)movieTraceEnabled();
             RUNTIME_LOG("[ring-hook] audioSlots=slot4(0x7AE860)|slot5(0x7AE8A0)"
                         << " claim=" << submitOk

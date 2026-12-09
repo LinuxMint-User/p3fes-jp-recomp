@@ -1,4 +1,5 @@
 #include "runtime/ee_scheduler.h"
+#include "runtime/gs/ps2_gs_common.h"
 
 #include "ps2_log.h"
 #include "ps2_runtime.h"
@@ -17,6 +18,10 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+// [PROBE] 定义在 gs_frontend.cpp：GS 收到的 GIF 包数 / kick 顶点数。
+extern std::atomic<uint64_t> g_gsPacketCount;
+extern std::atomic<uint64_t> g_gsVertexCount;
 
 namespace
 {
@@ -73,6 +78,12 @@ namespace
     std::unordered_map<int, BlockWaitStat> g_semBlockStats; // 信号量 id -> 统计
     std::unordered_map<int, BlockWaitStat> g_evfBlockStats; // 事件标志 id -> 统计
     std::unordered_map<int, BlockWaitStart> g_blockWaitStarts; // threadId -> 进行中的阻塞
+
+    // [PROBE] 主线程 pc 轨迹：记录最近 32 次 pc 变化，用来定位“主线程跳飞到 0x0”的路径。
+    uint32_t g_pcTrace[32] = {};
+    uint32_t g_pcTraceWrite = 0u;
+    uint32_t g_pcTraceCount = 0u;
+    uint32_t g_pcTraceLast = 0u;
 
     uint64_t hostMicros()
     {
@@ -403,6 +414,31 @@ void EeScheduler::run()
             continue;
         }
 
+        // [resume] 记录主线程在影片检查链上的实际恢复入口：
+        // 0x592B38 -> 0x594618 -> 0x565488 被截断后，调度器是否还能接着跑回来。
+        if (m_currentThreadId == kMainThreadId)
+        {
+            static uint32_t s_rs[10] = {};
+            static const uint32_t kRsPc[10] = {0x565488u, 0x594630u, 0x594618u, 0x592B38u,
+                                               0x5928E0u, 0x5928E8u, 0x5928F4u, 0x592940u,
+                                               0x595F90u, 0x592E40u};
+            for (int i = 0; i < 10; ++i)
+            {
+                if (context.pc == kRsPc[i])
+                {
+                    if (s_rs[i] < 4u || (s_rs[i] % 100u) == 0u)
+                    {
+                        RUNTIME_LOG("[resume] pc=0x" << std::hex << context.pc
+                                    << " n=" << std::dec << s_rs[i]
+                                    << " sp=0x" << std::hex << getRegU32(&context, 29)
+                                    << std::dec << std::endl);
+                    }
+                    ++s_rs[i];
+                    break;
+                }
+            }
+        }
+
         m_lastExecutionSp = getRegU32(&context, 29);
 
         try
@@ -509,6 +545,25 @@ void EeScheduler::postEvent(EeEvent event)
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 {
     accountCycles(cycles);
+
+    if (m_currentThreadId == kMainThreadId)
+    {
+        const GuestThread *traceThread = currentThread();
+        if (traceThread != nullptr)
+        {
+            const uint32_t pcNow = traceThread->context.pc;
+            if (pcNow != g_pcTraceLast)
+            {
+                g_pcTraceLast = pcNow;
+                g_pcTrace[g_pcTraceWrite] = pcNow;
+                g_pcTraceWrite = (g_pcTraceWrite + 1u) & 31u;
+                if (g_pcTraceCount < 32u)
+                {
+                    ++g_pcTraceCount;
+                }
+            }
+        }
+    }
 
     if (m_checkpointPending.load(std::memory_order_acquire) ||
         m_stopRequested.load(std::memory_order_acquire))
@@ -1709,6 +1764,8 @@ void EeScheduler::publishSnapshot()
         snapshot.ra = getRegU32(&context, 31);
         snapshot.sp = getRegU32(&context, 29);
         snapshot.contextGp = getRegU32(&context, 28);
+        snapshot.gpr2 = getRegU32(&context, 2);
+        snapshot.gpr17 = getRegU32(&context, 17);
         snapshot.entry = item.entry;
         snapshot.stack = item.stack;
         snapshot.stackSize = item.stackSize;
@@ -2080,6 +2137,37 @@ void EeScheduler::processEvent(const EeEvent &event)
     case EeEventType::VBlankStart:
         ++m_vsyncTick;
         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
+        // [PROBE] PS2X_GS_XFERLOG=1：每 60 场打印一次吞吐增量。
+        // 判断进入 3D 场景后 GS 是否仍在收包/收顶点/收纹理上传（排查 EE 侧阻塞）。
+        {
+            static const bool s_xferLog = []()
+            {
+                const char *value = std::getenv("PS2X_GS_XFERLOG");
+                return value != nullptr && value[0] != '\0' && value[0] != '0';
+            }();
+            if (s_xferLog && (m_vsyncTick % 60ull) == 0ull)
+            {
+                static uint64_t s_lastPkt = 0u;
+                static uint64_t s_lastVert = 0u;
+                static uint64_t s_lastUp = 0u;
+                static uint64_t s_lastUpb = 0u;
+                const uint64_t pkt = g_gsPacketCount.load(std::memory_order_relaxed);
+                const uint64_t vert = g_gsVertexCount.load(std::memory_order_relaxed);
+                const uint64_t up = GSInternal::GsUploadCount().load(std::memory_order_relaxed);
+                const uint64_t upb = GSInternal::GsUploadBytes().load(std::memory_order_relaxed);
+                std::printf("[xfer] tick=%llu pkt+=%llu vert+=%llu up+=%llu upb+=%llu\n",
+                            (unsigned long long)m_vsyncTick,
+                            (unsigned long long)(pkt - s_lastPkt),
+                            (unsigned long long)(vert - s_lastVert),
+                            (unsigned long long)(up - s_lastUp),
+                            (unsigned long long)(upb - s_lastUpb));
+                std::fflush(stdout);
+                s_lastPkt = pkt;
+                s_lastVert = vert;
+                s_lastUp = up;
+                s_lastUpb = upb;
+            }
+        }
         if ((m_vsyncTick & 1u) != 0u)
         {
             m_runtime.memory().gs().csr.fetch_or(0x2000ull, std::memory_order_acq_rel);
@@ -2101,6 +2189,21 @@ void EeScheduler::processEvent(const EeEvent &event)
         m_vsyncTickAddress = 0u;
         // 本场画面到此为止是完整的：在这里发布呈现请求，宿主只消费最后一次发布，
         // 不再按“实时”GS 寄存器选显示源（否则会选中还没画完的缓冲，表现为黑帧闪烁）。
+        // [HLE] 0x78268C 是游戏的 DMA 通道同步闸门（-1 = 未同步，0 = 已同步）。
+        // 真机上由首次发包完成时游戏自己清 0（ELF 内唯一清零点 0x510968）；
+        // 我们的同步事件链缺失，导致它恒为 -1，主线程在 0x5108D8 空转约 58 万次，
+        // 期间 GS 收不到任何包（黑屏）。这里每场写 0（幂等）：
+        // 让 0x5108B8 的 bgez 直接走发包分支 0x510978，两条路径在该处寄存器状态等价。
+        // PS2X_CD_SYNC_PATCH=0 可关闭，用来排查它是否干扰影片播放时的光盘读完成。
+        static const bool s_cdSyncPatch = []() {
+            const char *value = std::getenv("PS2X_CD_SYNC_PATCH");
+            return value == nullptr || value[0] == '\0' || value[0] != '0';
+        }();
+        if (s_cdSyncPatch && m_rdram != nullptr)
+        {
+            const uint32_t syncLatchZero = 0u;
+            std::memcpy(m_rdram + 0x78268Cu, &syncLatchZero, sizeof(syncLatchZero));
+        }
         m_runtime.gs().publishHostPresentationRequest();
         completeVSync(m_vsyncTick);
         {
@@ -2121,6 +2224,44 @@ void EeScheduler::processEvent(const EeEvent &event)
                 wakeupThread(5, true);
                 wakeupThread(6, true);
             }
+        }
+        if (m_vsyncTick % 300ull == 0ull)
+        {
+            uint32_t g268c = 0u;
+            uint32_t g2688 = 0u;
+            if (m_rdram != nullptr)
+            {
+                std::memcpy(&g268c, m_rdram + 0x78268Cu, sizeof(g268c));
+                std::memcpy(&g2688, m_rdram + 0x782688u, sizeof(g2688));
+            }
+            RUNTIME_LOG("[vsync-cb] tick=" << m_vsyncTick
+                                           << " cb=0x" << std::hex << m_gsVSyncCallback
+                                           << " has=" << (m_gsVSyncCallback != 0u
+                                                              ? static_cast<int>(m_runtime.hasFunction(m_gsVSyncCallback))
+                                                              : -1)
+                                           << " gp=0x" << m_gsVSyncCallbackGp
+                                           << " g2688=" << g2688
+                                           << " g268C=" << g268c
+                                           << std::dec << std::endl);
+        }
+        if (g_pcTraceCount > 0u)
+        {
+            // [PROBE] 每 300 场打印主线程最近 32 次 pc 变化，定位跳飞路径。
+            char traceBuf[32 * 9 + 64];
+            int traceLen = std::snprintf(traceBuf, sizeof(traceBuf), "[pc-trace]");
+            for (uint32_t i = 0u; i < 32u && i < g_pcTraceCount; ++i)
+            {
+                const uint32_t idx = (g_pcTraceWrite + 32u - g_pcTraceCount + i) & 31u;
+                const int written = std::snprintf(traceBuf + traceLen,
+                                                  sizeof(traceBuf) - static_cast<size_t>(traceLen),
+                                                  " %08x", g_pcTrace[idx]);
+                if (written <= 0)
+                {
+                    break;
+                }
+                traceLen += written;
+            }
+            RUNTIME_LOG(traceBuf << std::endl);
         }
         if (m_gsVSyncCallback != 0u && m_runtime.hasFunction(m_gsVSyncCallback))
         {

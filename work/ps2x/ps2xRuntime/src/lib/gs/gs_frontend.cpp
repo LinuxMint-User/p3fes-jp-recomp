@@ -1361,12 +1361,14 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
                 const char *v = std::getenv("PS2X_GS_TEX0LOG");
                 return v != nullptr && v[0] == '1';
             }();
-            if (s_tex0Log && t.tbp0 >= 0x3780u && t.tbp0 <= 0x3800u)
+            if (s_tex0Log && t.tbp0 >= 0x2B00u && t.tbp0 <= 0x2E00u)
             {
-                std::printf("[tex0] t=%llu ctx=%d tbp=0x%04x tbw=%u psm=0x%02x tw=%u th=%u cbp=0x%04x\n",
+                std::printf("[tex0] t=%llu ctx=%d raw=%016llx tbp=0x%04x tbw=%u psm=0x%02x tw=%u th=%u "
+                            "cbp=0x%04x cpsm=0x%02x csm=%u csa=%u\n",
                             (unsigned long long)(m_privRegs ? m_privRegs->vsyncTick.load(std::memory_order_relaxed) : 0ull),
-                            ci, t.tbp0, (unsigned)t.tbw, (unsigned)t.psm,
-                            (unsigned)t.tw, (unsigned)t.th, t.cbp);
+                            ci, (unsigned long long)value, t.tbp0, (unsigned)t.tbw, (unsigned)t.psm,
+                            (unsigned)t.tw, (unsigned)t.th, t.cbp, (unsigned)t.cpsm,
+                            (unsigned)t.csm, (unsigned)t.csa);
                 std::fflush(stdout);
             }
         }

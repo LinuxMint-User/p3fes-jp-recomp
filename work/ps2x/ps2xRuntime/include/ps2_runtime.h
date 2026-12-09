@@ -68,6 +68,9 @@ inline uint8_t ps2PathWatchExtractByteFromWrite(uint32_t writeAddr, uint32_t wat
     return static_cast<uint8_t>((valueHi >> ((byteIndex - 8u) * 8u)) & 0xFFu);
 }
 
+// [slotwatch] 影片槽位数组写入监视基址（定义在 ps2_runtime.cpp；0 表示关闭）。
+extern uint32_t g_ps2SlotWatchBase;
+
 inline void ps2TraceGuestWrite(uint8_t *rdram,
                                uint32_t guestAddr,
                                uint32_t size,
@@ -78,8 +81,22 @@ inline void ps2TraceGuestWrite(uint8_t *rdram,
 {
     (void)rdram;
     (void)valueHi;
-    static uint32_t s_watchAddrs[4] = {0u, 0u, 0u, 0u};
-    static uint32_t s_watchCount = 0u;
+    // [slotwatch] 影片槽位数组的写入监视：由 MPEG 侧首次调用时设置基址（0 = 关闭）。
+    if (g_ps2SlotWatchBase != 0u && guestAddr >= g_ps2SlotWatchBase &&
+        guestAddr < g_ps2SlotWatchBase + 0x2A0u)
+    {
+        static std::atomic<uint32_t> s_slotHits{0u};
+        if (s_slotHits.fetch_add(1u, std::memory_order_relaxed) < 4000u)
+        {
+            RUNTIME_LOG("[slotwatch] " << op
+                                       << " addr=0x" << std::hex << guestAddr
+                                       << " val=0x" << valueLo
+                                       << " pc=0x" << (ctx != nullptr ? static_cast<uint32_t>(ctx->pc) : 0u)
+                                       << " ra=0x" << (ctx != nullptr ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0)) : 0u)
+                                       << std::dec << std::endl);
+        }
+    }
+    static uint32_t s_watchAddrs[4] = {0u, 0u, 0u, 0u};    static uint32_t s_watchCount = 0u;
     static std::atomic<uint32_t> s_watchHits{0u};
     static const bool s_watchEnabled = []()
     {

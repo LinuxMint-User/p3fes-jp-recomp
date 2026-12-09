@@ -185,6 +185,9 @@ struct EeThreadSnapshot
     uint32_t ra = 0;
     uint32_t sp = 0;
     uint32_t contextGp = 0;
+    // [PROBE] 主线程卡在 0x5108D8 等场循环时，用 $v0/$s1 和 [s1+0x268C] 判读等待参数。
+    uint32_t gpr2 = 0;
+    uint32_t gpr17 = 0;
     uint32_t entry = 0;
     uint32_t stack = 0;
     uint32_t stackSize = 0;

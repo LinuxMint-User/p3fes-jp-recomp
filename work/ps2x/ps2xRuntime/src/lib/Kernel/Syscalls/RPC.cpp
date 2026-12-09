@@ -1,6 +1,7 @@
 #include "Common.h"
 #include "RPC.h"
 #include "../../ps2_iop_transport.h"
+#include <cstring>
 
 namespace ps2_syscalls
 {
@@ -925,6 +926,14 @@ namespace ps2_syscalls
 
         // Return non-zero on success.
         setReturnS32(ctx, 1);
+
+        // [PROBE] 模拟 SIF 命令立即完成：P3FES 在 sceSifSendCmd 之后轮询 *(0x968B00)，
+        // 为 0 就一直忙等（主线程卡在 0x507600，3D 数据永不提交）。这里先置 1 验证。
+        if (rdram)
+        {
+            const uint32_t sifDoneFlag = 1u;
+            std::memcpy(rdram + 0x968B00u, &sifDoneFlag, sizeof(sifDoneFlag));
+        }
     }
 
     void sceRpcGetPacket(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

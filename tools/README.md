@@ -26,4 +26,4 @@
 - **重建方式**：`bash tools/fetch_tools.sh`（需联网），或从各自发布页手动下载：
   - Ghidra: <https://github.com/NationalSecurityAgency/ghidra/releases/tag/Ghidra_11.4.1_build>
   - JDK: <https://adoptium.net/temurin/releases/?version=21>
-- Ghidra 需要 `JAVA_HOME` 指向 `toolchain/jdk-21.0.13+9`；本机路径见 `docs/PIPELINE.md` §6。
+- Ghidra 需要 `JAVA_HOME` 指向 `toolchain/jdk-21.0.13+9`；参考路径见 `docs/PIPELINE.md` §6。

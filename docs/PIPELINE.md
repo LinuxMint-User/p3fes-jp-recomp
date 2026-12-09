@@ -50,15 +50,15 @@ bash tools/run.sh gl33 --env
 ## 5. 历史版本
 
 - `2026-12-08_2210`：路线 B legacy 最后一版（OP 约 4 帧冻结）。配置、清单、全文件哈希都在
-  `work/recomp/out/2026-12-08_2210/`，本机归档、不入库，只读保留，可用于 diff 对照。
+  `work/recomp/out/2026-12-08_2210/`，本地归档、不入库，只读保留，可用于 diff 对照。
 
-## 6. 工具链（本机事实，非通用规则）
+## 6. 工具链（参考开发环境，非通用规则）
 
-- Ghidra：`tools/toolchain/ghidra_11.4.1_PUBLIC/`（本机 11.4.1；该目录被 gitignore，新机器需自备）。MIPS 反汇编以它为准。
-- objdump：本机 `/usr/bin/objdump` 不识别 MIPS（`objdump -i | grep -i mips` 为空）；换机器先这样检查。
+- Ghidra：`tools/toolchain/ghidra_11.4.1_PUBLIC/`（参考版本 11.4.1；该目录被 gitignore，其他环境需自备）。MIPS 反汇编以它为准。
+- objdump：参考开发机的 `/usr/bin/objdump` 不识别 MIPS（`objdump -i | grep -i mips` 为空）；其他环境先这样检查。
 - 工具重建：`bash tools/fetch_tools.sh`；版本与用途见 `tools/README.md`。
 - Java：Ghidra 的 `analyzeHeadless` 需要 `JAVA_HOME` 指向 `tools/toolchain/jdk-21.0.13+9`。
-- 下载：本机提供 gopeed MCP（`create_task`、`get_download_speed` 等）；大文件可先测速，比 `curl` 快则用 MCP，不可用或更慢则回退命令行。
+- 下载：参考开发环境提供 gopeed MCP（`create_task`、`get_download_speed` 等）；大文件可先测速，比 `curl` 快则用 MCP，不可用或更慢则回退命令行。
 
 ## 7. 发行模型
 

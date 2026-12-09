@@ -30,7 +30,7 @@
 - **生成代码只读**：`work/recomp/output/` 及其指向的 `out/<tag>/` 禁止手改；要改行为只能改 `p3fes.toml` 或转译器后重新生成。
 - **完成定义**：涉及运行行为的结论，未经用户运行确认只能写“已改，待验证”；静态结构/代码事实可凭 `file:line` 或产物证据记为 `事实`。
 - **探针默认安静**：新增探针必须环境变量门控，不得改变 guest 行为；临时探针用完标 `TODO(remove)`。
-- **网络克制**：不整仓 clone 上游；检查更新只用 `tools/sync_upstream.sh`。拉取 Ghidra/JDK 工具链用 `tools/fetch_tools.sh`。下载大文件前先看环境是否提供下载类 MCP/工具，若有则简单测速后择优，否则用 `curl`/`wget`；本机可用项见 `docs/PIPELINE.md` §6。
+- **网络克制**：不整仓 clone 上游；检查更新只用 `tools/sync_upstream.sh`。拉取 Ghidra/JDK 工具链用 `tools/fetch_tools.sh`。下载大文件前先看环境是否提供下载类 MCP/工具，若有则简单测速后择优，否则用 `curl`/`wget`；参考环境中的可用项见 `docs/PIPELINE.md` §6。
 - **时间以系统时钟为准**：会话开始和写日期前跑 `date`；禁止凭记忆、旧文档或“上次大概”推断日期；文档用绝对日期，不写“今天 / 最近”。
 - **按规范记录**：新结论加一行 `docs/DECISIONS.md`；状态变化重写 `docs/STATUS.md`；每轮实验追加 `docs/journal/YYYY-MM.md`。格式见 `docs/RECORDING.md`，不写叙述、不靠会话记忆；冻结的历史文档只读不改。
 
@@ -68,7 +68,7 @@
 
 - 每完成一个可验证步骤提交一次；前缀用 `docs:` / `fix:` / `chore:` / `refactor:`。
 - 里程碑或结论变化更新 `STATUS.md`；每轮实验追加 `docs/journal/YYYY-MM.md`；新结论进 `DECISIONS.md`。文档之间用链接，不复制内容。
-- `legacy/route-b`、标签 `archive/2026-12-08`、`work/ps2x-build-es2`（旧二进制）是旧行为参照，只读保留；其中 `ps2x-build-es2` 是本机遗留、不入库，换机需重建后再对照。
+- `legacy/route-b`、标签 `archive/2026-12-08`、`work/ps2x-build-es2`（旧二进制）是旧行为参照，只读保留；其中 `ps2x-build-es2` 是开发机遗留、不入库，其他环境需重建后再对照。
 - 上下文接近上限前，先把本轮结论写进 `DECISIONS.md` + `STATUS.md` 再切换会话；不允许带着未落盘结论做上下文切换。
 
 ## 文档地图

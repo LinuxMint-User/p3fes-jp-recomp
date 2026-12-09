@@ -53,13 +53,15 @@ for f in ../extracted/lib31/*.irx ../extracted/lib31/*.img; do
 done
 cd ../../..
 
-# 6) 构建与转译
-bash tools/build.sh gl33
-bash tools/recompile.sh          # 生成 work/recomp/out/<tag>/
+# 6) 转译（首次会自动构建 ps2_recomp）
+bash tools/recompile.sh
 ln -sfn out/<tag> work/recomp/output
 bash tools/gate_translation.sh <tag>
 
-# 7) 运行（记忆卡缺失时自动创建 8MB）
+# 7) 构建运行时
+bash tools/build.sh gl33
+
+# 8) 运行（记忆卡缺失时自动创建 8MB）
 bash tools/run.sh gl33 --env
 ```
 

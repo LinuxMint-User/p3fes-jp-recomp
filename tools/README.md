@@ -6,9 +6,9 @@
 
 | 文件 | 用途 |
 |---|---|
-| `build.sh` | 构建运行时：`bash tools/build.sh gl33` 或 `es2` |
+| `build.sh` | 构建运行时：`bash tools/build.sh gl33` 或 `es2`；`--recomp` 同时构建 `ps2_recomp` |
 | `build_status.sh` | 查看最近一次构建进度（读 `/tmp/ps2x-build-*.log`） |
-| `recompile.sh` | 从 `work/jp/SLPM_666.90` 转译到 `work/recomp/out/<tag>/`，不覆盖旧版；tag 缺省为当前时间 |
+| `recompile.sh` | 从 `work/jp/SLPM_666.90` 转译到 `work/recomp/out/<tag>/`，不覆盖旧版；tag 缺省为当前时间；首次会自动构建 `ps2_recomp` |
 | `gate_translation.sh` | 静态闸门：清单哈希 + 被调用但无定义的目标 |
 | `run.sh` | 运行：`bash tools/run.sh [gl33\|es2] [--env]`；`--env` 加载 `run.env` |
 | `run.env` | 调试用环境变量（配合 `run.sh --env`） |

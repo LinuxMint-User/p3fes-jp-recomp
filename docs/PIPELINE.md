@@ -28,7 +28,7 @@
 # 1) 查上游更新（只报告，不合并）
 bash tools/sync_upstream.sh
 
-# 2) 生成新版本（新目录 + 清单 + 同步 ps2_recompiled_*.h）
+# 2) 生成新版本（首次会自动构建 ps2_recomp）
 bash tools/recompile.sh [tag]   # tag 缺省为当前时间
 
 # 3) 静态闸门

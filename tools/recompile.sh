@@ -21,6 +21,18 @@ for dir in ps2x-build ps2x-build-es2; do
     fi
 done
 
+if [ -z "$RECOMP" ]; then
+    echo "[recompile] 未找到 ps2_recomp，先构建重编译器（首次需要）..."
+    bash "$ROOT/tools/build.sh" gl33 --recomp ps2_recomp
+    for dir in ps2x-build ps2x-build-es2; do
+        candidate="$ROOT/work/$dir/ps2xRecomp/ps2_recomp"
+        if [ -x "$candidate" ]; then
+            RECOMP="$candidate"
+            break
+        fi
+    done
+fi
+
 [ -f "$CFG" ] || { echo "缺少配置: $CFG"; exit 1; }
 [ -n "$RECOMP" ] || { echo "缺少重编译器（先构建一次 ps2xRecomp）"; exit 1; }
 [ -f "$ROOT/work/jp/SLPM_666.90" ] || { echo "缺少游戏 ELF: work/jp/SLPM_666.90"; exit 1; }

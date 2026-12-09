@@ -10,7 +10,7 @@
 
 ## 现状
 
-- 已能：启动 → 标题 → 进入 OP。
+- legacy 线已能：启动 → 标题 → 进入 OP；当前开发分支尚未回归。
 - 卡在：OP 约 4 帧后冻结。最新结论与归因进度见 [`docs/STATUS.md`](docs/STATUS.md)、[`docs/DECISIONS.md`](docs/DECISIONS.md)。
 - 未验证：3D、战斗、存档流程、PS Vita。
 - 平台：桌面 `gl33` 仅用于调试；正式发布平台为 PSV（`es2`/PVR 后端）。

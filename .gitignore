@@ -10,6 +10,7 @@ work/ps2x-build*/
 work/deps/
 work/ghidra_proj/
 work/ghidra_export/
+work/diag/
 work/recomp/output
 work/recomp/out/
 work/ref/

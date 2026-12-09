@@ -23,3 +23,4 @@
 | C-015 | 2026-12-09 | 平台 | 桌面 gl33 仅作调试后端；正式发布平台为 PSV，使用 es2/PVR 后端 | 决定 | 用户确认（2026-12-09） | active | — |
 | C-016 | 2026-12-09 | 清理 | 删除 `ref/op_clips`、`ghidra_export/functions.csv`、`diag`、`lib31/*.asm`；PCSX2 对照版本记为 2.8.2 | 决定 | 用户确认（2026-12-09） | active | — |
 | C-017 | 2026-12-09 | 清理 | 删除未识别的旧 Ghidra 工程 `work/ghidra_proj` | 决定 | 用户确认（2026-12-09） | active | — |
+| C-018 | 2026-12-09 | 发布 | 仓库公开于 `github.com/LinuxMint-User/p3fes-jp-recomp`（public，默认 `main`）；整体 GPL-3.0；索尼手册 PDF 与 `work/game` 符号链接不入库 | 决定 | 用户确认（2026-12-09） | active | — |

@@ -1,25 +1,28 @@
-# 大型二进制/可再生成产物，不入库
+# 游戏镜像与固件：roms/ 只放权威资源，仅说明文件入库
 *.iso
-*.tar.gz
 scph10000.bin
-work/extracted/
+roms/*
+!roms/README.md
+
+# work/：本地可重建产物与参考资料（见 work/README.md）
 work/assets/
+work/deps/
+work/extracted/
 work/game/
 work/jp/
 work/ps2x-build*/
-work/deps/
-work/ghidra_proj/
-work/ghidra_export/
-work/diag/
+work/ref/
 work/recomp/output
 work/recomp/out/
-work/ref/
 work/pcsx2texdump/
-# 由重编译工具生成的函数分发表（77MB，可由 recomp 工具重新生成）
+# 生成的函数分发表（77MB，可由 recompile.sh 重新生成）
 work/ps2x/ps2xRuntime/src/runner/register_functions.cpp
+
+# 参照影片（含游戏画面，只入库说明）
 videos/*
 !videos/*.md
-# tools/ 下大多是本地工具链二进制（ghidra/jdk 等），只跟踪脚本与配置
+
+# 第三方工具：只跟踪脚本、配置与说明
 tools/*
 !tools/*.sh
 !tools/*.env
@@ -27,21 +30,19 @@ tools/*
 !tools/toolchain/
 tools/toolchain/*
 !tools/toolchain/*.md
-mc0/
-mc1/
-.screenshots/
 
-# 日志与临时导出
-*.log
-log
-dump.log
-*.raw
-
-# 构建/编辑器
-build/
+# 编辑器与构建产物
 .vs/
 .vscode/
+build/
 *.o
 *.obj
 *.a
 *.so
+
+# 日志与临时导出
+*.log
+*.raw
+.screenshots/
+mc0/
+mc1/

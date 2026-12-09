@@ -57,6 +57,7 @@ bash tools/run.sh gl33 --env
 - Ghidra：`tools/toolchain/ghidra_11.4.1_PUBLIC/`（本机 11.4.1；该目录被 gitignore，新机器需自备）。MIPS 反汇编以它为准。
 - objdump：本机 `/usr/bin/objdump` 不识别 MIPS（`objdump -i | grep -i mips` 为空）；换机器先这样检查。
 - 工具重建：`bash tools/fetch_tools.sh`；版本与用途见 `tools/README.md`。
+- 下载：本机提供 gopeed MCP（`create_task`、`get_download_speed` 等）；大文件可先测速，比 `curl` 快则用 MCP，不可用或更慢则回退命令行。
 
 ## 7. 发行模型
 

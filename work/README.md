@@ -68,6 +68,7 @@ bash tools/run.sh gl33 --env
 说明：
 
 - `jp/SLPM_666.90`（sha256 `1f27e6e3…`）与 `extracted/SLPM_666.90`（`28c1397d…`）**不是同一个文件**：前者来自日版原盘，后者来自汉化版。`recompile.sh` 用 `jp/`，运行时资源用 `extracted/`。
+- 这是开发机布局；公开构建器只解用户自备的那一份 ISO，不需要汉化版。
 - `work/game/LIB31` 全为指向 `extracted/lib31` 的符号链接，大小写各一份；HLE 路线不真正加载 IRX，但保留原布局。
 - `assets` 中 `data/SOUND/SPU` 是 BGM 所需的最小集合（见 `ps2_audio.cpp` 的搜索根）。
 

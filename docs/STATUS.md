@@ -1,5 +1,6 @@
 # 当前状态
 
+> 最后更新：2026-12-09 14:57 CST（改本页前用 `date` 核对）。
 > 现行结论以 `docs/DECISIONS.md` 的 `active` 行为准；本页只做索引，不写历史。
 > 记录方式见 `docs/RECORDING.md`。
 

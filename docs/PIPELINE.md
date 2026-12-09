@@ -3,7 +3,7 @@
 ## 0. 目录约定
 
 - `roms/`：固定的只读原始资源（游戏 ISO、BIOS），不入库，说明见 `roms/README.md`。
-- `work/`：可重建的中间产物（解包、资源、依赖、构建目录、转译产物）。
+- `work/`：可重建的中间产物（解包、资源、依赖、构建目录、转译产物）；从零重建步骤见 `work/README.md`。
 - 判断标准：不参与构建与运行、且长期不变的资源放 `roms/`；其余放 `work/`。
 
 ## 1. 分层规则
@@ -29,7 +29,7 @@
 bash tools/sync_upstream.sh
 
 # 2) 生成新版本（新目录 + 清单 + 同步 ps2_recompiled_*.h）
-bash tools/recompile.sh <tag>
+bash tools/recompile.sh [tag]   # tag 缺省为当前时间
 
 # 3) 静态闸门
 bash tools/gate_translation.sh <tag>

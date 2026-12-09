@@ -42,11 +42,12 @@ SLPM_666.90 ──► ps2_recomp ──► C++（每个函数/入口一个 .cpp�
 ## 你需要
 
 - Linux x86_64、CMake、Ninja、支持 C++20 的编译器、OpenGL 3.3、FFmpeg 开发库。
-- 自备 ISO，解包后放置：
-  - `work/jp/SLPM_666.90` —— 重编译输入；
-  - `work/extracted/` —— `SLPM_666.90`、`SYSTEM.CNF`、`DATA.CVM`、`BTL.CVM`、`BGM.CVM`、`LIB31/`；
-  - `work/game/` 已用符号链接指向上述文件。
-- 构建依赖目录 `work/deps`（体积大，不入库；构建脚本按离线模式使用，需要自行准备）。
+- 自备 ISO；开发机按 [`work/README.md`](work/README.md) 的步骤准备：
+  - `work/jp/SLPM_666.90`：转译输入（日版原盘）；
+  - `work/extracted/`：`SLPM_666.90`、`SYSTEM.CNF`、`data.cvm`、`btl.cvm`、`bgm.cvm`、`lib31/`（汉化版）；
+  - `work/game/`：符号链接到上述文件，记忆卡首次运行时自动创建。
+- `jp/` 与 `extracted/` 的 ELF 不同（日版 vs 汉化版）：转译用 `jp/`，资源用 `extracted/`，不要混用。
+- 构建依赖 `work/deps`：按 `work/README.md` 的两条 `git clone` 准备。
 - 运行**不需要 BIOS**；`roms/` 里的 BIOS 仅用于 PCSX2 对照分析。
 
 ## 开发者构建（桌面调试）
@@ -72,6 +73,7 @@ bash tools/run.sh gl33 --env
 | 路径 | 内容 |
 |---|---|
 | `roms/` | 自备的 ISO / BIOS，只读，不入库 |
+| `videos/` | 参照录像（含游戏画面，不入库） |
 | `work/` | 可重建中间产物：解包、资源、依赖、构建目录、转译产物 |
 | `tools/` | 重编译、构建、运行、闸门与上游检查脚本 |
 | `docs/` | 状态、流水线、结论台账、记录规范与硬件资料 |

@@ -6,7 +6,7 @@
 ## 新会话第一步（不要跳过）
 
 0. 先跑 `date '+%F %T %Z (%z)'`、`git status --short`、`git log --oneline -5`，确认当前时间、分支与未提交改动。
-1. 按顺序读：`docs/STATUS.md` → `docs/DECISIONS.md` 的 `active` 行 → `docs/PIPELINE.md` → `work/ps2x/UPSTREAM.md` → `docs/LEGACY-CLASSIFICATION.md`；`docs/legacy/路线B-大纲.md` 是冻结历史，只按小节或 ID 查，不要整篇读。读任何目录前，先读该目录的 `README.md`。
+1. 按顺序读：`docs/STATUS.md` → `docs/DECISIONS.md` 的 `active` 行 → `docs/PIPELINE.md` → `work/ps2x/UPSTREAM.md` → `docs/LEGACY-CLASSIFICATION.md`；`docs/legacy/路线B-大纲.md` 是冻结历史，只按小节或 ID 查，不要整篇读。读任何目录前，先看该目录的 `README.md`（若存在）；没有就先看上级目录的 README/索引，仍没有则询问用户，不要按文件名猜内容。
 2. 向用户复述三句话：**现在做到哪、卡在哪、下一步建议**。复述前不要动代码。
 
 ## 与用户协作
@@ -73,7 +73,7 @@
 
 ## 文档地图
 
-**读目录规则**：进入任何目录（`docs/`、`docs/gs-spec/`、`docs/ps2-hw/`、`docs/journal/`、`docs/legacy/` 等）先读该目录的 `README.md`，它说明层级用途与阅读顺序；不要用文件名猜内容。
+**读目录规则**：进入任何目录（`docs/`、`docs/gs-spec/`、`docs/ps2-hw/`、`docs/journal/`、`docs/legacy/` 等）先看该目录的 `README.md`（若存在）；没有则看上级 README/索引，仍没有就询问用户。不要用文件名猜内容。
 
 | 文档 | 内容 |
 |---|---|

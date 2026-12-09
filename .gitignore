@@ -23,6 +23,7 @@ videos/
 tools/*
 !tools/*.sh
 !tools/*.env
+!tools/*.md
 mc0/
 mc1/
 .screenshots/

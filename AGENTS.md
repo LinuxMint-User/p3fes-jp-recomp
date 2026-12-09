@@ -5,7 +5,7 @@
 ## 新会话第一步（不要跳过）
 
 0. 先跑 `git status --short` 和 `git log --oneline -5`，确认当前分支与未提交改动。
-1. 按顺序读：`docs/STATUS.md` → `docs/PIPELINE.md` → `work/ps2x/UPSTREAM.md` → `docs/LEGACY-CLASSIFICATION.md`；`docs/路线B-大纲.md` 按小节查，不要整篇读。
+1. 按顺序读：`docs/STATUS.md` → `docs/DECISIONS.md` 的 `active` 行 → `docs/PIPELINE.md` → `work/ps2x/UPSTREAM.md` → `docs/LEGACY-CLASSIFICATION.md`；`docs/路线B-大纲.md` 是冻结历史，只按小节或 ID 查，不要整篇读。
 2. 向用户复述三句话：**现在做到哪、卡在哪、下一步建议**。复述前不要动代码。
 
 ## 与用户协作
@@ -27,7 +27,7 @@
 - **产物只增不改**：`work/recomp/out/<tag>/` 永不覆盖；`work/recomp/output` 是指向当前版的符号链接；`roms/` 只读、不入库。
 - **探针默认安静**：新增探针必须环境变量门控，不得改变 guest 行为；临时探针用完标 `TODO(remove)`。
 - **网络克制**：不整仓 clone 上游；检查更新只用 `tools/sync_upstream.sh`。
-- **结论落文件**：状态变化写 `docs/STATUS.md`，每轮实验追加 `docs/路线B-大纲.md`；不靠会话记忆。
+- **按规范记录**：新结论加一行 `docs/DECISIONS.md`；状态变化重写 `docs/STATUS.md`；每轮实验追加 `docs/journal/YYYY-MM.md`。格式见 `docs/RECORDING.md`，不写叙述、不靠会话记忆；冻结的历史文档只读不改。
 
 ## 实验与探针
 
@@ -59,18 +59,21 @@
 ## 提交与记录
 
 - 每完成一个可验证步骤提交一次；前缀用 `docs:` / `fix:` / `chore:` / `refactor:`。
-- 里程碑或结论变化更新 `STATUS.md`；每轮实验追加 `路线B-大纲.md`；文档之间用链接，不复制内容。
+- 里程碑或结论变化更新 `STATUS.md`；每轮实验追加 `docs/journal/YYYY-MM.md`；新结论进 `DECISIONS.md`。文档之间用链接，不复制内容。
 - `legacy/route-b`、标签 `archive/2026-12-08`、`work/ps2x-build-es2`（旧二进制）是唯一的旧行为参照，只读保留。
 
 ## 文档地图
 
 | 文档 | 内容 |
 |---|---|
-| `docs/STATUS.md` | 分支、已完成、待办、未决问题（**先读这个**） |
+| `docs/STATUS.md` | 分支、里程碑、活跃结论索引、下一步（**先读这个**） |
+| `docs/DECISIONS.md` | 结论台账，只认 `active` 行；推翻旧结论不改历史行 |
+| `docs/RECORDING.md` | 记录规范（四层结构、模板、更新时机） |
 | `docs/PIPELINE.md` | 分层规则、产物版本、固定命令、闸门 |
 | `docs/LEGACY-CLASSIFICATION.md` | 旧线 122 文件的 A/B/C/D/T 分类（参考） |
 | `work/ps2x/UPSTREAM.md` | 上游仓库、快照提交、本地补丁记录 |
-| `docs/路线B-大纲.md` | 路线定义、legacy 十轮实验与结论（历史细节） |
+| `docs/路线B-大纲.md` | 冻结历史：路线定义与十轮实验（按小节查） |
+| `docs/journal/YYYY-MM.md` | 非权威过程记录（从下一轮开始） |
 
 ## 交付格式
 

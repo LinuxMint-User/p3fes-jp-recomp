@@ -15,10 +15,8 @@
 | `assets/` | CVM 解包资源（BGM 等，`ps2_audio` 使用） | 否 |
 | `game/` | 运行时工作目录：符号链接、记忆卡、日志 | 否 |
 | `deps/` | 离线构建依赖（raylib、ELFIO） | 否 |
-| `ref/` | PCSX2 全量源码、`op_clips/` 影片片段 | 否 |
-| `ghidra_proj/` | Ghidra 工程 | 否 |
-| `ghidra_export/` | Ghidra 导出（`functions.csv`） | 否 |
-| `diag/` | 诊断导出（纹理图等） | 否 |
+| `ref/` | PCSX2 2.8.2 全量源码（对照用） | 否 |
+| `ghidra_proj/` | Ghidra 工程（分析用） | 否 |
 
 ## 从零重建
 
@@ -72,15 +70,12 @@ bash tools/run.sh gl33 --env
 - `work/game/LIB31` 全为指向 `extracted/lib31` 的符号链接，大小写各一份；HLE 路线不真正加载 IRX，但保留原布局。
 - `assets` 中 `data/SOUND/SPU` 是 BGM 所需的最小集合（见 `ps2_audio.cpp` 的搜索根）。
 
-## 无法精确恢复 / 待补记录
+## 已知限制与已清理项
 
-| 项 | 问题 | 处理 |
-|---|---|---|
-| `ref/op_clips/` | 6 个 mp4 无生成脚本、无剪辑点记录 | 只能从 `assets/data/SFD` 重新导出，无法精确复现；接受损失或手工重做 |
-| `ref/pcsx2/` | 无 `.git`、无版本号；快照约 2026-12-07，推定 2.8.2 未验证 | 补记上游 commit；重取时用同一 commit |
-| `ghidra_export/functions.csv` | 列头与仓库 `ExportPS2Functions.java` 输出不一致，生成脚本不明 | 当前转译配置未引用；可删或按新脚本重导 |
-| `diag/texdump/` | 原始纹理可用 `PS2X_GS_TEXDUMP` 重现，拼 sheet 脚本缺失 | 证据保留；重生成需补拼接脚本 |
-| `extracted/lib31/*.asm` | 反汇编命令未记录 | 可从 `.irx` 用 Ghidra 重导，步骤待补 |
+- `ref/pcsx2/` 没有 `.git` 和 commit 记录，版本按 **2.8.2** 记（与用户机器发行版一致）；重取时用同一版本。
+- 以下历史残留已确认不需要并删除：`ref/op_clips/`（6 个片头 mp4）、`ghidra_export/functions.csv`、`diag/texdump/`、`extracted/lib31/*.asm`。
+- 若以后要片头片段：从 `assets/data/SFD` 重新导出，没有精确剪辑点。
+- 若以后要函数表：用 Ghidra + `ps2xRecomp/tools/ghidra/ExportPS2Functions.java` 重新导出，输出格式可能与旧文件不同。
 
 ## 注意
 

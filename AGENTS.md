@@ -12,7 +12,7 @@
 
 - **AI 不构建、不运行**：`tools/build.sh`、`tools/run.sh`、`tools/run_env.sh` 由用户执行。AI 只改代码并给一条可复制的命令。
 - **先归因再改**：转译问题（函数入口/延迟槽/数据区/虚表）改 `work/recomp/p3fes.toml` 或 `work/ps2x/ps2xRecomp`、`ps2xAnalyzer`，然后重新生成；runtime 只补硬件/系统服务。禁止在层 2 给层 1 的缺陷兜底。
-- **不要改 `work/ps2x/ps2xRuntime/include/ps2_runtime.h`**：会触发 11772 个 TU 全量重编。确需还原头文件时间戳时用 `touch -d "2026-12-01" <file>`。
+- **不要轻易改 `work/ps2x/ps2xRuntime/include/ps2_runtime.h`**：改动会触发约 11772 个 TU 全量重编。改前先研究必要性（能否放到别的头、实现文件或转发声明里），并征求用户同意；确需还原头文件时间戳时用 `touch -d "2026-12-01" <file>`。
 - **vendor 不就地魔改**：`work/ps2x/` 是上游快照，本地补丁必须记进 `UPSTREAM.md` 的表。
 - **产物只增不改**：`work/recomp/out/<tag>/` 永不覆盖；`work/recomp/output` 是指向当前版的符号链接；`roms/` 只读、不入库。
 - **探针必须可控**：新增探针用环境变量门控，默认安静；禁止无条件写 guest 内存来“让它跑”。临时探针用完标 `TODO(remove)`。

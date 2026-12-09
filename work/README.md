@@ -16,7 +16,6 @@
 | `game/` | 运行时工作目录：符号链接、记忆卡、日志 | 否 |
 | `deps/` | 离线构建依赖（raylib、ELFIO） | 否 |
 | `ref/` | PCSX2 2.8.2 全量源码（对照用） | 否 |
-| `ghidra_proj/` | Ghidra 工程（分析用） | 否 |
 
 ## 从零重建
 
@@ -73,7 +72,7 @@ bash tools/run.sh gl33 --env
 ## 已知限制与已清理项
 
 - `ref/pcsx2/` 没有 `.git` 和 commit 记录，版本按 **2.8.2** 记（与用户机器发行版一致）；重取时用同一版本。
-- 以下历史残留已确认不需要并删除：`ref/op_clips/`（6 个片头 mp4）、`ghidra_export/functions.csv`、`diag/texdump/`、`extracted/lib31/*.asm`。
+- 以下历史残留已确认不需要并删除：`ref/op_clips/`（6 个片头 mp4）、`ghidra_export/functions.csv`、`ghidra_proj/`、`diag/texdump/`、`extracted/lib31/*.asm`。
 - 若以后要片头片段：从 `assets/data/SFD` 重新导出，没有精确剪辑点。
 - 若以后要函数表：用 Ghidra + `ps2xRecomp/tools/ghidra/ExportPS2Functions.java` 重新导出，输出格式可能与旧文件不同。
 

@@ -54,7 +54,7 @@ bash tools/run_env.sh gl33
 
 ## 6. 工具链（本机事实，非通用规则）
 
-- Ghidra：`tools/ghidra_11.4.1_PUBLIC/`（本机 11.4.1；该目录被 gitignore，新机器需自备）。MIPS 反汇编以它为准。
+- Ghidra：`tools/toolchain/ghidra_11.4.1_PUBLIC/`（本机 11.4.1；该目录被 gitignore，新机器需自备）。MIPS 反汇编以它为准。
 - objdump：本机 `/usr/bin/objdump` 不识别 MIPS（`objdump -i | grep -i mips` 为空）；换机器先这样检查。
 - 工具重建：`bash tools/fetch_tools.sh`；版本与用途见 `tools/README.md`。
 

@@ -24,6 +24,9 @@ tools/*
 !tools/*.sh
 !tools/*.env
 !tools/*.md
+!tools/toolchain/
+tools/toolchain/*
+!tools/toolchain/*.md
 mc0/
 mc1/
 .screenshots/

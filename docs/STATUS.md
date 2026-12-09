@@ -18,7 +18,7 @@
 
 ## 待办
 
-- [ ] legacy 改动分类：A=真 HLE / B=转译兜底 / C=探针 / D=实验开关
+- [ ] 按分类清单评估 runtime：保留 A，逐项复核 B（清单见 `docs/LEGACY-CLASSIFICATION.md`）
 - [ ] 按分类清理 runtime，只保留 A 类
 - [ ] 用 `tools/recompile.sh` 生成第一版新产物并过闸门
 - [ ] 里程碑回归：启动 → 标题 → OP → 3D

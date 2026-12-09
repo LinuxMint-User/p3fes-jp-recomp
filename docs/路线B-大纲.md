@@ -1030,7 +1030,7 @@ PCH（当前两个构建均为 OFF）、ccache 的 preprocessing 失败、`-flto
 | 命令 | 作用 |
 |---|---|
 | `bash tools/build.sh [gl33\|es2] [--configure] [目标...]` | 构建（缺省 gl33；日志 `/tmp/ps2x-build-<后端>.log`；缺省目标 `ps2EntryRunner`） |
-| `bash run.sh [gl33\|es2]` | 裸运行，日志 `/tmp/run_user.log`（由用户手动操作窗口） |
+| `bash tools/run.sh [gl33\|es2]` | 裸运行，日志 `/tmp/run_user.log`（由用户手动操作窗口） |
 | `bash tools/run_env.sh [gl33\|es2]` | 带 `tools/run.env` 的调试环境变量运行；`RUN_SECONDS` 控制自动退出 |
 | `bash tools/build_status.sh` | 查看最近一次构建的进度 |
 

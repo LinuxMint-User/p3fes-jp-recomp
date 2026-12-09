@@ -19,6 +19,6 @@ BACKEND="${1:-gl33}"
 [ -n "$1" ] && unset PS2X_RUNNER_BIN
 cd "$(dirname "$0")/.." || exit 1
 if [ "${RUN_SECONDS:-0}" -gt 0 ] 2>/dev/null; then
-    exec timeout "$RUN_SECONDS" bash run.sh "$BACKEND"
+    exec timeout "$RUN_SECONDS" bash "$(dirname "$0")/run.sh" "$BACKEND"
 fi
-exec bash run.sh "$BACKEND"
+exec bash "$(dirname "$0")/run.sh" "$BACKEND"

@@ -42,11 +42,12 @@ SLPM_666.90 ──► ps2_recomp ──► C++（每个函数/入口一个 .cpp�
 ## 你需要
 
 - Linux x86_64、CMake、Ninja、支持 C++20 的编译器、OpenGL 3.3、FFmpeg 开发库。
-- 自备 ISO；开发机按 [`work/README.md`](work/README.md) 的步骤准备：
+- 公开流程只需要你自己的一份日版 ISO；开发机的 `extracted/` 另用汉化版做对照，不是必需。
+- 开发机按 [`work/README.md`](work/README.md) 的步骤准备：
   - `work/jp/SLPM_666.90`：转译输入（日版原盘）；
-  - `work/extracted/`：`SLPM_666.90`、`SYSTEM.CNF`、`data.cvm`、`btl.cvm`、`bgm.cvm`、`lib31/`（开发机素材来源：汉化版）；
+  - `work/extracted/`：`SLPM_666.90`、`SYSTEM.CNF`、`data.cvm`、`btl.cvm`、`bgm.cvm`、`lib31/`（开发机用汉化版；公开构建器改用户自己的 ISO）；
   - `work/game/`：符号链接到上述文件，记忆卡首次运行时自动创建。
-- `jp/` 与 `extracted/` 的 ELF 不同（日版 vs 汉化版）：转译用 `jp/`，资源用 `extracted/`，不要混用。
+- 开发机布局中 `jp/` 与 `extracted/` 的 ELF 不同（日版 vs 汉化版）：转译用 `jp/`，资源用 `extracted/`，不要混用；公开构建器只处理用户自己的那一份 ISO。
 - 构建依赖 `work/deps`：按 `work/README.md` 的两条 `git clone` 准备。
 - 运行**不需要 BIOS**；`roms/` 里的 BIOS 仅用于 PCSX2 对照分析。
 

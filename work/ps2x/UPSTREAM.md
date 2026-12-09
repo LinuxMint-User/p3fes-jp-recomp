@@ -16,8 +16,10 @@
 
 | 文件 | 原因 | 状态 |
 |---|---|---|
-| `ps2xRecomp/src/lib/function_emitter.cpp` | 延迟槽指令漏译修复 | 待核对上游是否已修 |
-| `ps2xRecomp/src/lib/ps2_recompiler.cpp` | 入口/数据区处理修复 | 待核对上游是否已修 |
+| `ps2xRecomp/src/lib/function_emitter.cpp` | 延迟槽指令漏译修复 | 未验证（尚未与上游 diff 对照） |
+| `ps2xRecomp/src/lib/ps2_recompiler.cpp` | 入口/数据区处理修复 | 未验证（尚未与上游 diff 对照） |
+
+核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 
 ## 已知上游线索
 

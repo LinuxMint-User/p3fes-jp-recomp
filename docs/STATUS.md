@@ -1,12 +1,12 @@
 # 当前状态
 
-> 最后更新：2026-12-09 16:23 CST（改本页前用 `date` 核对）。
+> 最后更新：2026-12-09 16:53 CST（改本页前用 `date` 核对）。
 > 现行结论以 `docs/DECISIONS.md` 的 `active` 行为准；本页只做索引，不写历史。
 > 记录方式见 `docs/RECORDING.md`。
 
 ## 分支与产物
 
-- 工作分支：`restart`（新克隆以实际检出分支为准）；旧线：`legacy/route-b`，标签 `archive/2026-12-08`。
+- 默认分支：`main`（新克隆直接检出）；旧线：`legacy/route-b`，标签 `archive/2026-12-08`。
 - 转译产物：`work/recomp/out/2026-12-08_2210/`（本地归档、不入库，只读，含配置与清单），`work/recomp/output` 指向它。
 - 上游工具：`work/ps2x`（ran-j/PS2Recomp 快照 `f891b34`），见 `work/ps2x/UPSTREAM.md`。
 
@@ -14,8 +14,8 @@
 
 | 阶段 | 状态 |
 |---|---|
-| 启动 | legacy 通过（C-001）；`restart` 未回归 |
-| 标题 | legacy 通过；`restart` 未回归 |
+| 启动 | legacy 通过（C-001）；`main` 未回归 |
+| 标题 | legacy 通过；`main` 未回归 |
 | OP | 约 4 帧后冻结（C-003） |
 | 3D | 未到达 |
 

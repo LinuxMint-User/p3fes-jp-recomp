@@ -51,3 +51,8 @@ bash tools/run_env.sh gl33
 
 - `2026-12-08_2210`：路线 B legacy 最后一版（OP 约 4 帧冻结）。配置、清单、全文件哈希都在
   `work/recomp/out/2026-12-08_2210/`，只读保留，可用于 diff 对照。
+
+## 6. 工具链（本机事实，非通用规则）
+
+- Ghidra：`tools/ghidra_11.4.1_PUBLIC/`（本机 11.4.1；该目录被 gitignore，新机器需自备）。MIPS 反汇编以它为准。
+- objdump：本机 `/usr/bin/objdump` 不识别 MIPS（`objdump -i | grep -i mips` 为空）；换机器先这样检查。

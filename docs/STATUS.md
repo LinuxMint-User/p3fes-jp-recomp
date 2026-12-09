@@ -14,6 +14,7 @@
 - [x] 产物版本化（`out/<tag>/` + MANIFEST）
 - [x] 上游更新检查脚本
 - [x] 分层规则与固定命令（`docs/PIPELINE.md`）
+- [x] legacy 改动分类参考（`docs/LEGACY-CLASSIFICATION.md`，未逐行复核）
 
 ## 待办
 

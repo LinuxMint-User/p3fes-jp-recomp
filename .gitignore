@@ -4,6 +4,9 @@ scph10000.bin
 roms/*
 !roms/README.md
 
+# 索尼官方手册 PDF：版权原因不分发，按 docs/ps2-hw/SOURCES.txt 自行下载
+docs/ps2-hw/*.pdf
+
 # work/：本地可重建产物与参考资料（见 work/README.md）
 work/assets/
 work/deps/

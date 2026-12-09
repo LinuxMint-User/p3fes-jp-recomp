@@ -96,7 +96,8 @@ bash tools/run.sh gl33 --env
 - 本仓库不含任何游戏数据；请使用自己合法持有的光盘镜像，不要提交或分发游戏文件。
 - 发布物不含成品 VPK；转译代码只在用户本地生成，不应回传或公开。
 - 由游戏 ELF 生成的 C++ 属于游戏的衍生作品，不应提交到仓库或随二进制分发。
-- `work/ps2x/` 是 [PS2Recomp](https://github.com/ran-j/PS2Recomp)（GPLv3）的源码快照，相关部分按 GPLv3 分发；仓库整体许可证尚未单独声明。
+- 仓库整体以 **GPL-3.0** 发布，见 [`LICENSE`](LICENSE)；`work/ps2x/` 是 [PS2Recomp](https://github.com/ran-j/PS2Recomp) 的源码快照，保持同一许可。
+- `docs/ps2-hw/` 中的索尼官方手册 PDF 因版权原因不入库，按该目录 `SOURCES.txt` 的链接自行下载。
 - 参考与依赖：PS2Recomp、PCSX2 2.8.2（行为对照，源码需自行准备）、FFmpeg、Ghidra、raylib。
 
 ## 状态说明

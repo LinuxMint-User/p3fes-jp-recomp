@@ -81,7 +81,7 @@ bash tools/run.sh gl33 --env
 
 ## 注意
 
-- 新检出的 `work/game/` 符号链接是断的，属正常；按“从零重建”生成 `extracted/` 后恢复。
+- `work/game/` 不入库；按“从零重建”第 5 步生成符号链接，新克隆没有这个目录属正常。
 - 不要提交 ISO、ELF、CVM、影片片段或生成代码；`roms/` 只放权威镜像/固件。
 - `work/game/ps2_log.txt` 是运行日志，可能长到几百 MB；分析完按需删除。
 - 产物版本只增不改：`work/recomp/out/<tag>/` 不覆盖，切换用 `work/recomp/output` 符号链接。

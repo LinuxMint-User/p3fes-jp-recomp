@@ -1,0 +1,47 @@
+# 项目流水线（路线 B：静态重编译 + 自研运行时）
+
+## 1. 分层规则
+
+| 层 | 范围 | 允许的修法 |
+|---|---|---|
+| 层 1 转译 | 游戏 ELF → C++：函数入口、延迟槽、数据区、虚表入口 | 改 `work/recomp/p3fes.toml` 或 `work/ps2x/ps2xRecomp`、`ps2xAnalyzer`，重新生成产物 |
+| 层 2 宿主 | 硬件/系统服务：CD、GS、DMA、音频、MPEG、定时、调度 | 改 `work/ps2x/ps2xRuntime` 等 HLE 层 |
+
+**禁止**在层 2 给层 1 的缺陷打补丁。历史补丁若在为新产物兜底，必须标记、加开关、重生成后重新评估。
+
+## 2. 产物版本
+
+- 每版生成到 `work/recomp/out/<tag>/`，**永不覆盖**。
+- 版本目录自带 `p3fes.toml`、`MANIFEST.txt`、`MANIFEST.sha256`（配置/工具/ELF 指纹 + 全文件哈希）。
+- `work/recomp/output` 是指向当前版本的符号链接；构建只通过它读取。
+- 切换版本：`ln -sfn out/<tag> work/recomp/output`。
+
+## 3. 固定命令
+
+```bash
+# 1) 查上游更新（只报告，不合并）
+bash tools/sync_upstream.sh
+
+# 2) 生成新版本（新目录 + 清单 + 同步 ps2_recompiled_*.h）
+bash tools/recompile.sh <tag>
+
+# 3) 静态闸门
+bash tools/gate_translation.sh <tag>
+
+# 4) 构建（用户执行）
+bash tools/build.sh gl33
+
+# 5) 运行（用户执行）
+bash tools/run_env.sh gl33
+```
+
+## 4. 闸门
+
+1. **转译完整性（静态）**：清单校验、调用目标覆盖（被调用的 `sub_XXXX` 必须有定义）、跳过函数统计。
+2. **里程碑回归**：启动 → 标题 → OP → 3D，按顺序过，记录**首个失败点**。
+3. **归因**：先判定层 1 / 层 2，再动代码；未归因不写补丁。
+
+## 5. 历史版本
+
+- `2026-12-08_2210`：路线 B legacy 最后一版（OP 约 4 帧冻结）。配置、清单、全文件哈希都在
+  `work/recomp/out/2026-12-08_2210/`，只读保留，可用于 diff 对照。

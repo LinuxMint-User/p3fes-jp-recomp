@@ -31,3 +31,11 @@
 - 实现类任务按模块拆，不派"顺手把整块实现做了"。
 - 主代理先做 1–2 步廉价验证，再把结论喂给子代理以减少其探索。
 - 提示里出现"从 A 到 B 到 C 全部搞清楚"就说明太宽，必须拆。
+
+## 项目流程（路线 B）
+
+- **分层**：转译问题（入口/延迟槽/数据区/虚表）只在 `work/recomp/p3fes.toml` 或 `work/ps2x/ps2xRecomp`、`ps2xAnalyzer` 修并重新生成；宿主只补硬件/系统服务。禁止在 runtime 给转译缺陷兜底。
+- **产物版本**：每版 `work/recomp/out/<tag>/`，永不覆盖；`work/recomp/output` 符号链接指向当前版。详细命令见 `docs/PIPELINE.md`，当前进度见 `docs/STATUS.md`。
+- **上游**：唯一拷贝在 `work/ps2x/`，规则与补丁记录见 `work/ps2x/UPSTREAM.md`；升级只用 `tools/sync_upstream.sh` 看差异，人工决定。
+- **改代码前先归因**：判定层 1 / 层 2；未归因不写补丁。历史遗留开关（如影片环补丁）在重生成后必须重新评估。
+

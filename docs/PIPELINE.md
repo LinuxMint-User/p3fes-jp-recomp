@@ -38,7 +38,7 @@ bash tools/gate_translation.sh <tag>
 bash tools/build.sh gl33
 
 # 5) 运行（用户执行）
-bash tools/run_env.sh gl33
+bash tools/run.sh gl33 --env
 ```
 
 ## 4. 闸门

@@ -54,15 +54,15 @@ SLPM_666.90 ──► ps2_recomp ──► C++（每个函数/入口一个 .cpp�
 > 用户侧的一键构建工具尚未实现；本节只用于本机开发调试。
 
 ```bash
-# 1) 生成一版转译产物（仅首次或改转译配置时需要；约 1.2 万个 cpp，耗时较长）
-bash tools/recompile.sh <tag>
+# 1) 生成一版转译产物（仅首次或改转译配置时需要；tag 缺省为当前时间）
+bash tools/recompile.sh
 ln -sfn out/<tag> work/recomp/output
 
 # 2) 构建运行时
 bash tools/build.sh gl33
 
 # 3) 运行（日志同时写入 /tmp/run_user.log）
-bash tools/run_env.sh gl33
+bash tools/run.sh gl33 --env
 ```
 
 本机归档在 `work/recomp/out/2026-12-08_2210/`（只读、**不入库**）；新克隆没有转译产物，必须先执行第 1 步。

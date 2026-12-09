@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
 # 生成一版新的转译产物：work/recomp/out/<tag>/，永不覆盖已有版本。
-# 用法: bash tools/recompile.sh <tag>    例如: bash tools/recompile.sh 2026-12-09_1400
+# 用法: bash tools/recompile.sh [tag]    tag 缺省为当前时间 YYYY-MM-DD_HHMM
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TAG="${1:-}"
-[ -n "$TAG" ] || { echo "用法: bash tools/recompile.sh <tag>"; exit 1; }
+TAG="${1:-$(date +%Y-%m-%d_%H%M)}"
 
 CFG="$ROOT/work/recomp/p3fes.toml"
 OUT="$ROOT/work/recomp/out/$TAG"
 MANIFESTS="$ROOT/work/recomp/manifests"
-RECOMP="$ROOT/work/ps2x-build/ps2xRecomp/ps2_recomp"
 HEADERS=("$ROOT/work/ps2x/ps2xRuntime/include/ps2_recompiled_functions.h"
          "$ROOT/work/ps2x/ps2xRuntime/include/ps2_recompiled_stubs.h")
 
+RECOMP=""
+for dir in ps2x-build ps2x-build-es2; do
+    candidate="$ROOT/work/$dir/ps2xRecomp/ps2_recomp"
+    if [ -x "$candidate" ]; then
+        RECOMP="$candidate"
+        break
+    fi
+done
+
 [ -f "$CFG" ] || { echo "缺少配置: $CFG"; exit 1; }
-[ -x "$RECOMP" ] || { echo "缺少重编译器: $RECOMP"; exit 1; }
+[ -n "$RECOMP" ] || { echo "缺少重编译器（先构建一次 ps2xRecomp）"; exit 1; }
 [ -f "$ROOT/work/jp/SLPM_666.90" ] || { echo "缺少游戏 ELF: work/jp/SLPM_666.90"; exit 1; }
 [ -e "$OUT" ] && { echo "版本已存在，拒绝覆盖: $OUT"; exit 1; }
 

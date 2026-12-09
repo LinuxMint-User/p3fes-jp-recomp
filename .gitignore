@@ -18,7 +18,8 @@ work/pcsx2texdump/
 work/op_clips/
 # 由重编译工具生成的函数分发表（77MB，可由 recomp 工具重新生成）
 work/ps2x/ps2xRuntime/src/runner/register_functions.cpp
-videos/
+videos/*
+!videos/*.md
 # tools/ 下大多是本地工具链二进制（ghidra/jdk 等），只跟踪脚本与配置
 tools/*
 !tools/*.sh

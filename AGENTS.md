@@ -68,7 +68,7 @@
 
 - 每完成一个可验证步骤提交一次；前缀用 `docs:` / `fix:` / `chore:` / `refactor:`。
 - 里程碑或结论变化更新 `STATUS.md`；每轮实验追加 `docs/journal/YYYY-MM.md`；新结论进 `DECISIONS.md`。文档之间用链接，不复制内容。
-- `legacy/route-b`、标签 `archive/2026-12-08`、`work/ps2x-build-es2`（旧二进制）是唯一的旧行为参照，只读保留。
+- `legacy/route-b`、标签 `archive/2026-12-08`、`work/ps2x-build-es2`（旧二进制）是旧行为参照，只读保留；其中 `ps2x-build-es2` 是本机遗留、不入库，换机需重建后再对照。
 - 上下文接近上限前，先把本轮结论写进 `DECISIONS.md` + `STATUS.md` 再切换会话；不允许带着未落盘结论做上下文切换。
 
 ## 文档地图

@@ -8,18 +8,18 @@
 |---|---|---|
 | `ps2x/` | PS2Recomp 上游快照 + 本地补丁 | 是 |
 | `ps2x-build/` | gl33 桌面构建目录 | 否 |
-| `ps2x-build-es2/` | es2 构建目录；旧二进制同时作行为参照 | 否 |
+| `ps2x-build-es2/` | es2 构建目录；旧二进制作本机行为参照（不入库） | 否 |
 | `recomp/` | `p3fes.toml`、`out/<tag>/` 产物归档、`manifests/` | 配置与清单是，产物否 |
 | `jp/` | 日版 ELF / `SYSTEM.CNF`，`recompile.sh` 的输入 | 否 |
 | `extracted/` | 汉化版 ISO 解包出的 CVM/ELF | 否 |
 | `assets/` | CVM 解包资源（BGM 等，`ps2_audio` 使用） | 否 |
 | `game/` | 运行时工作目录：符号链接、记忆卡、日志 | 否 |
 | `deps/` | 离线构建依赖（raylib、ELFIO） | 否 |
-| `ref/` | PCSX2 2.8.2 全量源码（对照用） | 否 |
+| `ref/` | PCSX2 2.8.2 全量源码（本机自备，不入库） | 否 |
 
 ## 从零重建
 
-按顺序执行；命令中的 ISO 文件名取自 `roms/`。
+按顺序执行；命令中的 ISO 文件名取自 `roms/`。需要 `bash` 和 `7z`（p7zip）；ISO 也可用 `bsdtar` 解包，CVM 目前依赖 `7z`。
 
 ```bash
 # 0) 上游快照：按 work/ps2x/UPSTREAM.md 回放补丁，不要直接 clone 覆盖
@@ -30,7 +30,7 @@ git clone --depth 1 --branch Release_3.12 https://github.com/serge1/ELFIO.git wo
 # 2) 日版 ISO → work/jp（转译输入）
 7z x 'roms/Persona 3 - Fes [NTSC-J] [SLPM-66690].iso' -owork/jp SLPM_666.90 SYSTEM.CNF
 
-# 3) 汉化版 ISO → work/extracted（运行时资源）
+# 3) 汉化版 ISO → work/extracted（本机资源来源；公开构建器改用户自己的 ISO）
 7z x 'roms/女神异闻录3FES[v1.02][简][杰克霜精汉化组].iso' -owork/extracted
 
 # 4) CVM → work/assets（7z 会自动识别 CVM 内 +0x1800 的 ISO9660）
@@ -71,7 +71,7 @@ bash tools/run.sh gl33 --env
 
 ## 已知限制与已清理项
 
-- `ref/pcsx2/` 没有 `.git` 和 commit 记录，版本按 **2.8.2** 记（与用户机器发行版一致）；重取时用同一版本。
+- `ref/pcsx2/` 没有 `.git` 和 commit 记录，版本按 **2.8.2** 记（本机参照版本；换机自备同版本）；重取时用同一版本。
 - 以下历史残留已确认不需要并删除：`ref/op_clips/`（6 个片头 mp4）、`ghidra_export/functions.csv`、`ghidra_proj/`、`diag/texdump/`、`extracted/lib31/*.asm`。
 - 若以后要片头片段：从 `assets/data/SFD` 重新导出，没有精确剪辑点。
 - 若以后要函数表：用 Ghidra + `ps2xRecomp/tools/ghidra/ExportPS2Functions.java` 重新导出，输出格式可能与旧文件不同。

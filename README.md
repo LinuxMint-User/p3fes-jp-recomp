@@ -44,7 +44,7 @@ SLPM_666.90 ──► ps2_recomp ──► C++（每个函数/入口一个 .cpp�
 - Linux x86_64、CMake、Ninja、支持 C++20 的编译器、OpenGL 3.3、FFmpeg 开发库。
 - 自备 ISO；开发机按 [`work/README.md`](work/README.md) 的步骤准备：
   - `work/jp/SLPM_666.90`：转译输入（日版原盘）；
-  - `work/extracted/`：`SLPM_666.90`、`SYSTEM.CNF`、`data.cvm`、`btl.cvm`、`bgm.cvm`、`lib31/`（汉化版）；
+  - `work/extracted/`：`SLPM_666.90`、`SYSTEM.CNF`、`data.cvm`、`btl.cvm`、`bgm.cvm`、`lib31/`（本机资源来源：汉化版）；
   - `work/game/`：符号链接到上述文件，记忆卡首次运行时自动创建。
 - `jp/` 与 `extracted/` 的 ELF 不同（日版 vs 汉化版）：转译用 `jp/`，资源用 `extracted/`，不要混用。
 - 构建依赖 `work/deps`：按 `work/README.md` 的两条 `git clone` 准备。

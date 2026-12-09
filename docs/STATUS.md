@@ -7,7 +7,7 @@
 ## 分支与产物
 
 - 工作分支：`restart`；旧线：`legacy/route-b`，标签 `archive/2026-12-08`。
-- 转译产物：`work/recomp/out/2026-12-08_2210/`（只读，含配置与清单），`work/recomp/output` 指向它。
+- 转译产物：`work/recomp/out/2026-12-08_2210/`（本机归档、不入库，只读，含配置与清单），`work/recomp/output` 指向它。
 - 上游工具：`work/ps2x`（ran-j/PS2Recomp 快照 `f891b34`），见 `work/ps2x/UPSTREAM.md`。
 
 ## 里程碑

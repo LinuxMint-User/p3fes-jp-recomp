@@ -6,7 +6,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `PCSX2-authentic.mp4` | PCSX2 录制的正常流程参照（16M） |
+| `PCSX2-authentic.mp4` | PCSX2 录制的正常流程参照（16M，本机录制、不入库） |
 
 ## 命名与录制
 

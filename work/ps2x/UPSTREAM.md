@@ -18,6 +18,7 @@
 |---|---|---|
 | `ps2xRecomp/src/lib/function_emitter.cpp` | 延迟槽指令漏译修复 | 未验证（尚未与上游 diff 对照） |
 | `ps2xRecomp/src/lib/ps2_recompiler.cpp` | 入口/数据区处理修复 | 未验证（尚未与上游 diff 对照） |
+| `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | HLE 行为改动（PCM_DRAIN、ring patch / audio-from-ring 等）+ 调试探针（全部由 `PS2X_*` 环境变量门控，默认关）；`PS2X_MOVIE_TIME_MODE_FORCE` 临时补丁已删 | 行为改动未逐条对照上游；探针为调试用 |
 
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 

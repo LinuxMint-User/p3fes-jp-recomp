@@ -80,6 +80,7 @@ bash tools/run_env.sh gl33
 
 | 文档 | 内容 |
 |---|---|
+| [`docs/README.md`](docs/README.md) | 文档索引与分类 |
 | [`docs/STATUS.md`](docs/STATUS.md) | 当前进度与下一步 |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | 结论台账（只认 `active`） |
 | [`docs/PIPELINE.md`](docs/PIPELINE.md) | 分层规则、产物版本、固定命令、闸门 |

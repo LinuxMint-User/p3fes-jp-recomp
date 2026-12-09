@@ -1794,22 +1794,165 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             sub_0059B3E0_0x59b3e0(rdram, ctx, runtime);
         }
 
-        // [q8] 0x59B3E0 的调用者：0x59A808 入口（它尾调 0x59B3E0，入口钩子可靠），打印 ra/a0。
+        // [q8] 0x59A808 的调用者：0x59A808 入口（它尾调 0x59B3E0，入口钩子可靠），打印 ra/a0。
+        // 追加 C-074 闸门读数：obj+0x48/0x50/0x970 与 inner(=obj+0xD30)+0x2A8/0x2AC/0x2CC。
+        // 读数在调用 sub_0059A808 之前取，即 func_59A8C8/59A858 看到的同一帧初值。
         void movieQueueWriterCallerProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             static std::atomic<uint32_t> s_n{0u};
+            static uint32_t s_prev[6] = {};
+            static bool s_havePrev = false;
             const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
-            if (n < 30u || (n % 120u) == 0u)
+            const uint32_t obj = getRegU32(ctx, 4);
+            uint32_t f48 = 0u, f50 = 0u, f970 = 0u, i2A8 = 0u, i2AC = 0u, i2CC = 0u;
+            if (obj >= 0x100000u && obj + 0x974u < 0x2000000u)
             {
+                f48 = FAST_READ32(obj + 0x48u);
+                f50 = FAST_READ32(obj + 0x50u);
+                f970 = FAST_READ32(obj + 0x970u);
+                const uint32_t inner = obj + 0xD30u;
+                i2A8 = FAST_READ32(inner + 0x2A8u);
+                i2AC = FAST_READ32(inner + 0x2ACu);
+                i2CC = FAST_READ32(inner + 0x2CCu);
+            }
+            const uint32_t cur[6] = {f48, f50, f970, i2A8, i2AC, i2CC};
+            bool changed = !s_havePrev;
+            for (int i = 0; i < 6; ++i)
+            {
+                if (cur[i] != s_prev[i])
+                {
+                    changed = true;
+                    s_prev[i] = cur[i];
+                }
+            }
+            s_havePrev = true;
+            if (n < 30u || changed || (n % 120u) == 0u)
+            {
+                // 时钟源读数（C-076 后续）：59AE00→588750 的输出 = max(tick, obj+0x11A8)，
+                // 存入 stream+0x28C（=[obj+0xFBC]，即 f13 的来源）。
+                uint64_t q11A8 = 0u, g6B20 = 0u;
+                uint32_t f1020 = 0u, p2004 = 0u, s24 = 0u, s28 = 0u, g6B28 = 0u, g6B2C = 0u;
+                if (obj >= 0x100000u && obj + 0x2008u < 0x2000000u)
+                {
+                    f1020 = FAST_READ32(obj + 0x1020u);
+                    q11A8 = READ64(obj + 0x11A8u);
+                    p2004 = FAST_READ32(obj + 0x2004u);
+                    if (p2004 >= 0x100000u && p2004 + 0x2Cu < 0x2000000u)
+                    {
+                        s24 = FAST_READ32(p2004 + 0x24u);
+                        s28 = FAST_READ32(p2004 + 0x28u);
+                    }
+                }
+                g6B20 = READ64(0x7B6B20u);
+                g6B28 = FAST_READ32(0x7B6B28u);
+                g6B2C = FAST_READ32(0x7B6B2Cu);
                 RUNTIME_LOG("[q8] n=" << std::dec << n
                                       << " ra=0x" << std::hex << getRegU32(ctx, 31)
-                                      << " a0=0x" << getRegU32(ctx, 4)
+                                      << " a0=0x" << obj
                                       << " a1=0x" << getRegU32(ctx, 5)
                                       << " a2=0x" << getRegU32(ctx, 6)
                                       << " sp=0x" << getRegU32(ctx, 29)
+                                      << " f48=" << std::dec << f48
+                                      << " f50=" << f50
+                                      << " f970=" << f970
+                                      << " i2A8=" << i2A8
+                                      << " i2AC=" << i2AC
+                                      << " i2CC=" << i2CC
+                                      << " f1020=" << f1020
+                                      << " q11A8=0x" << std::hex << q11A8
+                                      << " p2004=0x" << p2004
+                                      << " s24=" << std::dec << s24
+                                      << " s28=" << s28
+                                      << " g6B20=0x" << std::hex << g6B20
+                                      << " g6B28=" << std::dec << g6B28
+                                      << " g6B2C=" << g6B2C
                                       << std::dec << std::endl);
             }
             sub_0059A808_0x59a808(rdram, ctx, runtime);
+        }
+
+        // [clk] 时钟链定位（C-077）：5A2630 返回 tick，59CAF0 用 max(tick, [obj+0x11A8]) 产出位置。
+        void movieClockTickProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            sub_005A2630_0x5a2630(rdram, ctx, runtime);
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u || (n % 120u) == 0u)
+            {
+                RUNTIME_LOG("[clk] tick n=" << std::dec << n
+                                            << " ret=0x" << std::hex << getRegU32(ctx, 2)
+                                            << " f7CCB34=0x" << FAST_READ32(0x7CCB34u)
+                                            << " f7B6B28=" << std::dec << FAST_READ32(0x7B6B28u)
+                                            << std::endl);
+            }
+        }
+
+        void movieClockCalcProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t a1 = getRegU32(ctx, 5);
+            const uint32_t a2 = getRegU32(ctx, 6);
+            const uint32_t a3 = getRegU32(ctx, 7);
+            const bool ok = (a1 >= 0x100000u && a1 < 0x2000000u) &&
+                            (a2 >= 0x100000u && a2 < 0x2000000u) &&
+                            (a3 >= 0x100000u && a3 < 0x2000000u);
+            const uint64_t qA1 = ok ? READ64(a1) : 0u;
+            const uint64_t qA2 = ok ? READ64(a2) : 0u;
+            const uint32_t fA2_8 = ok ? FAST_READ32(a2 + 8u) : 0u;
+            sub_0059CAF0_0x59caf0(rdram, ctx, runtime);
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u || (n % 120u) == 0u)
+            {
+                RUNTIME_LOG("[clk] calc n=" << std::dec << n
+                                            << " a0=0x" << std::hex << getRegU32(ctx, 4)
+                                            << " qA1=0x" << qA1
+                                            << " qA2=0x" << qA2
+                                            << " fA2p8=" << std::dec << fA2_8
+                                            << " out=0x" << std::hex << (ok ? READ64(a3) : 0u)
+                                            << std::dec << std::endl);
+            }
+        }
+
+        // [clk] t38：5496E8→549738 产出位置与速率（549738 是 libsd 传输计时）。
+        void movieAudioClockProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t h = getRegU32(ctx, 4);
+            const uint32_t o1 = getRegU32(ctx, 5);
+            const uint32_t o2 = getRegU32(ctx, 6);
+            const bool ok = (h >= 0x100000u && h < 0x2000000u) &&
+                            (o1 >= 0x100000u && o1 < 0x2000000u) &&
+                            (o2 >= 0x100000u && o2 < 0x2000000u);
+            uint32_t h88 = 0u, h9C = 0u, h158 = 0u, h160 = 0u, h168 = 0u, hA0 = 0u;
+            if (ok)
+            {
+                h88 = FAST_READ32(h + 0x88u);
+                h9C = FAST_READ32(h + 0x9Cu);
+                h158 = FAST_READ32(h + 0x158u);
+                h160 = FAST_READ32(h + 0x160u);
+                h168 = FAST_READ32(h + 0x168u);
+                hA0 = FAST_READ32(h + 0xA0u);
+            }
+            sub_00549738_0x549738(rdram, ctx, runtime);
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u || (n % 120u) == 0u)
+            {
+                RUNTIME_LOG("[clk] t38 n=" << std::dec << n
+                                           << " h=0x" << std::hex << h
+                                           << " h88=" << std::dec << h88
+                                           << " h9C=" << h9C
+                                           << " h158=" << h158
+                                           << " h160=" << h160
+                                           << " h168=" << h168
+                                           << " hA0=" << hA0
+                                           << " h0=0x" << std::hex << (ok ? FAST_READ32(h) : 0u)
+                                           << " h70=0x" << (ok ? FAST_READ32(h + 0x70u) : 0u)
+                                           << " g789028=" << std::dec << FAST_READ32(0x789028u)
+                                           << " g795620=" << FAST_READ32(0x795620u)
+                                           << " out1=0x" << std::hex << (ok ? FAST_READ32(o1) : 0u)
+                                           << " out2=0x" << (ok ? FAST_READ32(o2) : 0u)
+                                           << std::dec << std::endl);
+            }
         }
 
         // [ad] 闸门读数（C-051）：0x59AD68 入口把 obj+0xD30+0x28C/0x290 拷到 out 指针；
@@ -3701,6 +3844,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x59A928u, &movieQueueStateProbeHook) &&
                                        runtime->replaceFunction(0x59B3E0u, &movieQueueWriterEntryProbeHook) &&
                                        runtime->replaceFunction(0x59A808u, &movieQueueWriterCallerProbeHook) &&
+                                       runtime->replaceFunction(0x5A2630u, &movieClockTickProbeHook) &&
+                                       runtime->replaceFunction(0x59CAF0u, &movieClockCalcProbeHook) &&
+                                       runtime->replaceFunction(0x549738u, &movieAudioClockProbeHook) &&
                                        runtime->replaceFunction(0x59AD68u, &movieGateReadProbeHook) &&
                                        runtime->replaceFunction(0x59BC48u, &movieGateResultProbeHook) &&
                                        runtime->replaceFunction(0x59BD98u, &movieGatePushProbeHook) &&

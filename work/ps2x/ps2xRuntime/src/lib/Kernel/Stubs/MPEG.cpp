@@ -2640,6 +2640,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         void movieGuardProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t pc = ctx->pc;
+            const uint32_t a0 = getRegU32(ctx, 4);
             const uint32_t a2 = getRegU32(ctx, 6);
             const uint32_t ra = getRegU32(ctx, 31);
             switch (pc)
@@ -2658,11 +2659,25 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 return;
             }
             const uint32_t out = (pc == 0x58A1F0u && a2 >= 0x100000u && a2 < 0x2000000u) ? FAST_READ32(a2) : 0u;
+            // C-132：就绪判定 0x596318 当场读的队列计数（判 qc 是否真的 ≥3）。
+            uint32_t qc = 0xFFFFFFFFu, eof = 0xFFFFFFFFu;
+            if (pc == 0x596318u && a0 >= 0x100000u && a0 < 0x2000000u)
+            {
+                const uint32_t inner = FAST_READ32(a0 + 0x1FC0u);
+                if (inner >= 0x100000u && inner < 0x2000000u)
+                {
+                    qc = FAST_READ32(inner + 0x1128u + 0xCu);
+                    eof = FAST_READ32(inner + 0x1128u + 0x20u);
+                }
+            }
             RUNTIME_LOG("[guard] pc=0x" << std::hex << pc
                                         << " n=" << std::dec << n
-                                        << " ra=0x" << std::hex << ra
+                                        << " a0=0x" << std::hex << a0
+                                        << " ra=0x" << ra
                                         << " out=0x" << out
                                         << " ret=0x" << getRegU32(ctx, 2)
+                                        << " qc=0x" << qc
+                                        << " eof=0x" << eof
                                         << std::dec << std::endl);
         }
 

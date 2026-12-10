@@ -1508,7 +1508,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 static std::atomic<uint32_t> s_n[2];
                 const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
-                if (n < 30u || (n % 300u) == 0u)
+                if ((n % 30u) == 0u)
                 {
                     const bool spOk = (sp >= 0x100000u && sp < 0x2000000u);
                     RUNTIME_LOG("[mupd] pc=0x" << std::hex << pc
@@ -1589,7 +1589,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 static std::atomic<uint32_t> s_n[7];
                 const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
-                if (n < 30u || (n % 300u) == 0u)
+                if ((n % 30u) == 0u)
                 {
                     RUNTIME_LOG("[mchk] pc=0x" << std::hex << pc
                                                << " n=" << std::dec << n
@@ -1629,7 +1629,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 static std::atomic<uint32_t> s_n[2];
                 const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
-                if (n < 30u || (n % 300u) == 0u)
+                if ((n % 30u) == 0u)
                 {
                     RUNTIME_LOG("[dstep] pc=0x" << std::hex << pc
                                                 << " n=" << std::dec << n
@@ -1656,7 +1656,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 static std::atomic<uint32_t> s_n{0u};
                 const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
-                if (n < 30u || (n % 300u) == 0u)
+                if ((n % 30u) == 0u)
                 {
                     RUNTIME_LOG("[stepent] pc=0x" << std::hex << pc
                                                  << " n=" << std::dec << n
@@ -1671,7 +1671,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 static std::atomic<uint32_t> s_n{0u};
                 const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
-                if (n < 30u || (n % 300u) == 0u)
+                if ((n % 30u) == 0u)
                 {
                     RUNTIME_LOG("[stepent] pc=0x" << std::hex << pc
                                                  << " n=" << std::dec << n
@@ -1682,6 +1682,35 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 }
                 sub_00590408_0x590408(rdram, ctx, runtime);
                 return;
+            }
+        }
+
+        // [mgate] C-117：步进闸门 0x5921A8（0x590640 调）。返回 0 才走 0x590670→0x592880→GetPicture。
+        // 固定间隔打印 + 返回值变化，判定“0x590408 不再调步进”还是“闸门开始返回非 0”。
+        void movieStepGateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x5921A8u);
+            const uint32_t a0 = getRegU32(ctx, 4);
+            const uint32_t a1 = getRegU32(ctx, 5);
+            const uint32_t ra = getRegU32(ctx, 31);
+            sub_005921A8_0x5921a8(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            const uint32_t ret = getRegU32(ctx, 2);
+            static std::atomic<uint32_t> s_n{0u};
+            static uint32_t s_last = 0xFFFFFFFFu;
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if ((n % 30u) == 0u || ret != s_last)
+            {
+                s_last = ret;
+                RUNTIME_LOG("[mgate] n=" << std::dec << n
+                                         << " a0=0x" << std::hex << a0
+                                         << " a1=0x" << a1
+                                         << " ra=0x" << ra
+                                         << " ret=0x" << ret
+                                         << std::dec << std::endl);
             }
         }
 
@@ -1696,7 +1725,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 const bool ok = (inner >= 0x100000u && inner < 0x2000000u);
                 static std::atomic<uint32_t> s_n{0u};
                 const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
-                if (n < 30u || (n % 300u) == 0u)
+                if ((n % 30u) == 0u)
                 {
                     RUNTIME_LOG("[sgate] pc=0x" << std::hex << pc
                                                 << " n=" << std::dec << n
@@ -1714,7 +1743,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 static std::atomic<uint32_t> s_n{0u};
                 const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
-                if (n < 30u || (n % 300u) == 0u)
+                if ((n % 30u) == 0u)
                 {
                     RUNTIME_LOG("[sgate] pc=0x" << std::hex << pc
                                                 << " n=" << std::dec << n
@@ -2931,7 +2960,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 static uint32_t s_lastKey = 0xFFFFFFFFu;
                 const uint32_t n = s_n++;
                 const uint32_t key = (f98 << 16) ^ (ret & 0xFFFFu);
-                if (n < 24u || key != s_lastKey || (n % 256u) == 0u)
+                if ((n % 32u) == 0u || key != s_lastKey)
                 {
                     s_lastKey = key;
                     RUNTIME_LOG("[out] n=" << std::dec << n
@@ -3217,7 +3246,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
             static std::atomic<uint32_t> s_calls{0u};
             const uint32_t n = s_calls.fetch_add(1u);
-            if (n < 24u || (n % 256u) == 0u)
+            if ((n % 32u) == 0u)
             {
                 const bool valid = (obj >= 0x100000u && obj < 0x2000000u);
                 const uint32_t sub = valid ? FAST_READ32(obj + 8u) : 0u;
@@ -3304,7 +3333,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
             static std::atomic<uint32_t> s_calls{0u};
             const uint32_t n = s_calls.fetch_add(1u);
-            if (n < 24u || (n % 256u) == 0u)
+            if ((n % 32u) == 0u)
             {
                 const bool valid = (obj >= 0x100000u && obj < 0x2000000u);
                 RUNTIME_LOG("[stw] n=" << std::dec << n
@@ -4464,6 +4493,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x538408u, &movieBufferQueryProbeHook) &&
                                        runtime->replaceFunction(0x539460u, &movieFrameStageProbeHook) &&
                                        runtime->replaceFunction(0x539978u, &movieFrameStageProbeHook) &&
+                                       runtime->replaceFunction(0x5921A8u, &movieStepGateProbeHook) &&
                                        runtime->replaceFunction(0x538F48u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x538F60u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x539760u, &movieState2ProbeHook) &&

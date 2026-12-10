@@ -23,6 +23,7 @@
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-105~C-109 只读探针：`[slotfeed]`(0x54B310)、`[startstep]`(0x597DE8)、`[startgate]`(0x58CC60)、`[startstage]`(0x580958)；C-113 代消费（`movieRequestObjProbeHook` 0x580368 + `[startconsume]`，`PS2X_MOVIE_START_CONSUME`，默认关，已判 refuted） | 探针只读、由 `PS2X_STREAM_PROBE` 门控；C-113 为行为补丁，已验证会崩，保持默认关 |
 | `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-105~C-112 只读探针：`[mvch]`/`[mvch0]`(0x59C750/0x59C7EC)、`[startmiss]`(0x5806F0/0x580720) | 只读，日志型；未改 guest 行为 |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-116 只读探针：`[stage]`(0x539460) 追加 `drv/drvVt/drvM24/g789028`（`PS2X_STREAM_PROBE` 门控） | 只读，未改 guest 行为 |
+| `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-117 只读探针：`[out]`(0x5395B0 计数/ra/f98)、`[stage]` 加 ra、`[mgate]`(0x5921A8 计数/返回值)；`[out]/[stage]/[stepent]` 限流改为固定间隔 | 只读，未改 guest 行为 |
 
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 

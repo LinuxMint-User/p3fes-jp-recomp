@@ -2643,16 +2643,22 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t a0 = getRegU32(ctx, 4);
             const uint32_t a2 = getRegU32(ctx, 6);
             const uint32_t ra = getRegU32(ctx, 31);
-            // C-136 [EXPERIMENT] 在 guest 就绪判定入口做队列记账对齐（PS2X_MOVIE_QALIGN=1）。
-            // 上一版放在出帧路径，但出帧停了就永远执行不到；这里每次判定前托底到 3。
-            if (pc == 0x596318u)
+            // C-136/C-139 [EXPERIMENT] PS2X_MOVIE_QALIGN=1：
+            //  ① 就绪判定入口把输入队列计数托底到 3（C-136）；
+            //  ② 包状态槽 obj+0xAD0（槽 0x31）置 1，让 0x58AC38 返回“有包”，
+            //     由宿主解码帧驱动播放器继续步进（C-139，宿主驱动播放的最小切入点）。
+            static const bool s_qalign = []()
             {
-                static const bool s_qalign = []()
+                const char *v = std::getenv("PS2X_MOVIE_QALIGN");
+                return v != nullptr && v[0] == '1' && v[1] == '\0';
+            }();
+            if (s_qalign && a0 >= 0x100000u && a0 < 0x2000000u)
+            {
+                if (pc == 0x58A1F0u)
                 {
-                    const char *v = std::getenv("PS2X_MOVIE_QALIGN");
-                    return v != nullptr && v[0] == '1' && v[1] == '\0';
-                }();
-                if (s_qalign && a0 >= 0x100000u && a0 < 0x2000000u)
+                    FAST_WRITE32(a0 + 0xAD0u, 1u);
+                }
+                else if (pc == 0x596318u)
                 {
                     const uint32_t inner = FAST_READ32(a0 + 0x1FC0u);
                     if (inner >= 0x100000u && inner < 0x2000000u)

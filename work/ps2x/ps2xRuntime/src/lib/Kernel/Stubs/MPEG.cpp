@@ -2671,10 +2671,15 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             case 0x58A1F0u: sub_0058A1F0_0x58a1f0(rdram, ctx, runtime); break;
             case 0x590B10u: sub_00590B10_0x590b10(rdram, ctx, runtime); break;
             case 0x590728u: sub_00590728_0x590728(rdram, ctx, runtime); break; // 0x590500 s1==0x80 早退分支
+            // C-137：包槽 0x31(0xAD0) 的唯一写者；看它是否被执行、写没写。
+            case 0x58AB70u: sub_0058AB70_0x58ab70(rdram, ctx, runtime); break;
             default: return;
             }
-            static std::atomic<uint32_t> s_n[4];
-            const int idx = (pc == 0x596318u) ? 0 : (pc == 0x58A1F0u) ? 1 : (pc == 0x590B10u) ? 2 : 3;
+            static std::atomic<uint32_t> s_n[5];
+            const int idx = (pc == 0x596318u) ? 0
+                          : (pc == 0x58A1F0u) ? 1
+                          : (pc == 0x590B10u) ? 2
+                          : (pc == 0x590728u) ? 3 : 4;
             const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
             if ((n % 30u) != 0u)
             {
@@ -2682,6 +2687,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
             const uint32_t out = (pc == 0x58A1F0u && a2 >= 0x100000u && a2 < 0x2000000u) ? FAST_READ32(a2) : 0u;
             // C-132：就绪判定 0x596318 当场读的队列计数（判 qc 是否真的 ≥3）。
+            // C-137：包槽 0x31/0x39（obj+0xAD0/+0xAF0）实时值。
+            uint32_t sA0 = 0xFFFFFFFFu, sAF = 0xFFFFFFFFu;
+            if (pc == 0x58A1F0u && a0 >= 0x100000u && a0 < 0x2000000u)
+            {
+                sA0 = FAST_READ32(a0 + 0xAD0u);
+                sAF = FAST_READ32(a0 + 0xAF0u);
+            }
             uint32_t qc = 0xFFFFFFFFu, eof = 0xFFFFFFFFu;
             if (pc == 0x596318u && a0 >= 0x100000u && a0 < 0x2000000u)
             {
@@ -2700,6 +2712,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                         << " ret=0x" << getRegU32(ctx, 2)
                                         << " qc=0x" << qc
                                         << " eof=0x" << eof
+                                        << " sA0=0x" << sA0
+                                        << " sAF=0x" << sAF
                                         << std::dec << std::endl);
         }
 
@@ -4701,6 +4715,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x58A1F0u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x590B10u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x590728u, &movieGuardProbeHook) &&
+                                       runtime->replaceFunction(0x58AB70u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x58D090u, &movieReadPumpProbeHook) &&
                                        runtime->replaceFunction(0x58D248u, &movieReadPumpProbeHook) &&
                                        runtime->replaceFunction(0x58D2B0u, &movieReadPumpProbeHook) &&

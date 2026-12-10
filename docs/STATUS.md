@@ -1,6 +1,6 @@
 # 当前状态
 
-> 最后更新：2026-12-10 19:56 CST（改本页前用 `date` 核对）。
+> 最后更新：2026-12-10 20:05 CST（改本页前用 `date` 核对）。
 > 现行结论以 `docs/DECISIONS.md` 的 `active` 行为准；本页只做索引，不写历史。
 > 记录方式见 `docs/RECORDING.md`。
 
@@ -17,15 +17,15 @@
 |---|---|
 | 启动 | 通过 |
 | 标题 | 通过 |
-| OP | 基线冻结在 `served=3`；`PS2X_MOVIE_CLOCK_EXP=1` 可推到 25 帧，`+PS2X_MOVIE_QALIGN=1` 到 26 帧后停。停帧根因链已闭环（C-147）：就绪判定恒 0 ← guest 输入队列 qc=2 ← qc 只减不增（记账延迟一拍 + 追加停止）← 协程 resume 停在 31 次 ← BS 环索引不再前进 |
+| OP | 基线冻结在 `served=3`；`PS2X_MOVIE_CLOCK_EXP=1` 可推到 25 帧，`+PS2X_MOVIE_QALIGN=1` 到 26 帧后停。停帧根因已定位（C-150）：`0x5950A8` 依赖 DMA 的 MADR 推进来计算消费，而 runtime 对 `0x1000B400` 通道无搬运、MADR 不前进 → 消费页号恒 0 → BS 队列填满 → 待解单元饿死 |
 | 3D | 未到达 |
 
-## 当前主线（A 方案：HLE 从 guest BS 页解码）
+## 当前主线（补 DMA 完成语义，让 guest 自己的消费记账转起来）
 
-1. 架构判定（C-146/C-147）：`0x501708` 只是 guest ELF 的导入桩，libmpeg/IOP MPEG 模块从未加载；guest 无解码器；IPU 区间全程 27 次写且全为 CHCR=0，无 CMD/CTRL/FIFO 写入。→ 不能“让 guest 自己解”，B 路线不可行。
-2. 数据边界（C-144）：压缩数据在 BS 对象 `mpegAddr+0x48`（`core+0x1198`）——+0 基址、+8 页容量、+0xC 尾页、+0x10 排队页、+0x14 页内余量、+0x18 容量字节；`core=mpegAddr-0x1150`，ring=`core+0x1128`=`mpegAddr-0x28`。
-3. HLE 旧偏移 `mpegAddr+0x1128` 读到的是无关字段（恒 3），需全部改到 `mpegAddr-0x28`。
-4. 目标：GetPicture 数据源从“私有 pssBuffer / 另读文件”换成 BS 页；出图后只清 `ring+0x18`，**不写 `ring+0xC`**（`0x596300` 已 -1）；同时删除 QALIGN 托底。
+1. 架构判定（C-146/C-147）：`0x501708` 只是 guest ELF 的导入桩，libmpeg/IOP MPEG 模块从未加载；guest 无解码器；IPU 区间全程 27 次写且全为 CHCR=0，无 CMD/CTRL/FIFO 写入。→ B 路线不可行。
+2. 字段语义（C-150 事实）：BS 对象 `mpegAddr+0x48`：`+0x0C`=消费页号 C、`+0x10`=已产未消费整页数 N、`+0x14`=页内写偏移 O、`+0x18`=环字节数（P<<11）、`+0x48`=累计产出字节；写指针=`((C+N)<<11)+O`，空闲=`((P−N)<<11)−0x1000−O`。
+3. 根因（C-150）：`0x5950A8` 读 DMA 通道当前 `MADR` 换算消费页 `p`，算 `a0=(p+P−C)%P` 后再写 C/N。runtime 对 `0x1000B400` 无搬运、`MADR` 不前进 → `p≡C` → `a0=0` → 永不消费（实测 `bsC` 恒 0、`bs10` 0x74→0xfd）。
+4. 修法：补该通道的“DMA 完成”硬件语义（按 tag 累加字节推进 `MADR`、置 `D_STAT`、清 BUSY），**不改 guest 记账字段**；这正是 legacy `RING_CONSUME` 三次失败的教训（C-149）。
 
 ## 旧线索（OP 供给链，已被 C-116 收敛为下游）
 
@@ -44,10 +44,11 @@
 
 ## 下一步
 
-1. 只读探针：确认 `0x5950A8` 每次调用是否推进 BS 游标（`+0xC/+0x10/+0x14`），决定 A 方案能否直接落地。
-2. 改 `sceMpegGetPicture` 数据源为 BS 页（带开关，默认关，做 A/B 对比）。
-3. 改完删除 `PS2X_MOVIE_QALIGN` 托底（`MPEG.cpp:2646-2671`、`:7942-7958`），回归 26 帧基线。
-4. 开关现状：`PS2X_MOVIE_CLOCK_EXP=1`、`PS2X_MOVIE_QALIGN=1`、`PS2X_IPUCAP=1` 均为实验项，基线对照时全部置 0。
+1. 实现 `0x1000B400` 通道的 DMA 完成语义：链模式按 tag 累加 `qwc`（0x80 qword = 0x800 字节/页），完成时 `MADR += 总字节`、置 `D_STAT`、清 BUSY/CIP；带开关，默认关。
+2. 首轮只验证硬件语义：`[ipudma]` 打印每次推进量与 `bsC/bs10`，确认 `bsC` 开始前进、`bs10` 回落、`bs14` 回绕正确。
+3. 验证通过后，再评估是否把解码数据源切到 guest 页（可选）；不切也能让 guest 播放器继续步进。
+4. 回归：`PS2X_MOVIE_QALIGN` 置 0 复验，若闸门自然打开则删除托底补丁（`MPEG.cpp:2646-2671`、`:7942-7958`）。
+5. 开关现状：`PS2X_MOVIE_CLOCK_EXP=1`、`PS2X_MOVIE_QALIGN=1`、`PS2X_IPUCAP=0`。
 
 ## 冷启动验收（待做）
 

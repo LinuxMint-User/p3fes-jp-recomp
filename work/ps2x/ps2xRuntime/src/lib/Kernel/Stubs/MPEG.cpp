@@ -2673,13 +2673,18 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             case 0x590728u: sub_00590728_0x590728(rdram, ctx, runtime); break; // 0x590500 s1==0x80 早退分支
             // C-137：包槽 0x31(0xAD0) 的唯一写者；看它是否被执行、写没写。
             case 0x58AB70u: sub_0058AB70_0x58ab70(rdram, ctx, runtime); break;
+            // C-138：写者的两个上层调用者。
+            case 0x585430u: sub_00585430_0x585430(rdram, ctx, runtime); break;
+            case 0x5863B8u: sub_005863B8_0x5863b8(rdram, ctx, runtime); break;
             default: return;
             }
-            static std::atomic<uint32_t> s_n[5];
+            static std::atomic<uint32_t> s_n[7];
             const int idx = (pc == 0x596318u) ? 0
                           : (pc == 0x58A1F0u) ? 1
                           : (pc == 0x590B10u) ? 2
-                          : (pc == 0x590728u) ? 3 : 4;
+                          : (pc == 0x590728u) ? 3
+                          : (pc == 0x58AB70u) ? 4
+                          : (pc == 0x585430u) ? 5 : 6;
             const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
             if ((n % 30u) != 0u)
             {
@@ -4716,6 +4721,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x590B10u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x590728u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x58AB70u, &movieGuardProbeHook) &&
+                                       runtime->replaceFunction(0x585430u, &movieGuardProbeHook) &&
+                                       runtime->replaceFunction(0x5863B8u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x58D090u, &movieReadPumpProbeHook) &&
                                        runtime->replaceFunction(0x58D248u, &movieReadPumpProbeHook) &&
                                        runtime->replaceFunction(0x58D2B0u, &movieReadPumpProbeHook) &&

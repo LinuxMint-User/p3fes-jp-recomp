@@ -2696,11 +2696,20 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 return;
             }
             const uint32_t fA24 = (a0 >= 0x100000u && a0 < 0x2000000u) ? FAST_READ32(a0 + 0xA24u) : 0u;
+            // C-124：读线程状态机的四个全局（0x558C10 的 [0x7A23BC] 为 0 时直接返回 0）。
+            const uint32_t gB8 = FAST_READ32(0x7A23B8u);
+            const uint32_t gBC = FAST_READ32(0x7A23BCu);
+            const uint32_t gE8 = FAST_READ32(0x7A23E8u);
+            const uint32_t gEC = FAST_READ32(0x7A23ECu);
             RUNTIME_LOG("[rpump] pc=0x" << std::hex << pc
                                         << " n=" << std::dec << n
                                         << " a0=0x" << std::hex << a0
                                         << " a1=0x" << a1
                                         << " fA24=0x" << fA24
+                                        << " gB8=0x" << gB8
+                                        << " gBC=0x" << gBC
+                                        << " gE8=0x" << gE8
+                                        << " gEC=0x" << gEC
                                         << " ra=0x" << ra
                                         << " ret=0x" << getRegU32(ctx, 2)
                                         << std::dec << std::endl);

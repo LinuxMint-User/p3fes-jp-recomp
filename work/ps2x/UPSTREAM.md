@@ -27,7 +27,7 @@
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-117 只读探针：`[out]`(0x5395B0 计数/ra/f98)、`[stage]` 加 ra、`[mgate]`(0x5921A8 计数/返回值)；`[out]/[stage]/[stepent]` 限流改为固定间隔 | 已删除（2026-12-10，第三批） |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-118 只读探针：`[m590408]`(0x590408 入块前 ra/a1/a2/a3/s3/v78/v170/ret，每 30 次) | 已删除（2026-12-10，第三批） |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-118 只读探针：`[guard]`(0x596318/0x58A1F0/0x590B10，每 30 次，含 ra/out/ret) | 已删除（2026-12-10，第三批） |
-| `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp`、`src/lib/ps2_runtime.cpp` | 2026-12-10 第三批：删除 MPEG.cpp 68 个探针钩子、streamProbe 安装链与 `movieTraceEnabled`；删除 ps2_runtime.cpp 常驻 `[startmiss]`/`[mvch]`/`[mvmcall]`/`[mvckpt]` 探针 | 待 OP 回归 |
+| `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp`、`src/lib/ps2_runtime.cpp` | 2026-12-10 第三批：删除 MPEG.cpp 68 个探针钩子、streamProbe 安装链与 `movieTraceEnabled`；删除 ps2_runtime.cpp 常驻 `[startmiss]`/`[mvch]`/`[mvmcall]`/`[mvckpt]` 探针 | OP 回归通过（2026-12-10） |
 | `ps2xRuntime/src/lib/ps2_memory.cpp` | C-151：`0x1000B400`（IPU 通道）补 DMA 完成语义——链模式按 tag qwc 累加，完成时推进 MADR、清 STR、置 D_STAT bit4；`PS2X_IPUDMA=1` 门控（默认关）+ `[ipudma]` 日志。不改 guest 记账字段 | 已验证（bsC 前进并回绕、bs10 回落、OP 播放） |
 | `ps2xRecomp/src/lib/ps2_recompiler.cpp`、`include/ps2recomp/types.h`、`src/lib/config_manager.cpp` | 方案 A（C-157）：`[general] auto_entry_scan`（默认开）。在 `discoverAdditionalEntryPoints()` 内扫描非代码区 4 字节字，识别“连续 ≥3 个指向已解码指令”的指针表并注入 `guestFallbackEntryAddresses`；复用现有内部入口切片/独立入口合成路径。日志 `[auto-entry] scanned=… accepted=…`。未新增 `ElfParser` 访问器：`Section.data` 已暴露原始字节 | 已验证（2026-12-10） |
 

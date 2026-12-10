@@ -7745,6 +7745,26 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                             << std::endl);
             }
         }
+        // [EXPERIMENT] C-143：确认 ring 基址。guest 传入的是 core+0x1150，而 HLE 多处按
+        // mpegAddr+0x1128 读写（差 0x128）。只读，不改行为。
+        {
+            static std::atomic<uint32_t> s_ringBaseProbe{0u};
+            const uint32_t nb = s_ringBaseProbe.fetch_add(1u, std::memory_order_relaxed);
+            if (nb < 30u && mpegAddr > 0x1150u && mpegAddr < 0x02000000u)
+            {
+                const uint32_t core = mpegAddr - 0x1150u;
+                RUNTIME_LOG("[ringbase] n=" << std::dec << nb
+                            << " core=0x" << std::hex << core
+                            << " c1128=" << FAST_READ32(core + 0x1128u)
+                            << " c112C=" << FAST_READ32(core + 0x112Cu)
+                            << " c1130=" << FAST_READ32(core + 0x1130u)
+                            << " c1134=" << FAST_READ32(core + 0x1134u)
+                            << " m1128+0C=" << FAST_READ32(mpegAddr + 0x1134u)
+                            << " mpeg0=" << FAST_READ32(mpegAddr)
+                            << " mpeg8=" << FAST_READ32(mpegAddr + 0x8u)
+                            << std::dec << std::endl);
+            }
+        }
         // [EXPERIMENT] 取图前先补数据，避免 guest 读泵停摆后永久等帧
         feedMpegPssReadAhead(rdram, runtime);
         uint32_t width = kStubMovieWidth;

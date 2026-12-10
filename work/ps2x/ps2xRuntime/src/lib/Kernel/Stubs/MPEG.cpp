@@ -2631,6 +2631,19 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t a2 = getRegU32(ctx, 6);
             const uint32_t a3 = getRegU32(ctx, 7);
             const uint32_t sp = getRegU32(ctx, 29);
+            // C-118：0x590408 入块前的守卫字段快照（在 switch 之前读，保证是入口值）。
+            // s3=[obj+0x1FB8+8]；v78/v170 是 0x5904A8/0x5904B0 两条守卫比较的字段。
+            const uint32_t ra590408 = (pc == 0x590408u) ? getRegU32(ctx, 31) : 0u;
+            uint32_t s3 = 0u, s3v78 = 0u, s3v170 = 0u;
+            if (pc == 0x590408u && a0 >= 0x100000u && a0 < 0x2000000u)
+            {
+                s3 = FAST_READ32(a0 + 0x1FB8u + 8u);
+                if (s3 >= 0x100000u && s3 < 0x2000000u)
+                {
+                    s3v78 = FAST_READ32(s3 + 0x78u);
+                    s3v170 = FAST_READ32(s3 + 0x170u);
+                }
+            }
             switch (pc)
             {
             case 0x593558u: sub_00593558_0x593558(rdram, ctx, runtime); break;
@@ -2640,6 +2653,24 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             case 0x58FC58u: sub_0058FC58_0x58fc58(rdram, ctx, runtime); break;
             case 0x590408u: sub_00590408_0x590408(rdram, ctx, runtime); break;
             default: return;
+            }
+            if (pc == 0x590408u)
+            {
+                static std::atomic<uint32_t> s_n590408{0u};
+                const uint32_t qn = s_n590408.fetch_add(1u, std::memory_order_relaxed);
+                if ((qn % 30u) == 0u)
+                {
+                    RUNTIME_LOG("[m590408] n=" << std::dec << qn
+                                               << " ra=0x" << std::hex << ra590408
+                                               << " a1=0x" << a1
+                                               << " a2=0x" << a2
+                                               << " a3=0x" << a3
+                                               << " s3=0x" << s3
+                                               << " v78=0x" << s3v78
+                                               << " v170=0x" << s3v170
+                                               << " ret=0x" << getRegU32(ctx, 2)
+                                               << std::dec << std::endl);
+                }
             }
             if ((pc == 0x58FC58u || pc == 0x590408u) && sp >= 0x100000u && sp < 0x2000000u)
             {

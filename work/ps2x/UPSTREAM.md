@@ -24,6 +24,7 @@
 | `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-105~C-112 只读探针：`[mvch]`/`[mvch0]`(0x59C750/0x59C7EC)、`[startmiss]`(0x5806F0/0x580720) | 只读，日志型；未改 guest 行为 |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-116 只读探针：`[stage]`(0x539460) 追加 `drv/drvVt/drvM24/g789028`（`PS2X_STREAM_PROBE` 门控） | 只读，未改 guest 行为 |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-117 只读探针：`[out]`(0x5395B0 计数/ra/f98)、`[stage]` 加 ra、`[mgate]`(0x5921A8 计数/返回值)；`[out]/[stage]/[stepent]` 限流改为固定间隔 | 只读，未改 guest 行为 |
+| `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-118 只读探针：`[m590408]`(0x590408 入块前 ra/a1/a2/a3/s3/v78/v170/ret，每 30 次) | 只读，未改 guest 行为 |
 
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 

@@ -27,6 +27,7 @@
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-118 只读探针：`[m590408]`(0x590408 入块前 ra/a1/a2/a3/s3/v78/v170/ret，每 30 次) | 只读，未改 guest 行为 |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-118 只读探针：`[guard]`(0x596318/0x58A1F0/0x590B10，每 30 次，含 ra/out/ret) | 只读，未改 guest 行为 |
 | `ps2xRuntime/src/lib/ps2_memory.cpp` | C-151：`0x1000B400`（IPU 通道）补 DMA 完成语义——链模式按 tag qwc 累加，完成时推进 MADR、清 STR、置 D_STAT bit4；`PS2X_IPUDMA=1` 门控（默认关）+ `[ipudma]` 日志。不改 guest 记账字段 | 已验证（bsC 前进并回绕、bs10 回落、OP 播放） |
+| `ps2xRecomp/src/lib/ps2_recompiler.cpp`、`include/ps2recomp/types.h`、`src/lib/config_manager.cpp` | 方案 A（C-157）：`[general] auto_entry_scan`（默认开）。在 `discoverAdditionalEntryPoints()` 内扫描非代码区 4 字节字，识别“连续 ≥3 个指向已解码指令”的指针表并注入 `guestFallbackEntryAddresses`；复用现有内部入口切片/独立入口合成路径。日志 `[auto-entry] scanned=… accepted=…`。未新增 `ElfParser` 访问器：`Section.data` 已暴露原始字节 | 已改，待验证（2026-12-10） |
 
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 

@@ -64,6 +64,7 @@ namespace ps2recomp
             config.patchSyscalls = toml::find_or<bool>(general, "patch_syscalls", config.patchSyscalls);
             config.patchCop0 = toml::find_or<bool>(general, "patch_cop0", config.patchCop0);
             config.patchCache = toml::find_or<bool>(general, "patch_cache", config.patchCache);
+            config.autoEntryScan = toml::find_or<bool>(general, "auto_entry_scan", config.autoEntryScan);
 
             if (general.contains("stubs") && general.at("stubs").is_array())
             {

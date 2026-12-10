@@ -47,6 +47,9 @@ echo "[recompile] 生成 $TAG ..."
 for h in "${HEADERS[@]}"; do
     cp "$OUT/$(basename "$h")" "$h"
 done
+# 函数注册表是构建输入（CMake 只编译 src/runner 下这份，产物里的同名文件被排除）。
+# 漏拷贝会继续用上一版函数表：新增入口在产物里存在、运行时仍报 missing-target。
+cp "$OUT/register_functions.cpp" "$ROOT/work/ps2x/ps2xRuntime/src/runner/register_functions.cpp"
 
 {
     echo "tag=$TAG"

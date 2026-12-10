@@ -823,6 +823,143 @@ namespace ps2recomp
 
             return addedCount;
         }
+
+        constexpr size_t kAutoEntryMinRunLength = 3u;
+
+        std::unordered_set<uint32_t> collectDecodedInstructionAddresses(
+            const std::unordered_map<uint32_t, std::vector<Instruction>> &decodedFunctions)
+        {
+            size_t instructionCount = 0u;
+            for (const auto &[start, instructions] : decodedFunctions)
+            {
+                instructionCount += instructions.size();
+            }
+
+            std::unordered_set<uint32_t> addresses;
+            addresses.reserve(instructionCount);
+            for (const auto &[start, instructions] : decodedFunctions)
+            {
+                for (const auto &instruction : instructions)
+                {
+                    addresses.insert(instruction.address);
+                }
+            }
+            return addresses;
+        }
+
+        // 扫描静态数据表里的函数指针。该 ELF 只有一个 RWE 段（main，0x100000-0x7CFE00），
+        // 没有独立的 .text/.data 段，因此用“是否属于已解码指令地址”精确区分代码/数据。
+        // 候选=4 字节对齐、值在文本区间内、且命中已解码指令地址集合。
+        // 仅接受连续 >=3 个候选构成的指针表，避免把普通数据字误判为入口。
+        // 只接受已解码目标：未解码的“独立入口”需要限定函数边界，留作后续方案。
+        std::unordered_set<uint32_t> scanDataPointerTableEntries(
+            const std::unordered_map<uint32_t, std::vector<Instruction>> &decodedFunctions,
+            const std::vector<Section> &sections,
+            uint32_t &textBeginOut,
+            uint32_t &textEndOut,
+            size_t &scannedWordsOut)
+        {
+            scannedWordsOut = 0u;
+            textBeginOut = 0u;
+            textEndOut = 0u;
+            std::unordered_set<uint32_t> accepted;
+
+            const std::unordered_set<uint32_t> decodedAddresses =
+                collectDecodedInstructionAddresses(decodedFunctions);
+
+            uint32_t textBegin = std::numeric_limits<uint32_t>::max();
+            uint32_t textEnd = 0u;
+            for (const auto &section : sections)
+            {
+                if (!section.isCode || section.size == 0u)
+                {
+                    continue;
+                }
+                textBegin = std::min(textBegin, section.address);
+                const uint64_t sectionEnd = static_cast<uint64_t>(section.address) + section.size;
+                textEnd = std::max(textEnd, static_cast<uint32_t>(
+                                                std::min<uint64_t>(sectionEnd, 0xFFFFFFFFull)));
+            }
+            if (textEnd <= textBegin)
+            {
+                return accepted;
+            }
+
+            textBeginOut = textBegin;
+            textEndOut = textEnd;
+            const uint32_t alignedTextBegin = (textBegin + 3u) & ~3u;
+
+            for (const auto &section : sections)
+            {
+                if (!section.data || section.size < 4u)
+                {
+                    continue;
+                }
+
+                const uint64_t sectionEnd64 = static_cast<uint64_t>(section.address) + section.size;
+                const uint32_t scanBegin = std::max(alignedTextBegin, (section.address + 3u) & ~3u);
+                const uint64_t scanEnd64 = std::min<uint64_t>(textEnd, sectionEnd64);
+                if (scanEnd64 <= scanBegin)
+                {
+                    continue;
+                }
+                const uint32_t scanEnd = static_cast<uint32_t>(scanEnd64);
+
+                std::vector<uint32_t> runTargets;
+                size_t runLength = 0u;
+                auto flushRun = [&]()
+                {
+                    if (runLength >= kAutoEntryMinRunLength)
+                    {
+                        accepted.insert(runTargets.begin(), runTargets.end());
+                    }
+                    runTargets.clear();
+                    runLength = 0u;
+                };
+
+                for (uint32_t address = scanBegin; address + 4u <= scanEnd; address += 4u)
+                {
+                    if ((address & 3u) != 0u)
+                    {
+                        continue;
+                    }
+
+                    const uint32_t sectionOffset = address - section.address;
+                    if (sectionOffset > section.size || section.size - sectionOffset < 4u)
+                    {
+                        break;
+                    }
+
+                    // 已解码指令地址是代码，不是数据表。
+                    if (decodedAddresses.contains(address))
+                    {
+                        flushRun();
+                        continue;
+                    }
+
+                    ++scannedWordsOut;
+
+                    uint32_t value = 0u;
+                    std::memcpy(&value, section.data + sectionOffset, sizeof(value));
+
+                    const bool candidate = (value & 3u) == 0u && value >= textBegin &&
+                                           value < textEnd && decodedAddresses.contains(value);
+
+                    if (candidate)
+                    {
+                        ++runLength;
+                        runTargets.push_back(value);
+                    }
+                    else
+                    {
+                        flushRun();
+                    }
+                }
+                flushRun();
+            }
+
+            return accepted;
+        }
     }
 
     PS2Recompiler::PS2Recompiler(const std::string &configPath)
@@ -1911,6 +2048,25 @@ namespace ps2recomp
             {
                 guestFallbackEntryAddresses.insert(address);
             }
+        }
+
+        if (m_config.autoEntryScan && m_elfParser && m_decoder)
+        {
+            uint32_t textBegin = 0u;
+            uint32_t textEnd = 0u;
+            size_t scannedWords = 0u;
+            const std::unordered_set<uint32_t> autoEntries = scanDataPointerTableEntries(
+                m_decodedFunctions, m_sections, textBegin, textEnd, scannedWords);
+            if (!autoEntries.empty())
+            {
+                guestFallbackEntryAddresses.insert(autoEntries.begin(), autoEntries.end());
+            }
+
+            std::ostringstream msg;
+            msg << "[auto-entry] scanned=" << scannedWords
+                << " accepted=" << autoEntries.size()
+                << " text=0x" << std::hex << textBegin << "-0x" << textEnd;
+            m_reporter.progress(msg.str());
         }
 
         // Prefer the existing wrapper when a configured entry lies inside a

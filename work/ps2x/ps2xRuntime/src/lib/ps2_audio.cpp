@@ -234,8 +234,6 @@ namespace
         // 置位后回调立即静音并丢弃未播出的 PCM（视频被跳过/流被重置时用）。
         std::atomic<bool> stop{false};
         std::atomic<uint64_t> underruns{0u};
-        // 真正从环形缓冲取走并交给输出的 PCM 字节（单调递增），供 HLE 消费补账读取。
-        std::atomic<uint64_t> playedPcmBytes{0u};
         uint64_t decodedFrames = 0u;
         uint64_t droppedSamples = 0u;
         uint64_t fedBytes = 0u;
@@ -389,9 +387,6 @@ namespace
             if (first < avail)
                 std::memcpy(out + first, s->ring.data(), (avail - first) * sizeof(int16_t));
             s->readPos.store(read + avail, std::memory_order_release);
-            // 只累计真正交给输出的部分；回调补零（underrun）不算播放。
-            s->playedPcmBytes.fetch_add(static_cast<uint64_t>(avail) * sizeof(int16_t),
-                                        std::memory_order_relaxed);
         }
         if (avail < need)
         {
@@ -1295,11 +1290,6 @@ void PS2AudioBackend::resetMovieAdx()
     m.decoder.reset();
 }
 
-uint64_t PS2AudioBackend::moviePlayedPcmBytes() const
-{
-    return m_impl ? m_impl->movie.playedPcmBytes.load(std::memory_order_relaxed) : 0u;
-}
-
 void PS2AudioBackend::feedMovieAdx(uint8_t streamId, const uint8_t *data, size_t size)
 {
     if (!data || size == 0u)
@@ -1602,11 +1592,6 @@ namespace ps2x
         {
             if (g_audioBackendInstance)
                 g_audioBackendInstance->resetMovieAdx();
-        }
-
-        uint64_t playedPcmBytes()
-        {
-            return g_audioBackendInstance ? g_audioBackendInstance->moviePlayedPcmBytes() : 0u;
         }
 
     }

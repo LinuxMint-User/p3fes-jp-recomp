@@ -2708,6 +2708,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t w4 = objOk ? FAST_READ32(a0 + 4u) : 0u;
             const uint32_t w34 = objOk ? FAST_READ32(a0 + 0x34u) : 0u;
             const uint32_t b15 = objOk ? FAST_READ8(a0 + 0x15u) : 0u;
+            // C-128：0x559100 只有在 [s1+1]==2 时才调 0x558F20（真正的读步骤）。
+            const uint32_t b1 = objOk ? FAST_READ8(a0 + 1u) : 0u;
+            const uint32_t gB0 = FAST_READ32(0x7A23B0u);
+            const uint32_t gB4 = FAST_READ32(0x7A23B4u);
+            const uint32_t gAC = FAST_READ32(0x7A23ACu);
             RUNTIME_LOG("[rpump] pc=0x" << std::hex << pc
                                         << " n=" << std::dec << n
                                         << " a0=0x" << std::hex << a0
@@ -2721,6 +2726,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                         << " w4=0x" << w4
                                         << " w34=0x" << w34
                                         << " b15=0x" << b15
+                                        << " b1=0x" << b1
+                                        << " gB0=0x" << gB0
+                                        << " gB4=0x" << gB4
+                                        << " gAC=0x" << gAC
                                         << " ra=0x" << ra
                                         << " ret=0x" << getRegU32(ctx, 2)
                                         << std::dec << std::endl);

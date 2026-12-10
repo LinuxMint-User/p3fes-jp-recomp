@@ -2702,6 +2702,12 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t gBC = FAST_READ32(0x7A23BCu);
             const uint32_t gE8 = FAST_READ32(0x7A23E8u);
             const uint32_t gEC = FAST_READ32(0x7A23ECu);
+            // C-127：读线程状态机 s1=0x7a2370 的状态字节与驱动字段。
+            const bool objOk = (a0 >= 0x100000u && a0 < 0x2000000u);
+            const uint32_t s2b = objOk ? FAST_READ8(a0 + 2u) : 0u;
+            const uint32_t w4 = objOk ? FAST_READ32(a0 + 4u) : 0u;
+            const uint32_t w34 = objOk ? FAST_READ32(a0 + 0x34u) : 0u;
+            const uint32_t b15 = objOk ? FAST_READ8(a0 + 0x15u) : 0u;
             RUNTIME_LOG("[rpump] pc=0x" << std::hex << pc
                                         << " n=" << std::dec << n
                                         << " a0=0x" << std::hex << a0
@@ -2711,6 +2717,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                         << " gBC=0x" << gBC
                                         << " gE8=0x" << gE8
                                         << " gEC=0x" << gEC
+                                        << " st=0x" << s2b
+                                        << " w4=0x" << w4
+                                        << " w34=0x" << w34
+                                        << " b15=0x" << b15
                                         << " ra=0x" << ra
                                         << " ret=0x" << getRegU32(ctx, 2)
                                         << std::dec << std::endl);

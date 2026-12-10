@@ -3527,6 +3527,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // TODO(remove)：start 链排查完毕（C-115 判死）后删除。
         // start 阶段入口 0x580958（→0x58C968 循环 8 项 0x7B6234 表 → 0x597DE8）。
         // 0x5806B8 内 0x580754 判 [0x7B4A08]-1，非 0 就跳过 0x5807E8；该全局只有清零/自减，
         // 没有置 1，所以 start 阶段从未被调用。这里只读记录入口与 0x7B4A08 当前值。
@@ -3552,6 +3553,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // TODO(remove)：start 链排查完毕（C-115 判死）后删除。
         // 通道 start 步骤与门控：分发索引 = a1*4，a1=4（索引 0x10）由 0x597EA4 发出。
         // 0x597DE8 内部 0x597DFC 先调 0x58CC60，返回 0 才继续到 start，否则按
         // 0xFF000131 错误跳过。这里只读记录两步的入口参数与返回值。

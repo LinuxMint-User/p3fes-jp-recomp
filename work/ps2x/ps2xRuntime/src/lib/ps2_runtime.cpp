@@ -1640,6 +1640,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                         << std::endl);
         }
     }
+    // TODO(remove)：start 链排查完毕（C-115 判死）后删除。
     // [startmiss] 0x7B4A08 计数器的两个消费入口是 0x5806F0（非 0 则清零并调 0x580368）
     // 与 0x580720（自减后判 start），二者都不在注册入口表里。任何跳转/调用落到这两个
     // 地址都会在这里留痕——若出现，说明调用在、入口缺失（层 1）；若从不出现，说明没人调。
@@ -1657,6 +1658,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                         << std::dec << std::endl);
         }
     }
+    // TODO(remove)：start 链排查完毕（C-115 判死）后删除。
     // [mvch0] 分发器 0x59C750 的调用方：方法索引由 s3 决定（本轮只见 0x8/0xC，
     // 从未 0x10）。记录调用点 ra 与入参，定位“谁应该请求 start 槽”。
     if (targetPc == 0x59C750u)

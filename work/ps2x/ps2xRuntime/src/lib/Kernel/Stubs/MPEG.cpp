@@ -7753,13 +7753,19 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (nb < 30u && mpegAddr > 0x1150u && mpegAddr < 0x02000000u)
             {
                 const uint32_t core = mpegAddr - 0x1150u;
+                const uint32_t bs = mpegAddr + 0x48u;
                 RUNTIME_LOG("[ringbase] n=" << std::dec << nb
                             << " core=0x" << std::hex << core
                             << " c1128=" << FAST_READ32(core + 0x1128u)
                             << " c112C=" << FAST_READ32(core + 0x112Cu)
                             << " c1130=" << FAST_READ32(core + 0x1130u)
                             << " c1134=" << FAST_READ32(core + 0x1134u)
-                            << " m1128+0C=" << FAST_READ32(mpegAddr + 0x1134u)
+                            << " bs0=" << FAST_READ32(bs)
+                            << " bs8=" << FAST_READ32(bs + 0x8u)
+                            << " bsC=" << FAST_READ32(bs + 0xCu)
+                            << " bs10=" << FAST_READ32(bs + 0x10u)
+                            << " bs14=" << FAST_READ32(bs + 0x14u)
+                            << " bs18=" << FAST_READ32(bs + 0x18u)
                             << " mpeg0=" << FAST_READ32(mpegAddr)
                             << " mpeg8=" << FAST_READ32(mpegAddr + 0x8u)
                             << std::dec << std::endl);

@@ -7223,6 +7223,21 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         if (uint8_t *p = getMemPtr(rdram, addr))
             *reinterpret_cast<uint32_t *>(p) = value;
     }
+    // C-135 [EXPERIMENT] PS2X_MOVIE_QALIGN：宿主解码不经过 guest 读环，guest 的
+    // 输入队列计数（[mp+0x1128+0xC]）会跌破 3，就绪判定 func_596318 恒 0，
+    // 影片播放器停止步进（C-132/C-133）。开启后在每次 HLE 出帧时把该计数托底到 3，
+    // 流结束时置 EOF 标志 [mp+0x1128+0x20]=1，与 guest 自己的结束路径一致。
+    // 默认 0（关闭），仅用于 A/B 验证；确认有效后需重新评估是否保留。
+    static bool movieQueueAlignEnabled()
+    {
+        static const bool s_enabled = []()
+        {
+            const char *v = std::getenv("PS2X_MOVIE_QALIGN");
+            return v != nullptr && v[0] != '\0' && v[0] != '0';
+        }();
+        return s_enabled;
+    }
+
     static void mpegGuestWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
     {
         if (uint8_t *p = getMemPtr(rdram, addr))
@@ -7836,6 +7851,23 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 // 影片播放中：把 guest 的“影片模式”总开关置 1（guest 0x586850 读
                 // [0x7B4A20]）。播完由结束闩锁路径置 0，主循环才能退出影片模式。
                 mpegGuestWrite32(rdram, 0x7B4A20u, 1u);
+                // C-135 [EXPERIMENT] 队列记账对齐（PS2X_MOVIE_QALIGN=1 才生效）。
+                if (movieQueueAlignEnabled())
+                {
+                    const uint32_t qp = mpegAddr + 0x1128u;
+                    if (uint8_t *qcPtr = getMemPtr(rdram, qp + 0xCu))
+                    {
+                        const uint32_t qc = *reinterpret_cast<uint32_t *>(qcPtr);
+                        if (qc < 3u)
+                        {
+                            *reinterpret_cast<uint32_t *>(qcPtr) = 3u;
+                        }
+                    }
+                    if (playback.streamEnded && playback.decodedFrames.empty())
+                    {
+                        mpegGuestWrite32(rdram, qp + 0x20u, 1u);
+                    }
+                }
                 // 最后一帧交付完且流已结束：补发 guest 的“一帧解完”回调并置结束闩锁，
                 // 否则影片循环不会退出（docs §20.41）。
                 if (playback.streamEnded && playback.decodedFrames.empty() && !playback.endLatchSignaled)

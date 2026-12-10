@@ -2621,6 +2621,37 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             sub_002E4250_0x2e4250(rdram, ctx, runtime);
         }
 
+        // [guard] C-118：0x590408 到 0x590634 的守卫实际结果。
+        //   0x596318 = 0x590460 的条件；0x58A1F0 = 0x5904D0 的条件（a2 是输出指针，取 [a2]）；
+        //   0x590B10 = 0x590560 的“无包”分支（它开始被调 = 守卫翻转）。
+        void movieGuardProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            const uint32_t a2 = getRegU32(ctx, 6);
+            const uint32_t ra = getRegU32(ctx, 31);
+            switch (pc)
+            {
+            case 0x596318u: sub_00596318_0x596318(rdram, ctx, runtime); break;
+            case 0x58A1F0u: sub_0058A1F0_0x58a1f0(rdram, ctx, runtime); break;
+            case 0x590B10u: sub_00590B10_0x590b10(rdram, ctx, runtime); break;
+            default: return;
+            }
+            static std::atomic<uint32_t> s_n[3];
+            const int idx = (pc == 0x596318u) ? 0 : (pc == 0x58A1F0u) ? 1 : 2;
+            const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
+            if ((n % 30u) != 0u)
+            {
+                return;
+            }
+            const uint32_t out = (pc == 0x58A1F0u && a2 >= 0x100000u && a2 < 0x2000000u) ? FAST_READ32(a2) : 0u;
+            RUNTIME_LOG("[guard] pc=0x" << std::hex << pc
+                                        << " n=" << std::dec << n
+                                        << " ra=0x" << std::hex << ra
+                                        << " out=0x" << out
+                                        << " ret=0x" << getRegU32(ctx, 2)
+                                        << std::dec << std::endl);
+        }
+
         // [disp] 显示步闸门探针：0x593558 每帧是否被调用、它找对象/a3、以及
         // 0x57C040→0x57C098（按 a3 扫描全局对象表）和 0x579998（state==2 时返回 0）的入参/返回。
         void movieDisplayGateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -4520,6 +4551,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x539460u, &movieFrameStageProbeHook) &&
                                        runtime->replaceFunction(0x539978u, &movieFrameStageProbeHook) &&
                                        runtime->replaceFunction(0x5921A8u, &movieStepGateProbeHook) &&
+                                       runtime->replaceFunction(0x596318u, &movieGuardProbeHook) &&
+                                       runtime->replaceFunction(0x58A1F0u, &movieGuardProbeHook) &&
+                                       runtime->replaceFunction(0x590B10u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x538F48u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x538F60u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x539760u, &movieState2ProbeHook) &&

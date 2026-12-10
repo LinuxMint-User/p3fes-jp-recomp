@@ -1372,16 +1372,15 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                 }
                 if (regTot == 2000u)
                 {
-                    std::ostringstream oss;
                     for (uint32_t i = 0u; i < 64u; ++i)
                     {
                         const uint32_t c = s_regCnt[i].load(std::memory_order_relaxed);
                         if (c != 0u)
                         {
-                            oss << " 0x" << std::hex << (i << 2) << "=" << std::dec << c;
+                            RUNTIME_LOG("[ipureg-sum] off=0x" << std::hex << (i << 2)
+                                                              << " n=" << std::dec << c << std::endl);
                         }
                     }
-                    RUNTIME_LOG("[ipureg-sum]" << oss.str() << std::endl);
                 }
             }
         }

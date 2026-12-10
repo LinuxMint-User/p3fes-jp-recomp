@@ -2634,10 +2634,11 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             case 0x596318u: sub_00596318_0x596318(rdram, ctx, runtime); break;
             case 0x58A1F0u: sub_0058A1F0_0x58a1f0(rdram, ctx, runtime); break;
             case 0x590B10u: sub_00590B10_0x590b10(rdram, ctx, runtime); break;
+            case 0x590728u: sub_00590728_0x590728(rdram, ctx, runtime); break; // 0x590500 s1==0x80 早退分支
             default: return;
             }
-            static std::atomic<uint32_t> s_n[3];
-            const int idx = (pc == 0x596318u) ? 0 : (pc == 0x58A1F0u) ? 1 : 2;
+            static std::atomic<uint32_t> s_n[4];
+            const int idx = (pc == 0x596318u) ? 0 : (pc == 0x58A1F0u) ? 1 : (pc == 0x590B10u) ? 2 : 3;
             const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
             if ((n % 30u) != 0u)
             {
@@ -4554,6 +4555,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x596318u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x58A1F0u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x590B10u, &movieGuardProbeHook) &&
+                                       runtime->replaceFunction(0x590728u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x538F48u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x538F60u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x539760u, &movieState2ProbeHook) &&

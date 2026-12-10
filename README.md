@@ -10,10 +10,11 @@
 
 ## 现状
 
-- legacy 线已能：启动 → 标题 → 进入 OP；当前开发分支尚未回归。
-- 卡在：OP 约 4 帧后冻结。最新结论与归因进度见 [`docs/STATUS.md`](docs/STATUS.md)、[`docs/DECISIONS.md`](docs/DECISIONS.md)。
-- 未验证：3D、战斗、存档流程、PS Vita。
+- 已打通：启动 → 标题 → OP 完整播放 → 新游戏 → 3D 界面（画面损坏）。
+- 当前卡点：2D 对话显示第一句后语音/动画无限循环；3D 画面损坏待单独归因。
+- 未验证：战斗、存档流程、PS Vita。
 - 平台：桌面 `gl33` 仅用于调试；正式发布平台为 PSV（`es2`/PVR 后端）。
+- 最新结论与归因进度见 [`docs/STATUS.md`](docs/STATUS.md)、[`docs/DECISIONS.md`](docs/DECISIONS.md)。
 
 ## 项目历史
 
@@ -21,6 +22,7 @@
 - 2026-11-15 ～ 12-07：路线 B 开发到可过启动、标题并播放 OP，最后停在 OP 约 4 帧冻结。
 - 2026-12-08：冻结旧线为 `legacy/route-b`，打标签 `archive/2026-12-08`。
 - 2026-12-09：在清理后的 `main` 上重启，目标是把转译边界与运行时职责重新划清。
+- 2026-12-10：OP 完整播放；补数据段函数指针表入口后，新游戏可进入 3D 界面（画面损坏），2D 对话首句循环。
 - 细节见 [`docs/legacy/`](docs/legacy/README.md) 与 [`docs/DECISIONS.md`](docs/DECISIONS.md)。
 
 ## 发行形态（计划）
@@ -75,7 +77,7 @@ bash tools/build.sh gl33
 bash tools/run.sh gl33 --env
 ```
 
-本地归档在 `work/recomp/out/2026-12-08_2210/`（只读、**不入库**）；新克隆没有转译产物，必须先执行第 1 步。
+本地归档在 `work/recomp/out/2026-12-10_2137/`（auto-only，只读、**不入库**），`work/recomp/output` 指向它；新克隆没有转译产物，必须先执行第 1 步。
 
 ## 目录
 

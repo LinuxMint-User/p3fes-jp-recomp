@@ -2682,9 +2682,12 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             // C-130：发起者的两个上层函数（demux/影片侧）。
             case 0x55ADD0u: sub_0055ADD0_0x55add0(rdram, ctx, runtime); break;
             case 0x55C9A8u: sub_0055C9A8_0x55c9a8(rdram, ctx, runtime); break;
+            // C-130 追加：guest 输入队列的加减点（解析 +[p+0x04]、出图 -1）。
+            case 0x5960E8u: sub_005960E8_0x5960e8(rdram, ctx, runtime); break;
+            case 0x596300u: sub_00596300_0x596300(rdram, ctx, runtime); break;
             default: return;
             }
-            static std::atomic<uint32_t> s_n[14];
+            static std::atomic<uint32_t> s_n[16];
             const int idx = (pc == 0x58D090u) ? 0
                           : (pc == 0x58D248u) ? 1
                           : (pc == 0x58D2B0u) ? 2
@@ -2697,7 +2700,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                           : (pc == 0x558BE8u) ? 9
                           : (pc == 0x558658u) ? 10
                           : (pc == 0x55ADD0u) ? 11
-                          : (pc == 0x55C9A8u) ? 12 : 13;
+                          : (pc == 0x55C9A8u) ? 12
+                          : (pc == 0x5960E8u) ? 13
+                          : (pc == 0x596300u) ? 14 : 15;
             const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
             const uint32_t step = (pc == 0x559588u) ? 10u : 20u; // C-126：0x559588 按 a0 看各脚本 id 的返回
             if ((n % step) != 0u)
@@ -4660,6 +4665,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x558658u, &movieReadPumpProbeHook) &&
                                        runtime->replaceFunction(0x55ADD0u, &movieReadPumpProbeHook) &&
                                        runtime->replaceFunction(0x55C9A8u, &movieReadPumpProbeHook) &&
+                                       runtime->replaceFunction(0x5960E8u, &movieReadPumpProbeHook) &&
+                                       runtime->replaceFunction(0x596300u, &movieReadPumpProbeHook) &&
                                        runtime->replaceFunction(0x538F48u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x538F60u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x539760u, &movieState2ProbeHook) &&

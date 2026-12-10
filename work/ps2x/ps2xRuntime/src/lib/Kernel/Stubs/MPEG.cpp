@@ -2653,6 +2653,49 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                         << std::dec << std::endl);
         }
 
+        // [rpump] C-121：影片读泵各阶段返回（每 20 次打印），判停发 CD 读的分叉：
+        //   0x58D090 泵入口（返回 0/1）、0x58D248 领流槽、0x58D2B0、0x58DF78、0x58E178 上层闸门、
+        //   0x589CF0 事件等待、0x58CA40。
+        void movieReadPumpProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            const uint32_t a0 = getRegU32(ctx, 4);
+            const uint32_t a1 = getRegU32(ctx, 5);
+            const uint32_t ra = getRegU32(ctx, 31);
+            switch (pc)
+            {
+            case 0x58D090u: sub_0058D090_0x58d090(rdram, ctx, runtime); break;
+            case 0x58D248u: sub_0058D248_0x58d248(rdram, ctx, runtime); break;
+            case 0x58D2B0u: sub_0058D2B0_0x58d2b0(rdram, ctx, runtime); break;
+            case 0x58DF78u: sub_0058DF78_0x58df78(rdram, ctx, runtime); break;
+            case 0x58E178u: sub_0058E178_0x58e178(rdram, ctx, runtime); break;
+            case 0x589CF0u: sub_00589CF0_0x589cf0(rdram, ctx, runtime); break;
+            case 0x58CA40u: sub_0058CA40_0x58ca40(rdram, ctx, runtime); break;
+            default: return;
+            }
+            static std::atomic<uint32_t> s_n[7];
+            const int idx = (pc == 0x58D090u) ? 0
+                          : (pc == 0x58D248u) ? 1
+                          : (pc == 0x58D2B0u) ? 2
+                          : (pc == 0x58DF78u) ? 3
+                          : (pc == 0x58E178u) ? 4
+                          : (pc == 0x589CF0u) ? 5 : 6;
+            const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
+            if ((n % 20u) != 0u)
+            {
+                return;
+            }
+            const uint32_t fA24 = (a0 >= 0x100000u && a0 < 0x2000000u) ? FAST_READ32(a0 + 0xA24u) : 0u;
+            RUNTIME_LOG("[rpump] pc=0x" << std::hex << pc
+                                        << " n=" << std::dec << n
+                                        << " a0=0x" << std::hex << a0
+                                        << " a1=0x" << a1
+                                        << " fA24=0x" << fA24
+                                        << " ra=0x" << ra
+                                        << " ret=0x" << getRegU32(ctx, 2)
+                                        << std::dec << std::endl);
+        }
+
         // [disp] 显示步闸门探针：0x593558 每帧是否被调用、它找对象/a3、以及
         // 0x57C040→0x57C098（按 a3 扫描全局对象表）和 0x579998（state==2 时返回 0）的入参/返回。
         void movieDisplayGateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -4556,6 +4599,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x58A1F0u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x590B10u, &movieGuardProbeHook) &&
                                        runtime->replaceFunction(0x590728u, &movieGuardProbeHook) &&
+                                       runtime->replaceFunction(0x58D090u, &movieReadPumpProbeHook) &&
+                                       runtime->replaceFunction(0x58D248u, &movieReadPumpProbeHook) &&
+                                       runtime->replaceFunction(0x58D2B0u, &movieReadPumpProbeHook) &&
+                                       runtime->replaceFunction(0x58DF78u, &movieReadPumpProbeHook) &&
+                                       runtime->replaceFunction(0x58E178u, &movieReadPumpProbeHook) &&
+                                       runtime->replaceFunction(0x589CF0u, &movieReadPumpProbeHook) &&
+                                       runtime->replaceFunction(0x58CA40u, &movieReadPumpProbeHook) &&
                                        runtime->replaceFunction(0x538F48u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x538F60u, &movieStreamStateWriteProbeHook) &&
                                        runtime->replaceFunction(0x539760u, &movieState2ProbeHook) &&

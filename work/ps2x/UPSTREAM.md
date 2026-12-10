@@ -20,7 +20,7 @@
 | `ps2xRecomp/src/lib/ps2_recompiler.cpp` | 入口/数据区处理修复 | 未验证（尚未与上游 diff 对照） |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | HLE 行为改动（PCM_DRAIN、ring patch / audio-from-ring 等）+ 调试探针（全部由 `PS2X_*` 环境变量门控，默认关）；`PS2X_MOVIE_TIME_MODE_FORCE` 临时补丁已删；C-097/C-113 相关探针已于 2026-12-10 清理删除 | 行为改动未逐条对照上游；探针/实验为调试用 |
 | `ps2xRuntime/include/runtime/ps2_audio.h`、`src/lib/ps2_audio.cpp` | C-097：影片 ADX 实际播放 PCM 字节计数（已随探针清理删除） | 已删除（2026-12-10） |
-| `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-105~C-109 只读探针：`[slotfeed]`、`[startstep]`、`[startgate]`、`[startstage]`；C-113 代消费（`movieRequestObjProbeHook` + `[startconsume]`） | 已删除（2026-12-10，C-115 判死后） |
+| `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-105~C-109 只读探针：`[slotfeed]`、`[startstep]`、`[startgate]`、`[startstage]`；C-113 代消费（`movieRequestObjProbeHook` + `[startconsume]`） | 已删除（2026-12-10，C-115 判死后；OP 回归通过） |
 | `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-105~C-112 只读探针：`[mvch]`/`[mvch0]`(0x59C750/0x59C7EC)、`[startmiss]`(0x5806F0/0x580720) | 只读，日志型；未改 guest 行为 |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-116 只读探针：`[stage]`(0x539460) 追加 `drv/drvVt/drvM24/g789028`（`PS2X_STREAM_PROBE` 门控） | 只读，未改 guest 行为 |
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp` | C-117 只读探针：`[out]`(0x5395B0 计数/ra/f98)、`[stage]` 加 ra、`[mgate]`(0x5921A8 计数/返回值)；`[out]/[stage]/[stepent]` 限流改为固定间隔 | 只读，未改 guest 行为 |

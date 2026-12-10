@@ -2654,11 +2654,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }();
             if (s_qalign && a0 >= 0x100000u && a0 < 0x2000000u)
             {
-                if (pc == 0x58A1F0u)
-                {
-                    FAST_WRITE32(a0 + 0xAD0u, 1u);
-                }
-                else if (pc == 0x596318u)
+                // C-141：置 0xAD0=1 会让 0x590408 走 0x590548→0x590550→出口（跳过步进块），
+                // 与 C-139 的预期相反，已撤回；包槽不再由宿主写。
+                if (pc == 0x596318u)
                 {
                     const uint32_t inner = FAST_READ32(a0 + 0x1FC0u);
                     if (inner >= 0x100000u && inner < 0x2000000u)
@@ -2836,6 +2834,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             // C-118：0x590408 入块前的守卫字段快照（在 switch 之前读，保证是入口值）。
             // s3=[obj+0x1FB8+8]；v78/v170 是 0x5904A8/0x5904B0 两条守卫比较的字段。
             const uint32_t ra590408 = (pc == 0x590408u) ? getRegU32(ctx, 31) : 0u;
+            // C-141：步进块的进入条件靠 s1（bit1 置、bit2/3/6 清）与 s7，入口快照。
+            const uint32_t s1e = (pc == 0x590408u) ? getRegU32(ctx, 17) : 0u;
+            const uint32_t s6e = (pc == 0x590408u) ? getRegU32(ctx, 22) : 0u;
+            const uint32_t s7e = (pc == 0x590408u) ? getRegU32(ctx, 23) : 0u;
             uint32_t s3 = 0u, s3v78 = 0u, s3v170 = 0u;
             if (pc == 0x590408u && a0 >= 0x100000u && a0 < 0x2000000u)
             {
@@ -2854,7 +2856,22 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             case 0x579998u: sub_00579998_0x579998(rdram, ctx, runtime); break;
             case 0x58FC58u: sub_0058FC58_0x58fc58(rdram, ctx, runtime); break;
             case 0x590408u: sub_00590408_0x590408(rdram, ctx, runtime); break;
+            // C-141：步进块唯一可达入口是协程 resume 点 0x59063c，单独计数。
+            case 0x59063Cu: sub_00590408_0x590408(rdram, ctx, runtime); break;
             default: return;
+            }
+            if (pc == 0x59063Cu)
+            {
+                static std::atomic<uint32_t> s_resumeN{0u};
+                const uint32_t rn = s_resumeN.fetch_add(1u, std::memory_order_relaxed);
+                if (rn < 40u || (rn % 20u) == 0u)
+                {
+                    RUNTIME_LOG("[resume59063c] n=" << std::dec << rn
+                                                    << " ra=0x" << std::hex << getRegU32(ctx, 31)
+                                                    << " sp=0x" << getRegU32(ctx, 29)
+                                                    << " ret=0x" << getRegU32(ctx, 2)
+                                                    << std::dec << std::endl);
+                }
             }
             if (pc == 0x590408u)
             {
@@ -4765,6 +4782,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x579998u, &movieDisplayGateProbeHook) &&
                                        runtime->replaceFunction(0x58FC58u, &movieDisplayGateProbeHook) &&
                                        runtime->replaceFunction(0x590408u, &movieDisplayGateProbeHook) &&
+                                       runtime->replaceFunction(0x59063Cu, &movieDisplayGateProbeHook) &&
                                        runtime->replaceFunction(0x593D40u, &moviePresentProbeHook) &&
                                        runtime->replaceFunction(0x594738u, &moviePresentProbeHook) &&
                                        runtime->replaceFunction(0x593E00u, &moviePresentProbeHook) &&

@@ -138,6 +138,42 @@ namespace ps2_stubs
         (void)arg5;
         (void)arg6;
 
+        // [sdc] 影片音频是否真的走 libsd（C-088）：每 2 秒打印一次命令直方图。
+        // 若 OP 期间没有 BlockTrans/BlockTransStatus，说明提交环没人向音频服务要进度。
+        if (std::getenv("PS2X_AUDIO_PROBE") != nullptr)
+        {
+            static std::mutex s_cmdMutex;
+            static std::map<uint32_t, uint64_t> s_cmdCounts;
+            static int64_t s_cmdLastNs = 0;
+            const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count();
+            std::lock_guard<std::mutex> cmdLock(s_cmdMutex);
+            ++s_cmdCounts[cmd];
+            if (s_cmdLastNs == 0)
+            {
+                s_cmdLastNs = nowNs;
+            }
+            else if (nowNs - s_cmdLastNs >= 2000000000LL)
+            {
+                s_cmdLastNs = nowNs;
+                uint64_t total = 0u;
+                for (const auto &entry : s_cmdCounts)
+                {
+                    total += entry.second;
+                }
+                std::fprintf(stderr, "[sdc] n=%llu distinct=%zu\n",
+                             (unsigned long long)total, s_cmdCounts.size());
+                for (const auto &entry : s_cmdCounts)
+                {
+                    std::fprintf(stderr, "[sdc] cmd=%04x x=%llu\n", entry.first,
+                                 (unsigned long long)entry.second);
+                }
+                std::fflush(stderr);
+                s_cmdCounts.clear();
+            }
+        }
+
         // [sdr:90f0] 探针：0x90F0 是 libsdr 的通用命令块（64 字节）。
         // 记录 调用点(ra) + 前 8 个字 + 次数，每 2 秒打印一次；
         // 任何参数落在 EE 主存范围时，把该地址前 16 字节也 dump 出来，

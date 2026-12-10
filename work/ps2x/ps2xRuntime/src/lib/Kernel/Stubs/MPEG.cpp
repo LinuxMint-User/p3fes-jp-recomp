@@ -122,6 +122,33 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             return s_enabled;
         }
 
+        // [实验] C-090：位置时钟因果验证，默认关。
+        // 打开后把 5495A0 产出的位置 out1 按墙钟推进（44100 样本/秒），
+        // 只用于验证“位置卡住是否就是 OP 冻结主因”；出结论后移除或重评。
+        bool movieClockExperimentEnabled()
+        {
+            static const bool s_enabled = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_CLOCK_EXP");
+                return value != nullptr && value[0] == '1' && value[1] == '\0';
+            }();
+            return s_enabled;
+        }
+
+        // [实验] C-097：HLE 消费补账，默认关。
+        // 宿主接管影片 ADX 播放后，guest 音频环的消费侧不再前进（写侧停在 0x4000）。
+        // 打开后，在位置获取入口把宿主“已实际播放”的 PCM 字节补回 guest 的空闲字节链表
+        // （头节点 +0xC），让环的空闲量随真实播放恢复，等价于真机音频 DMA 的消费记账。
+        bool movieAudioConsumeEnabled()
+        {
+            static const bool s_enabled = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_AUDIO_CONSUME");
+                return value != nullptr && value[0] == '1' && value[1] == '\0';
+            }();
+            return s_enabled;
+        }
+
         void movieRingProbeRecord(uint8_t *rdram, PS2Runtime *runtime, uint32_t ring, int op, int side, uint32_t bytes)
         {
             if (!isMovieRing(ring))
@@ -1874,12 +1901,27 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         // [clk] 时钟链定位（C-077）：5A2630 返回 tick，59CAF0 用 max(tick, [obj+0x11A8]) 产出位置。
         void movieClockTickProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
+            const uint32_t sp = getRegU32(ctx, 29);
+            const bool inRamSp = sp >= 0x100000u && sp < 0x2000000u;
+            const uint32_t sp0 = inRamSp ? FAST_READ32(sp) : 0u;
+            const uint32_t sp30 = inRamSp ? FAST_READ32(sp + 0x30u) : 0u;
+            const uint32_t sp34 = inRamSp ? FAST_READ32(sp + 0x34u) : 0u;
+            const bool movieSp = sp >= 0x780000u && sp < 0x790000u;
+            const uint32_t tid = runtime != nullptr ? runtime->eeScheduler().currentThreadId() : 0;
             sub_005A2630_0x5a2630(rdram, ctx, runtime);
             static std::atomic<uint32_t> s_n{0u};
+            static std::atomic<uint32_t> s_nm{0u};
             const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
-            if (n < 8u || (n % 120u) == 0u)
+            const uint32_t nm = movieSp ? s_nm.fetch_add(1u, std::memory_order_relaxed) : 0u;
+            if (n < 8u || (n % 120u) == 0u || (movieSp && (nm < 8u || (nm % 60u) == 0u)))
             {
                 RUNTIME_LOG("[clk] tick n=" << std::dec << n
+                                            << " nm=" << nm
+                                            << " tid=" << tid
+                                            << " sp=0x" << std::hex << sp
+                                            << " sp0=0x" << sp0
+                                            << " sp30=0x" << sp30
+                                            << " sp34=0x" << sp34
                                             << " ret=0x" << std::hex << getRegU32(ctx, 2)
                                             << " f7CCB34=0x" << FAST_READ32(0x7CCB34u)
                                             << " f7B6B28=" << std::dec << FAST_READ32(0x7B6B28u)
@@ -1892,12 +1934,36 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t a1 = getRegU32(ctx, 5);
             const uint32_t a2 = getRegU32(ctx, 6);
             const uint32_t a3 = getRegU32(ctx, 7);
+            const uint32_t ra = getRegU32(ctx, 31);
             const bool ok = (a1 >= 0x100000u && a1 < 0x2000000u) &&
                             (a2 >= 0x100000u && a2 < 0x2000000u) &&
                             (a3 >= 0x100000u && a3 < 0x2000000u);
             const uint64_t qA1 = ok ? READ64(a1) : 0u;
             const uint64_t qA2 = ok ? READ64(a2) : 0u;
             const uint32_t fA2_8 = ok ? FAST_READ32(a2 + 8u) : 0u;
+            const uint32_t m8 = ok ? FAST_READ32(a1 + 8u) : 0u;
+            const uint32_t m30 = ok ? FAST_READ32(a1 + 0x30u) : 0u;
+            const uint32_t m34 = ok ? FAST_READ32(a1 + 0x34u) : 0u;
+            const uint32_t tid = runtime != nullptr ? runtime->eeScheduler().currentThreadId() : 0;
+            // [实验] C-092：绕开 549738 注入被 resume 覆盖的问题，直接在 59CAF0 入口
+            // 把 a1（位置目标）按墙钟写一遍，验证“位置输入是否为 OP 冻结的闸门”。
+            uint32_t forced = 0u;
+            if (movieClockExperimentEnabled() && ok)
+            {
+                static std::atomic<int64_t> s_t0Ns{0};
+                const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count();
+                int64_t t0 = s_t0Ns.load(std::memory_order_relaxed);
+                if (t0 == 0)
+                {
+                    s_t0Ns.store(nowNs, std::memory_order_relaxed);
+                    t0 = nowNs;
+                }
+                const uint64_t us = static_cast<uint64_t>(nowNs - t0) / 1000ull;
+                forced = static_cast<uint32_t>((us * 44100ull) / 1000000ull);
+                FAST_WRITE32(a1, forced);
+            }
             sub_0059CAF0_0x59caf0(rdram, ctx, runtime);
             static std::atomic<uint32_t> s_n{0u};
             const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
@@ -1905,8 +1971,17 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             {
                 RUNTIME_LOG("[clk] calc n=" << std::dec << n
                                             << " a0=0x" << std::hex << getRegU32(ctx, 4)
+                                            << " ra=0x" << ra
+                                            << " a1p=0x" << a1
+                                            << " a2p=0x" << a2
+                                            << " a3p=0x" << a3
                                             << " qA1=0x" << qA1
                                             << " qA2=0x" << qA2
+                                            << " m8=0x" << m8
+                                            << " m30=0x" << m30
+                                            << " m34=0x" << m34
+                                            << " forced=" << std::dec << forced
+                                            << " tid=" << std::dec << tid
                                             << " fA2p8=" << std::dec << fA2_8
                                             << " out=0x" << std::hex << (ok ? READ64(a3) : 0u)
                                             << std::dec << std::endl);
@@ -1919,10 +1994,22 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t h = getRegU32(ctx, 4);
             const uint32_t o1 = getRegU32(ctx, 5);
             const uint32_t o2 = getRegU32(ctx, 6);
+            const uint32_t ra = getRegU32(ctx, 31);
+            const uint32_t tid = runtime != nullptr ? runtime->eeScheduler().currentThreadId() : 0;
             const bool ok = (h >= 0x100000u && h < 0x2000000u) &&
                             (o1 >= 0x100000u && o1 < 0x2000000u) &&
                             (o2 >= 0x100000u && o2 < 0x2000000u);
             uint32_t h88 = 0u, h9C = 0u, h158 = 0u, h160 = 0u, h168 = 0u, hA0 = 0u;
+            // C-093：5495A0 的 state∈{3,4} 分支还直接加 [h+0xA4]、[h+0xA8]。
+            uint32_t hA4 = 0u, hA8 = 0u;
+            // C-084：5495A0 的位置公式经由 543D00/543B68/5426C0/54A7B0 读下面这些字段。
+            // 这里在调用前一次性取出，判定“DMA 计数”到底是不是真 0、在哪一层断掉。
+            uint32_t p4 = 0u, p4b = 0u, p4b14 = 0u, p4_2C = 0u;
+            uint32_t p4_34 = 0u, p4b90 = 0u, p4b94 = 0u;
+            uint32_t pC = 0u, pC8 = 0u, pC8b = 0u, pC8bM24 = 0u;
+            uint32_t h18 = 0u, h18Vt = 0u, h18M24 = 0u;
+            uint32_t gAEB8 = 0u, gAEB0 = 0u;
+            const auto inRam = [](uint32_t addr) { return addr >= 0x100000u && addr < 0x2000000u; };
             if (ok)
             {
                 h88 = FAST_READ32(h + 0x88u);
@@ -1931,8 +2018,75 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 h160 = FAST_READ32(h + 0x160u);
                 h168 = FAST_READ32(h + 0x168u);
                 hA0 = FAST_READ32(h + 0xA0u);
+                hA4 = FAST_READ32(h + 0xA4u);
+                hA8 = FAST_READ32(h + 0xA8u);
+                // 543D00(p4) → [[p4+4]+0x14]；543B68(p4) → [p4+0x2C]
+                p4 = FAST_READ32(h + 4u);
+                if (inRam(p4))
+                {
+                    p4b = FAST_READ32(p4 + 4u);
+                    p4_2C = FAST_READ32(p4 + 0x2Cu);
+                    p4_34 = FAST_READ32(p4 + 0x34u);
+                    if (inRam(p4b))
+                    {
+                        p4b14 = FAST_READ32(p4b + 0x14u);
+                        // 0x5434C0 的提交闸门：可用量 = [stream+0x94] - [group+0x34]，
+                        // 写入块大小取 min([stream+0x90], 可用量)。两个游标不动 → 提交停。
+                        p4b90 = FAST_READ32(p4b + 0x90u);
+                        p4b94 = FAST_READ32(p4b + 0x94u);
+                    }
+                }
+                // 5426C0(pC) → 561AB0：pC+8 → obj+8 → vtable+0x24（a1=0）
+                pC = FAST_READ32(h + 0xCu);
+                if (inRam(pC))
+                {
+                    pC8 = FAST_READ32(pC + 8u);
+                    if (inRam(pC8))
+                    {
+                        pC8b = FAST_READ32(pC8 + 8u);
+                        if (inRam(pC8b))
+                        {
+                            const uint32_t vt = FAST_READ32(pC8b);
+                            pC8bM24 = inRam(vt) ? FAST_READ32(vt + 0x24u) : 0u;
+                        }
+                    }
+                }
+                // 54A7B0(h,0)：h+0x18 → obj → vtable+0x24（a1=1）
+                h18 = FAST_READ32(h + 0x18u);
+                if (inRam(h18))
+                {
+                    h18Vt = FAST_READ32(h18);
+                    h18M24 = inRam(h18Vt) ? FAST_READ32(h18Vt + 0x24u) : 0u;
+                }
+                // 561AB0 的全局闸门（[0x7BAEB8]==1 时再看 [0x7BAEB0]）
+                gAEB8 = FAST_READ32(0x7BAEB8u);
+                gAEB0 = FAST_READ32(0x7BAEB0u);
             }
             sub_00549738_0x549738(rdram, ctx, runtime);
+            // [实验] C-090/C-091：只改位置 out1，不改其他字段；默认关。
+            uint32_t expPos = 0u;
+            bool expApplied = false;
+            if (movieClockExperimentEnabled() && ok)
+            {
+                const uint32_t status = (FAST_READ32(h) >> 8) & 0xFFu;
+                if (status >= 3u && p4_2C != 0u)
+                {
+                    static std::atomic<int64_t> s_t0Ns{0};
+                    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                              std::chrono::steady_clock::now().time_since_epoch())
+                                              .count();
+                    int64_t t0 = s_t0Ns.load(std::memory_order_relaxed);
+                    if (t0 == 0)
+                    {
+                        s_t0Ns.store(nowNs, std::memory_order_relaxed);
+                        t0 = nowNs;
+                    }
+                    const uint64_t us = static_cast<uint64_t>(nowNs - t0) / 1000ull;
+                    expPos = static_cast<uint32_t>((us * 44100ull) / 1000000ull);
+                    FAST_WRITE32(o1, expPos);
+                    expApplied = true;
+                }
+            }
             static std::atomic<uint32_t> s_n{0u};
             const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
             if (n < 8u || (n % 120u) == 0u)
@@ -1945,13 +2099,268 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                            << " h160=" << h160
                                            << " h168=" << h168
                                            << " hA0=" << hA0
+                                           << " hA4=" << hA4
+                                           << " hA8=" << hA8
                                            << " h0=0x" << std::hex << (ok ? FAST_READ32(h) : 0u)
                                            << " h70=0x" << (ok ? FAST_READ32(h + 0x70u) : 0u)
                                            << " g789028=" << std::dec << FAST_READ32(0x789028u)
                                            << " g795620=" << FAST_READ32(0x795620u)
                                            << " out1=0x" << std::hex << (ok ? FAST_READ32(o1) : 0u)
                                            << " out2=0x" << (ok ? FAST_READ32(o2) : 0u)
+                                           << " o1p=0x" << o1
+                                           << " o2p=0x" << o2
+                                           << " ra=0x" << ra
+                                           << " tid=" << std::dec << tid
+                                           << " exp=" << std::dec << (expApplied ? expPos : 0u)
+                                           << " p4=0x" << p4
+                                           << " p4b=0x" << p4b
+                                           << " p4b14=" << std::dec << p4b14
+                                           << " p42C=" << p4_2C
+                                           << " p4_34=" << p4_34
+                                           << " p4b90=" << p4b90
+                                           << " p4b94=" << p4b94
+                                           << " pC=0x" << std::hex << pC
+                                           << " pC8=0x" << pC8
+                                           << " pC8b=0x" << pC8b
+                                           << " pC8bM24=0x" << pC8bM24
+                                           << " h18=0x" << h18
+                                           << " h18Vt=0x" << h18Vt
+                                           << " h18M24=0x" << h18M24
+                                           << " gAEB8=" << std::dec << gAEB8
+                                           << " gAEB0=" << gAEB0
                                            << std::dec << std::endl);
+            }
+        }
+
+        // [pos] C-093：5495A0 位置公式两项的直接读数（state∈{3,4} 分支）。
+        // out1 = [p4+0x2C] - 5426C0(h+0xC) + [h+0xA8] - 54A7B0(h,0) + [h+0xA4]，再 +[h+0x88] 后钳到 ≥0。
+        // [实验] C-113：原版消费入口 0x5806F0/0x580720 在产物里不可达（C-112）。
+        // 0x580368(a0=影片对象) 内部 0x580504 会把 [0x7B4A08] 递增（实测 1→2）。
+        // 这里记录最近一次请求对象，由 0x563FD0 钩子代跑消费：清零标志后以同一对象
+        // 再调一次 0x580368。PS2X_MOVIE_START_CONSUME=1 开启，默认关。
+        std::atomic<uint32_t> g_movieRequestObj{0u};
+
+        bool movieStartConsumeEnabled()
+        {
+            static const bool s_enabled = []
+            {
+                const char *value = std::getenv("PS2X_MOVIE_START_CONSUME");
+                return value != nullptr && value[0] == '1' && value[1] == '\0';
+            }();
+            return s_enabled;
+        }
+
+        void movieRequestObjProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (ctx->pc == 0x580368u)
+            {
+                g_movieRequestObj.store(getRegU32(ctx, 4), std::memory_order_relaxed);
+            }
+            sub_00580368_0x580368(rdram, ctx, runtime);
+        }
+
+        // 5426C0(h+0xC) = (0x4000 - 563FD0(pC8b,0)) / 2；563FD0 的返回值 = 564018(obj,0)
+        //   = 链表 [obj+0x18] 上所有节点 +0xC 的和（消费字节累计）。
+        // 注意：563FD0 内部会跨 dispatch 检查点提前返回，包一层读 v0 会读到残值（实测恒 0x563fd0），
+        // 因此在入口直接按静态语义遍历链表求和，不依赖返回寄存器。
+        // 54A7B0(h,0) = 563230(h18,1) / 2 = [h18+0xC] / 2（写位置）。
+        // TODO(remove)：确认 out1 恒 0 的项后移除。
+        void moviePosReadPosProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t ra = getRegU32(ctx, 31);
+            // [实验] C-113：代跑缺失的消费入口（等价 0x5806F0：清零后以同一对象调 0x580368）。
+            if (movieStartConsumeEnabled())
+            {
+                const uint32_t pending = FAST_READ32(0x7B4A08u);
+                const uint32_t startObj = g_movieRequestObj.load(std::memory_order_relaxed);
+                if (pending != 0u && startObj != 0u)
+                {
+                    FAST_WRITE32(0x7B4A08u, 0u);
+                    const uint32_t savedA0 = getRegU32(ctx, 4);
+                    const uint32_t savedRa = getRegU32(ctx, 31);
+                    SET_GPR_U32(ctx, 4, startObj);
+                    SET_GPR_U32(ctx, 31, 0x563FD0u);
+                    ctx->pc = 0x580368u;
+                    sub_00580368_0x580368(rdram, ctx, runtime);
+                    SET_GPR_U32(ctx, 4, savedA0);
+                    SET_GPR_U32(ctx, 31, savedRa);
+                    ctx->pc = 0x563FD0u;
+                    RUNTIME_LOG("[startconsume] pending=" << std::dec << pending
+                                << " obj=0x" << std::hex << startObj
+                                << " f7B4A08=0x" << FAST_READ32(0x7B4A08u)
+                                << std::dec << std::endl);
+                }
+            }
+            const uint32_t obj = getRegU32(ctx, 4);
+            const auto inRam = [](uint32_t addr) { return addr >= 0x100000u && addr < 0x2000000u; };
+            uint32_t f4 = 0u, head = 0u, count = 0u, sum = 0u;
+            if (inRam(obj))
+            {
+                f4 = FAST_READ32(obj + 4u);
+                head = FAST_READ32(obj + 0x18u);
+                uint32_t node = head;
+                for (int i = 0; i < 64 && inRam(node); ++i)
+                {
+                    sum += FAST_READ32(node + 0xCu);
+                    ++count;
+                    node = FAST_READ32(node);
+                }
+            }
+            // [实验] C-097：把宿主已实际播放的 PCM 字节补回空闲链表（只在位置公式调用点做，
+            // ra=0x561AF4，即 5426C0 的调用者），使 sum 随真实播放恢复，进而推动 out1=sum/2。
+            uint32_t consumeAdd = 0u, sumAfter = sum, consumeHead = head;
+            uint64_t consumePlayed = 0u;
+            if (movieAudioConsumeEnabled() && ra == 0x561AF4u && inRam(obj))
+            {
+                consumePlayed = ps2x::movie_audio::playedPcmBytes();
+                static std::atomic<uint64_t> s_lastPlayed{0u};
+                const uint64_t last = s_lastPlayed.load(std::memory_order_relaxed);
+                if (consumePlayed > last)
+                    s_lastPlayed.store(consumePlayed, std::memory_order_relaxed);
+                const uint64_t delta = consumePlayed > last ? consumePlayed - last : 0u;
+                // 环容量 0x4000：sum 是空闲字节数，最多补到满。
+                const uint32_t cap = sum < 0x4000u ? 0x4000u - sum : 0u;
+                consumeAdd = static_cast<uint32_t>(delta < cap ? delta : cap);
+                if (consumeAdd != 0u)
+                {
+                    if (inRam(head))
+                    {
+                        FAST_WRITE32(head + 0xCu, FAST_READ32(head + 0xCu) + consumeAdd);
+                    }
+                    else
+                    {
+                        // 空链表：挂上启动阶段该链表的首节点 0x7AB410。
+                        // TODO(re-eval)：确认 guest 空闲池不会同时复用该节点。
+                        constexpr uint32_t kScratchNode = 0x7AB410u;
+                        static bool s_attached = false;
+                        FAST_WRITE32(kScratchNode + 0x0u, 0u);
+                        FAST_WRITE32(kScratchNode + 0x8u, 0u);
+                        FAST_WRITE32(kScratchNode + 0xCu, consumeAdd);
+                        FAST_WRITE32(obj + 0x18u, kScratchNode);
+                        consumeHead = kScratchNode;
+                        if (!s_attached)
+                        {
+                            s_attached = true;
+                            RUNTIME_LOG("[consume] attach node=0x" << std::hex << kScratchNode
+                                                                    << " obj=0x" << obj
+                                                                    << std::dec << " add=" << consumeAdd
+                                                                    << std::endl);
+                        }
+                    }
+                    sumAfter = sum + consumeAdd;
+                }
+            }
+            sub_00563EF8_0x563ef8(rdram, ctx, runtime);
+            if (ra != 0x561AF4u)
+            {
+                return;
+            }
+            if (movieAudioConsumeEnabled())
+            {
+                static std::atomic<uint32_t> s_cn{0u};
+                const uint32_t cn = s_cn.fetch_add(1u, std::memory_order_relaxed);
+                if (cn < 8u || (cn % 60u) == 0u)
+                {
+                    RUNTIME_LOG("[consume] n=" << std::dec << cn
+                                               << " played=" << consumePlayed
+                                               << " add=" << consumeAdd
+                                               << " sum=" << sum << "->" << sumAfter
+                                               << " head=0x" << std::hex << consumeHead
+                                               << std::dec << " listN=" << count << std::endl);
+                }
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u || (n % 120u) == 0u)
+            {
+                RUNTIME_LOG("[pos] read n=" << std::dec << n
+                                            << " obj=0x" << std::hex << obj
+                                            << " f4=0x" << f4
+                                            << " head=0x" << head
+                                            << std::dec << " listN=" << count
+                                            << " sum=" << sum
+                                            << std::endl);
+            }
+        }
+
+        void moviePosAuxPosProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t ra = getRegU32(ctx, 31);
+            const uint32_t a0 = getRegU32(ctx, 4);
+            const uint32_t a1 = getRegU32(ctx, 5);
+            sub_005631B0_0x5631b0(rdram, ctx, runtime);
+            if (ra != 0x54A7F8u)
+            {
+                return;
+            }
+            const uint32_t ret = getRegU32(ctx, 2);
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u || (n % 120u) == 0u)
+            {
+                RUNTIME_LOG("[pos] r563230 n=" << std::dec << n
+                                               << " obj=0x" << std::hex << a0
+                                               << " a1=0x" << a1
+                                               << " ret=0x" << ret
+                                               << std::dec << std::endl);
+            }
+        }
+
+        // [pos18] C-095：判定 `563FD0` 是否真的执行到 `564018`（消费链表求和）。
+        // 13:06 的 watch 显示链表 0x7B2810 的最后一次写入停在 [mfstep] n≈2，之后 [pos] 仍被调用到 n=120；
+        // 但空链表遍历本来就不会产生写入，无法据此区分“空池”与“563FD0 提前返回”。
+        // 入口计数：n 继续涨 → 564018 每帧都在跑（缓冲池真空）；n 停在个位数 → 563FD0 在 5623C0 处提前返回/阻塞。
+        // TODO(remove)：定位后移除。
+        void movieConsumedSumProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t ra = getRegU32(ctx, 31);
+            if (ra == 0x563FF8u)
+            {
+                static std::atomic<uint32_t> s_n{0u};
+                const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+                if (n < 8u || (n % 120u) == 0u)
+                {
+                    RUNTIME_LOG("[pos18] n=" << std::dec << n
+                                             << " obj=0x" << std::hex << getRegU32(ctx, 4)
+                                             << " a1=0x" << getRegU32(ctx, 5)
+                                             << std::dec << std::endl);
+                }
+            }
+            sub_00564018_0x564018(rdram, ctx, runtime);
+        }
+
+        // [scr] 消费游标推进链（C-087）：0x5392D8 由 guest 每步调用，
+        // 以 [stream+0x58] 除数和子对象写出量重算 [stream+0x90]/[stream+0x94]。
+        void movieStreamCursorProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t st = getRegU32(ctx, 4);
+            const bool ok = st >= 0x100000u && st < 0x2000000u;
+            uint32_t b90 = 0u, b94 = 0u, divisor = 0u, child = 0u, childF10 = 0u;
+            if (ok)
+            {
+                b90 = FAST_READ32(st + 0x90u);
+                b94 = FAST_READ32(st + 0x94u);
+                divisor = FAST_READ32(st + 0x58u);
+                child = FAST_READ32(st + 8u);
+                if (child >= 0x100000u && child < 0x2000000u)
+                {
+                    childF10 = FAST_READ32(child + 0x10u);
+                }
+            }
+            sub_005392D8_0x5392d8(rdram, ctx, runtime);
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 24u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[scr] n=" << std::dec << n
+                                       << " st=0x" << std::hex << st
+                                       << " div=" << std::dec << divisor
+                                       << " ch=0x" << std::hex << child
+                                       << " chF10=" << std::dec << childF10
+                                       << " f90=" << b90 << "->" << (ok ? FAST_READ32(st + 0x90u) : 0u)
+                                       << " f94=" << b94 << "->" << (ok ? FAST_READ32(st + 0x94u) : 0u)
+                                       << " ret=0x" << std::hex << getRegU32(ctx, 2)
+                                       << std::dec << std::endl);
             }
         }
 
@@ -3063,6 +3472,231 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        // 0x588B50（影片启动/喂数入口，0x5889E8 直接调用）的守卫探针。
+        // 它内部 0x588D00 才调 0x54B480（唯一一次 job+0xA0 补数）；若入口处
+        // [[a0+0x2004]+0x2C]==1 会提前返回，永远到不了 0x588D00。
+        // 只读记录入口参数与两个守卫字段，用于判断“谁把补数链挡掉了”。
+        // 影片播放器方法链 0x588710 → 0x588810 → 0x5889E8 → 0x588B50（→ 0x54B480）。
+        // 0x588810 内 0x588920 先调 0x598038（返回全局 [0x7B622C]），只有返回值 ==1
+        // 才走 0x588948 → 0x5889E8；同时把该返回值打出来（[mstate]），判断闸门值。
+        void moviePlayerChainProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t pc = ctx->pc;
+            int idx = -1;
+            switch (pc)
+            {
+            case 0x588710u: idx = 0; break;
+            case 0x588810u: idx = 1; break;
+            case 0x5889E8u: idx = 2; break;
+            case 0x588B50u: idx = 3; break;
+            case 0x598038u: idx = 4; break;
+            default: return;
+            }
+            const uint32_t a0 = getRegU32(ctx, 4);
+            const uint32_t a1 = getRegU32(ctx, 5);
+            const uint32_t a2 = getRegU32(ctx, 6);
+            const uint32_t ra = getRegU32(ctx, 31);
+            static std::atomic<uint32_t> s_n[5];
+            const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u || (n % 300u) == 0u)
+            {
+                RUNTIME_LOG("[chain] pc=0x" << std::hex << pc
+                                            << " n=" << std::dec << n
+                                            << " a0=0x" << std::hex << a0
+                                            << " a1=0x" << a1
+                                            << " a2=0x" << a2
+                                            << " ra=0x" << ra
+                                            << std::dec << std::endl);
+            }
+            switch (pc)
+            {
+            case 0x588710u: sub_00588710_0x588710(rdram, ctx, runtime); break;
+            case 0x588810u: sub_00588810_0x588810(rdram, ctx, runtime); break;
+            case 0x5889E8u: sub_005889E8_0x5889e8(rdram, ctx, runtime); break;
+            case 0x588B50u: sub_00588B50_0x588b50(rdram, ctx, runtime); break;
+            default:
+                sub_00598038_0x598038(rdram, ctx, runtime);
+                if (ra == 0x588928u)
+                {
+                    RUNTIME_LOG("[mstate] n=" << std::dec << n
+                                              << " ra=0x" << std::hex << ra
+                                              << " v0=0x" << getRegU32(ctx, 2)
+                                              << std::dec << std::endl);
+                }
+                break;
+            }
+        }
+
+        // start 阶段入口 0x580958（→0x58C968 循环 8 项 0x7B6234 表 → 0x597DE8）。
+        // 0x5806B8 内 0x580754 判 [0x7B4A08]-1，非 0 就跳过 0x5807E8；该全局只有清零/自减，
+        // 没有置 1，所以 start 阶段从未被调用。这里只读记录入口与 0x7B4A08 当前值。
+        void movieStartStageProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x580958u);
+            const uint32_t a0 = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t ra = freshEntry ? getRegU32(ctx, 31) : 0u;
+            sub_00580958_0x580958(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 16u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[startstage] n=" << std::dec << n
+                            << " a0=0x" << std::hex << a0
+                            << " ra=0x" << ra
+                            << " f7B4A08=0x" << FAST_READ32(0x7B4A08u)
+                            << std::dec << std::endl);
+            }
+        }
+
+        // 通道 start 步骤与门控：分发索引 = a1*4，a1=4（索引 0x10）由 0x597EA4 发出。
+        // 0x597DE8 内部 0x597DFC 先调 0x58CC60，返回 0 才继续到 start，否则按
+        // 0xFF000131 错误跳过。这里只读记录两步的入口参数与返回值。
+        void movieStartStepProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x597DE8u);
+            const uint32_t a0 = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t ra = freshEntry ? getRegU32(ctx, 31) : 0u;
+            sub_00597DE8_0x597de8(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 16u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[startstep] n=" << std::dec << n
+                            << " a0=0x" << std::hex << a0
+                            << " ra=0x" << ra
+                            << " v0=0x" << getRegU32(ctx, 2)
+                            << std::dec << std::endl);
+            }
+        }
+
+        void movieStartGateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x58CC60u);
+            const uint32_t a0 = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t ra = freshEntry ? getRegU32(ctx, 31) : 0u;
+            sub_0058CC60_0x58cc60(rdram, ctx, runtime);
+            if (!freshEntry)
+            {
+                return;
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 16u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[startgate] n=" << std::dec << n
+                            << " a0=0x" << std::hex << a0
+                            << " ra=0x" << ra
+                            << " v0=0x" << getRegU32(ctx, 2)
+                            << std::dec << std::endl);
+            }
+        }
+
+        // 视频槽“开流/喂数”入口 0x54B310：播放器 0x5889E8:0x588AB4 以 (a0=槽, a1=长度)
+        // 调进来，随后 0x54B358 写 [job+0x9C]/[job+0xA0]。job+0xA0 是“待处理条目/信用”
+        // 计数（不是字节数）；整轮只有初始化 0x542A20 把它清 0，说明这条开流路径从未被调用。
+        // 这里只读记录入口参数与 job 前后值。
+        void movieSlotFeedProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x54B310u);
+            const uint32_t a0 = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t a1 = freshEntry ? getRegU32(ctx, 5) : 0u;
+            const uint32_t ra = freshEntry ? getRegU32(ctx, 31) : 0u;
+            const bool isJobSlot = (a0 >= 0x791A58u && a0 < 0x791F30u);
+            uint32_t beforeA0 = 0xFFFFFFFFu;
+            uint32_t before9C = 0xFFFFFFFFu;
+            if (freshEntry && a0 >= 0x100000u && a0 < 0x2000000u)
+            {
+                beforeA0 = FAST_READ32(a0 + 0xA0u);
+                before9C = FAST_READ32(a0 + 0x9Cu);
+            }
+
+            sub_0054B310_0x54b310(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            uint32_t afterA0 = 0xFFFFFFFFu;
+            if (a0 >= 0x100000u && a0 < 0x2000000u)
+            {
+                afterA0 = FAST_READ32(a0 + 0xA0u);
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 16u || (isJobSlot && n < 64u) || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[slotfeed] n=" << std::dec << n
+                                            << " a0=0x" << std::hex << a0
+                                            << " a1=0x" << a1
+                                            << " ra=0x" << ra
+                                            << " jobSlot=" << (isJobSlot ? 1 : 0)
+                                            << " fA0=0x" << beforeA0 << "->0x" << afterA0
+                                            << " f9C=0x" << before9C
+                                            << std::dec << std::endl);
+            }
+        }
+
+        // 0x54B480 → 0x54B4C0 → 0x54B510 是 job+0xA0 的唯一已知补数链（把本次可用输入
+        // 加到解码驱动的门槛值上）。OP 卡住时整条链 0 次调用（[a0f]/[a0add] 均为 0），
+        // 这里只读记录链头是否被调用、调用者与 job+0xA0 前后值，用于区分
+        // “触发器没来”与“来了但加法没生效”。
+        void movieJobFeedEntryProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const bool freshEntry = (ctx->pc == 0x54B480u);
+            const uint32_t stream = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t a1 = freshEntry ? getRegU32(ctx, 5) : 0u;
+            const uint32_t ra = freshEntry ? getRegU32(ctx, 31) : 0u;
+            uint32_t job = 0u;
+            uint32_t before = 0xFFFFFFFFu;
+            uint32_t codecState = 0xFFFFu;
+            if (freshEntry && stream >= 0x100000u && stream < 0x2000000u)
+            {
+                job = FAST_READ32(stream + 4u);
+                if (job >= 0x100000u && job < 0x2000000u)
+                {
+                    before = FAST_READ32(job + 0xA0u);
+                    const uint32_t codec = FAST_READ32(job + 4u);
+                    if (codec >= 0x100000u && codec < 0x2000000u)
+                    {
+                        codecState = FAST_READ32(codec + 4u);
+                    }
+                }
+            }
+
+            sub_0054B480_0x54b480(rdram, ctx, runtime);
+
+            if (!freshEntry)
+            {
+                return;
+            }
+            uint32_t after = 0xFFFFFFFFu;
+            if (job >= 0x100000u && job < 0x2000000u)
+            {
+                after = FAST_READ32(job + 0xA0u);
+            }
+            static std::atomic<uint32_t> s_n{0u};
+            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 16u || (n % 256u) == 0u)
+            {
+                RUNTIME_LOG("[feed] n=" << std::dec << n
+                                        << " stream=0x" << std::hex << stream
+                                        << " a1=0x" << a1
+                                        << " ra=0x" << ra
+                                        << " job=0x" << job
+                                        << " fA0=0x" << before << "->0x" << after
+                                        << " cState=" << std::dec << codecState
+                                        << std::endl);
+            }
+        }
+
         // [job+0xA0] 补数路径探针（docs §20.37）：0x54B510（静态无调用者，运行期 jalr 进入）
         // → 0x543C38(job, a1) 执行 += a1。只读，记录 a1 与计数前后值。
         void movieJobA0RefillProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -3766,11 +4400,22 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x5501C0u, &movieHandleCreateProbeHook) &&
                                        runtime->replaceFunction(0x533E30u, &moviePlayerProbeHook);
             (void)feederEntryOk;
+            (void)runtime->replaceFunction(0x580368u, &movieRequestObjProbeHook);
             const char *streamProbeEnv = std::getenv("PS2X_STREAM_PROBE");
             const bool streamProbeOk = (streamProbeEnv != nullptr && streamProbeEnv[0] != '\0' && streamProbeEnv[0] != '0') &&
                                        runtime->replaceFunction(0x542D30u, &movieStreamStateProbeHook) &&
                                        runtime->replaceFunction(0x543B00u, &movieGroupIterProbeHook) &&
                                        runtime->replaceFunction(0x543718u, &movieDriverGateProbeHook) &&
+                                       runtime->replaceFunction(0x54B310u, &movieSlotFeedProbeHook) &&
+                                       runtime->replaceFunction(0x597DE8u, &movieStartStepProbeHook) &&
+                                       runtime->replaceFunction(0x58CC60u, &movieStartGateProbeHook) &&
+                                       runtime->replaceFunction(0x580958u, &movieStartStageProbeHook) &&
+                                       runtime->replaceFunction(0x588710u, &moviePlayerChainProbeHook) &&
+                                       runtime->replaceFunction(0x588810u, &moviePlayerChainProbeHook) &&
+                                       runtime->replaceFunction(0x5889E8u, &moviePlayerChainProbeHook) &&
+                                       runtime->replaceFunction(0x588B50u, &moviePlayerChainProbeHook) &&
+                                       runtime->replaceFunction(0x598038u, &moviePlayerChainProbeHook) &&
+                                       runtime->replaceFunction(0x54B480u, &movieJobFeedEntryProbeHook) &&
                                        runtime->replaceFunction(0x54B510u, &movieJobA0RefillProbeHook) &&
                                        runtime->replaceFunction(0x543C38u, &movieJobA0AddProbeHook) &&
                                        runtime->replaceFunction(0x54AAA0u, &movieGroupEntryProbeHook) &&
@@ -3847,6 +4492,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x5A2630u, &movieClockTickProbeHook) &&
                                        runtime->replaceFunction(0x59CAF0u, &movieClockCalcProbeHook) &&
                                        runtime->replaceFunction(0x549738u, &movieAudioClockProbeHook) &&
+                                       runtime->replaceFunction(0x5392D8u, &movieStreamCursorProbeHook) &&
                                        runtime->replaceFunction(0x59AD68u, &movieGateReadProbeHook) &&
                                        runtime->replaceFunction(0x59BC48u, &movieGateResultProbeHook) &&
                                        runtime->replaceFunction(0x59BD98u, &movieGatePushProbeHook) &&
@@ -3859,7 +4505,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                        runtime->replaceFunction(0x59AF60u, &movieStreamAltProbeHook) &&
                                        runtime->replaceFunction(0x2FD1E0u, &movieTimeModeFlagProbeHook) &&
                                        runtime->replaceFunction(0x2E41B0u, &movieFlagChainProbeHook) &&
-                                       runtime->replaceFunction(0x2E4250u, &movieFlagChain2ProbeHook);
+                                       runtime->replaceFunction(0x2E4250u, &movieFlagChain2ProbeHook) &&
+                                       runtime->replaceFunction(0x563FD0u, &moviePosReadPosProbeHook) &&
+                                       runtime->replaceFunction(0x563230u, &moviePosAuxPosProbeHook) &&
+                                       runtime->replaceFunction(0x564018u, &movieConsumedSumProbeHook);
             (void)movieTraceEnabled();
             RUNTIME_LOG("[ring-hook] audioSlots=slot4(0x7AE860)|slot5(0x7AE8A0)"
                         << " claim=" << submitOk

@@ -33,6 +33,10 @@ public:
     void feedMovieAdx(uint8_t streamId, const uint8_t *data, size_t size);
     void resetMovieAdx();
 
+    // 影片 ADX 已实际播放（从环形缓冲取走、交给输出）的 PCM 字节数，单调递增。
+    // 仅供 HLE 消费补账（PS2X_MOVIE_AUDIO_CONSUME）读取，不改变播放行为。
+    uint64_t moviePlayedPcmBytes() const;
+
     // 光盘流里的 BGM（bgm.cvm 中的 ADX）：整首压缩数据驻留内存，由音频回调按需解码。
     void startBgmAdx(const char *key, uint64_t fileOffset, std::vector<uint8_t> &&adxBytes);
     // 停掉当前 BGM。ticks = 0 表示从 ACSSND 句柄 +0xA8 动态读取淡出时长，
@@ -67,6 +71,8 @@ namespace ps2x
     {
         void feed(uint8_t streamId, const uint8_t *data, size_t size);
         void reset();
+        // 已实际播放的 PCM 字节数（单调递增）；后端未就绪时返回 0。
+        uint64_t playedPcmBytes();
     }
 
     namespace bgm_audio

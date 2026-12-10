@@ -1640,117 +1640,13 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                         << std::endl);
         }
     }
-    // TODO(remove)：start 链排查完毕（C-115 判死）后删除。
-    // [startmiss] 0x7B4A08 计数器的两个消费入口是 0x5806F0（非 0 则清零并调 0x580368）
-    // 与 0x580720（自减后判 start），二者都不在注册入口表里。任何跳转/调用落到这两个
-    // 地址都会在这里留痕——若出现，说明调用在、入口缺失（层 1）；若从不出现，说明没人调。
-    if (targetPc == 0x5806F0u || targetPc == 0x580720u)
-    {
-        static uint32_t s_n = 0u;
-        ++s_n;
-        if (s_n <= 16u || (s_n % 256u) == 0u)
-        {
-            RUNTIME_LOG("[startmiss] n=" << std::dec << s_n
-                        << " target=0x" << std::hex << targetPc
-                        << " src=0x" << sourcePc
-                        << " ra=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0))
-                        << " a0=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0))
-                        << std::dec << std::endl);
-        }
-    }
-    // TODO(remove)：start 链排查完毕（C-115 判死）后删除。
-    // [mvch0] 分发器 0x59C750 的调用方：方法索引由 s3 决定（本轮只见 0x8/0xC，
-    // 从未 0x10）。记录调用点 ra 与入参，定位“谁应该请求 start 槽”。
-    if (targetPc == 0x59C750u)
-    {
-        static uint32_t s_n = 0u;
-        ++s_n;
-        if (s_n <= 24u || (s_n % 256u) == 0u)
-        {
-            RUNTIME_LOG("[mvch0] n=" << std::dec << s_n
-                        << " ra=0x" << std::hex << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0))
-                        << " a0=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0))
-                        << " a1=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0))
-                        << " a2=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0))
-                        << " a3=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0))
-                        << std::dec << std::endl);
-        }
-    }
-    // [mvch] CRI-MW 通道分发探针（0x59C750 的 jalr 点 0x59C7EC，只读）。
-    // 分发器：v0=[s0+0xC]; v1=s3+v0; v0=[v1]; jalr v0。s0 是通道对象（guest r16），
-    // s3 是 vtable 基址（guest r19）；+0x10 槽才是 0x5888B8（开流/喂数）。
-    if (sourcePc == 0x59C7ECu)
-    {
-        static uint32_t s_n = 0u;
-        ++s_n;
-        const uint32_t obj = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[16], 0));
-        const uint32_t vt = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[19], 0));
-        const uint32_t slot = Load32(rdram, ctx, obj + 0xCu);
-        if (s_n <= 16u || (s_n % 512u) == 0u || slot == 0x10u)
-        {
-            RUNTIME_LOG("[mvch] n=" << std::dec << s_n
-                        << " obj=0x" << std::hex << obj
-                        << " vt=0x" << vt
-                        << " slot=0x" << slot
-                        << " target=0x" << targetPc
-                        << " f48=0x" << Load32(rdram, ctx, obj + 0x48u)
-                        << std::dec << std::endl);
-        }
-    }
     const bool isCall = (kind == GuestBranchKind::DirectCall || kind == GuestBranchKind::IndirectCall);
-    if ((kind == GuestBranchKind::DirectCall || kind == GuestBranchKind::IndirectCall) &&
-        targetPc >= 0x585000u && targetPc < 0x58D000u)
-    {
-        static uint32_t s_mvT[128];
-        static uint32_t s_mvS[128];
-        static int s_mvN = 0;
-        if (s_mvN < 128)
-        {
-            bool seen = false;
-            for (int i = 0; i < s_mvN; ++i)
-            {
-                if (s_mvT[i] == targetPc && s_mvS[i] == sourcePc) { seen = true; break; }
-            }
-            if (!seen)
-            {
-                s_mvT[s_mvN] = targetPc;
-                s_mvS[s_mvN] = sourcePc;
-                ++s_mvN;
-                RUNTIME_LOG("[mvmcall] #" << std::dec << s_mvN
-                            << " target=0x" << std::hex << targetPc
-                            << " src=0x" << sourcePc
-                            << " kind=" << std::dec << static_cast<int>(kind)
-                            << std::hex
-                            << " a0=0x" << (uint32_t)_mm_extract_epi32(ctx->r[4], 0)
-                            << " a1=0x" << (uint32_t)_mm_extract_epi32(ctx->r[5], 0)
-                            << " a2=0x" << (uint32_t)_mm_extract_epi32(ctx->r[6], 0)
-                            << " a3=0x" << (uint32_t)_mm_extract_epi32(ctx->r[7], 0)
-                            << std::dec << std::endl);
-            }
-        }
-    }
 
     // Every inter-function transfer is also a deterministic EE safe point.
     // Backward edges inside generated functions use eeCheckpointDue(), while
     // this charge bounds straight-line call chains that have no local loop.
     if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
     {
-        // [mvckpt] 解码链上的调用是否被调度检查点截断（截断后本次不执行目标函数）。
-        if ((targetPc == 0x595F90u || targetPc == 0x579C80u || targetPc == 0x5953A8u ||
-             targetPc == 0x5950A8u || targetPc == 0x501708u ||
-             targetPc == 0x565488u || targetPc == 0x594618u) ||
-            (targetPc >= 0x590000u && targetPc < 0x597000u) ||
-            (sourcePc >= 0x5928C0u && sourcePc <= 0x5929B0u))
-        {
-            static std::atomic<uint32_t> s_mvCkpt{0u};
-            const uint32_t n = s_mvCkpt.fetch_add(1u, std::memory_order_relaxed);
-            if (n < 40u || (n % 500u) == 0u)
-            {
-                RUNTIME_LOG("[mvckpt] n=" << std::dec << n
-                            << " target=0x" << std::hex << targetPc
-                            << " src=0x" << sourcePc << std::dec << std::endl);
-            }
-        }
         return false;
     }
 

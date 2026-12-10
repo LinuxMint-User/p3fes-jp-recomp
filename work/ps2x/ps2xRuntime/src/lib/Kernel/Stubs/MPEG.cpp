@@ -1573,6 +1573,30 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         void movieStepGateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t pc = ctx->pc;
+            // C-117：0x590640 直接调入口 0x5921A8（内部 resume 点只有协程重入才到），
+            // 这里在真入口打印调用次数/返回值/调用点，判定“没人调”还是“返回非 0 挡掉步进”。
+            if (pc == 0x5921A8u)
+            {
+                const uint32_t a0 = getRegU32(ctx, 4);
+                const uint32_t a1 = getRegU32(ctx, 5);
+                const uint32_t ra = getRegU32(ctx, 31);
+                sub_005921A8_0x5921a8(rdram, ctx, runtime);
+                const uint32_t ret = getRegU32(ctx, 2);
+                static std::atomic<uint32_t> s_gateN{0u};
+                static uint32_t s_gateLast = 0xFFFFFFFFu;
+                const uint32_t gn = s_gateN.fetch_add(1u, std::memory_order_relaxed);
+                if ((gn % 30u) == 0u || ret != s_gateLast)
+                {
+                    s_gateLast = ret;
+                    RUNTIME_LOG("[mgate] n=" << std::dec << gn
+                                             << " a0=0x" << std::hex << a0
+                                             << " a1=0x" << a1
+                                             << " ra=0x" << ra
+                                             << " ret=0x" << ret
+                                             << std::dec << std::endl);
+                }
+                return;
+            }
             int idx = -1;
             switch (pc)
             {
@@ -1682,35 +1706,6 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 }
                 sub_00590408_0x590408(rdram, ctx, runtime);
                 return;
-            }
-        }
-
-        // [mgate] C-117：步进闸门 0x5921A8（0x590640 调）。返回 0 才走 0x590670→0x592880→GetPicture。
-        // 固定间隔打印 + 返回值变化，判定“0x590408 不再调步进”还是“闸门开始返回非 0”。
-        void movieStepGateProbeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-        {
-            const bool freshEntry = (ctx->pc == 0x5921A8u);
-            const uint32_t a0 = getRegU32(ctx, 4);
-            const uint32_t a1 = getRegU32(ctx, 5);
-            const uint32_t ra = getRegU32(ctx, 31);
-            sub_005921A8_0x5921a8(rdram, ctx, runtime);
-            if (!freshEntry)
-            {
-                return;
-            }
-            const uint32_t ret = getRegU32(ctx, 2);
-            static std::atomic<uint32_t> s_n{0u};
-            static uint32_t s_last = 0xFFFFFFFFu;
-            const uint32_t n = s_n.fetch_add(1u, std::memory_order_relaxed);
-            if ((n % 30u) == 0u || ret != s_last)
-            {
-                s_last = ret;
-                RUNTIME_LOG("[mgate] n=" << std::dec << n
-                                         << " a0=0x" << std::hex << a0
-                                         << " a1=0x" << a1
-                                         << " ra=0x" << ra
-                                         << " ret=0x" << ret
-                                         << std::dec << std::endl);
             }
         }
 

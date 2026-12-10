@@ -1582,6 +1582,17 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 const uint32_t ra = getRegU32(ctx, 31);
                 sub_005921A8_0x5921a8(rdram, ctx, runtime);
                 const uint32_t ret = getRegU32(ctx, 2);
+                // C-131：直接读输入队列计数（inner=[a0+0x1FC0]，p=inner+0x1128）。
+                uint32_t qc = 0xFFFFFFFFu, eof = 0xFFFFFFFFu;
+                if (a0 >= 0x100000u && a0 < 0x2000000u)
+                {
+                    const uint32_t inner = FAST_READ32(a0 + 0x1FC0u);
+                    if (inner >= 0x100000u && inner < 0x2000000u)
+                    {
+                        qc = FAST_READ32(inner + 0x1128u + 0xCu);
+                        eof = FAST_READ32(inner + 0x1128u + 0x20u);
+                    }
+                }
                 static std::atomic<uint32_t> s_gateN{0u};
                 static uint32_t s_gateLast = 0xFFFFFFFFu;
                 const uint32_t gn = s_gateN.fetch_add(1u, std::memory_order_relaxed);
@@ -1593,6 +1604,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                              << " a1=0x" << a1
                                              << " ra=0x" << ra
                                              << " ret=0x" << ret
+                                             << " qc=0x" << qc
+                                             << " eof=0x" << eof
                                              << std::dec << std::endl);
                 }
                 return;

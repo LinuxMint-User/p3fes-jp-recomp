@@ -2906,6 +2906,9 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
         {
             const bool freshEntry = (ctx->pc == 0x5395B0u);
             const uint32_t obj = getRegU32(ctx, 4);
+            // C-116 追加（只读）：0x5395B0 在 [obj+0x98]!=0 时跳过泵 0x539460。
+            // ra 是调用点（该入口无静态 caller，应为 vtable 分发），用来区分“没人调 0x5395B0”与“f98 挡掉”。
+            const uint32_t ra = freshEntry ? getRegU32(ctx, 31) : 0u;
 
             static const bool s_pcmDrain = []
             {
@@ -2918,6 +2921,26 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (!freshEntry)
             {
                 return;
+            }
+
+            // C-116：观察每帧输出步进本身是否还在被调用（第 25 帧后全链停）。
+            {
+                const uint32_t ret = getRegU32(ctx, 2);
+                const uint32_t f98 = (obj >= 0x100000u && obj < 0x2000000u) ? FAST_READ16(obj + 0x98u) : 0u;
+                static uint32_t s_n = 0u;
+                static uint32_t s_lastKey = 0xFFFFFFFFu;
+                const uint32_t n = s_n++;
+                const uint32_t key = (f98 << 16) ^ (ret & 0xFFFFu);
+                if (n < 24u || key != s_lastKey || (n % 256u) == 0u)
+                {
+                    s_lastKey = key;
+                    RUNTIME_LOG("[out] n=" << std::dec << n
+                                           << " obj=0x" << std::hex << obj
+                                           << " ra=0x" << ra
+                                           << " f98=0x" << f98
+                                           << " ret=0x" << ret
+                                           << std::dec << std::endl);
+                }
             }
 
             // 通用采样/快照：复用本 hook（PS2X_STREAM_PROBE 已安装），不新增 hook。
@@ -3155,6 +3178,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t pc = ctx->pc;
             const bool freshEntry = (pc == 0x539460u || pc == 0x539978u);
             const uint32_t obj = freshEntry ? getRegU32(ctx, 4) : 0u;
+            const uint32_t ra = freshEntry ? getRegU32(ctx, 31) : 0u; // C-116：入口 ra（泵的实际调用点）
 
             // 调用前后的快照：用来判定“输入被消耗”还是“输出写不进去”。
             const bool snapValid = freshEntry && pc == 0x539460u && obj >= 0x100000u && obj < 0x2000000u;
@@ -3211,6 +3235,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 RUNTIME_LOG("[stage] n=" << std::dec << n
                                          << " pc=0x" << std::hex << pc
                                          << " obj=0x" << obj
+                                         << " ra=0x" << ra
                                          << " ret=0x" << getRegU32(ctx, 2)
                                          << " f4=0x" << (valid ? FAST_READ32(obj + 4u) : 0u)
                                          << " f98=0x" << (valid ? FAST_READ16(obj + 0x98u) : 0u)

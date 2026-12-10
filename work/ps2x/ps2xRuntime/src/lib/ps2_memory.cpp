@@ -1377,6 +1377,38 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                 }
             }
 
+            // [EXPERIMENT] C-145：IPU 通道只读探针（默认关，PS2X_IPUCAP=1 打开）。
+            // 影片压缩页经 IPU_TO(0x1000B000)/IPU_FROM(0x1000B400) 提交，
+            // 而 runtime 目前对这两个通道没有任何搬运实现。先确认 guest 是否真的在用它们。
+            if (channelBase == 0x1000B000u || channelBase == 0x1000B400u)
+            {
+                static const bool s_ipuCapEnabled = []
+                {
+                    const char *v = std::getenv("PS2X_IPUCAP");
+                    return v != nullptr && v[0] == '1' && v[1] == '\0';
+                }();
+                if (s_ipuCapEnabled)
+                {
+                    static std::atomic<uint32_t> s_ipuDma{0u};
+                    const uint32_t nIp = s_ipuDma.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                    if (nIp <= 40u || (nIp % 200u) == 0u)
+                    {
+                        const uint32_t tadr = m_ioRegisters[channelBase + 0x30u];
+                        const uint32_t madrW = (madr < 0x02000000u) ? *reinterpret_cast<const uint32_t *>(m_rdram + madr) : 0u;
+                        const uint32_t madrW1 = (madr + 4u < 0x02000000u) ? *reinterpret_cast<const uint32_t *>(m_rdram + madr + 4u) : 0u;
+                        RUNTIME_LOG("[ipucap] n=" << std::dec << nIp
+                                                  << " ch=" << ((channelBase == 0x1000B000u) ? "TO" : "FROM")
+                                                  << " chcr=0x" << std::hex << value
+                                                  << " madr=0x" << madr
+                                                  << " qwc=0x" << qwc
+                                                  << " tadr=0x" << tadr
+                                                  << " w0=0x" << madrW
+                                                  << " w1=0x" << madrW1
+                                                  << std::dec << std::endl);
+                    }
+                }
+            }
+
             if (tryProcessScratchpadDma(channelBase, value))
             {
                 return true;

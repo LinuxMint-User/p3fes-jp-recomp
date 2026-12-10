@@ -1452,6 +1452,118 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                 return true;
             }
 
+            // [EXPERIMENT] C-151：0x1000B400（IPU 通道，D_STAT bit4）的“完成”语义。
+            // 背景（C-150）：guest 影片 BS 环用该通道的 MADR 反推已消费页号
+            // （0x5950A8 → 0x594BE8），而 runtime 之前对这条通道既不搬运也不推进 MADR，
+            // 导致 bsC 恒 0、BS 队列只进不出。这里只补硬件语义：按 tag 的 qwc 累加，
+            // 完成时 MADR=最后一段数据末尾、TADR=链尾，清 STR 并置 D_STAT（不碰 guest 记账字段）。
+            // 开关：PS2X_IPUDMA=1 开启；默认 0（基线）。日志标签 [ipudma]。
+            if (channelBase == 0x1000B400u)
+            {
+                static const bool s_ipuDmaDoneEnabled = []
+                {
+                    const char *v = std::getenv("PS2X_IPUDMA");
+                    return v != nullptr && v[0] == '1' && v[1] == '\0';
+                }();
+                if (s_ipuDmaDoneEnabled)
+                {
+                    const uint32_t mode = (value >> 2) & 0x3u;
+                    uint32_t endMadr = madr;
+                    uint32_t tagCount = 0u;
+                    uint64_t totalQwc = 0ull;
+
+                    if (mode == 0u)
+                    {
+                        const uint32_t qwc = m_ioRegisters[channelBase + 0x20u] & 0xFFFFu;
+                        totalQwc = qwc;
+                        endMadr = madr + qwc * 16u;
+                        m_ioRegisters[channelBase + 0x20u] = 0u;
+                    }
+                    else if (mode == 1u)
+                    {
+                        uint32_t tagAddr = m_ioRegisters[channelBase + 0x30u];
+                        for (uint32_t guard = 0u; guard < 4096u; ++guard)
+                        {
+                            uint32_t physTag = 0u;
+                            try
+                            {
+                                physTag = translateAddress(tagAddr);
+                            }
+                            catch (const std::exception &)
+                            {
+                                break;
+                            }
+                            if (physTag + 16u > PS2_RAM_SIZE)
+                                break;
+
+                            const uint64_t tag = loadScalar<uint64_t>(m_rdram + physTag, 0u, 16u, "ipu dma tag", tagAddr);
+                            const uint16_t tagQwc = static_cast<uint16_t>(tag & 0xFFFFu);
+                            const uint32_t id = static_cast<uint32_t>((tag >> 28) & 0x7u);
+                            const uint32_t addr = static_cast<uint32_t>((tag >> 32) & 0x7FFFFFFFu);
+                            ++tagCount;
+
+                            uint32_t dataAddr = 0u;
+                            bool hasPayload = (tagQwc > 0u);
+                            bool endChain = false;
+                            switch (id)
+                            {
+                            case 0: // REFE：数据在地址字段，链结束
+                                dataAddr = addr;
+                                tagAddr = tagAddr + 16u;
+                                endChain = true;
+                                break;
+                            case 1: // CNT：数据紧跟 tag
+                                dataAddr = tagAddr + 16u;
+                                tagAddr = dataAddr + static_cast<uint32_t>(tagQwc) * 16u;
+                                break;
+                            case 2: // REF：数据紧跟 tag，下一 tag 在数据之后
+                                dataAddr = tagAddr + 16u;
+                                tagAddr = addr;
+                                break;
+                            case 3: // REFS：数据在地址字段，下一 tag 紧跟当前 tag
+                                dataAddr = addr;
+                                tagAddr = tagAddr + 16u;
+                                break;
+                            default:
+                                hasPayload = false;
+                                endChain = true;
+                                break;
+                            }
+
+                            if (hasPayload)
+                            {
+                                totalQwc += tagQwc;
+                                endMadr = dataAddr + static_cast<uint32_t>(tagQwc) * 16u;
+                            }
+                            if (endChain)
+                                break;
+                        }
+                        m_ioRegisters[channelBase + 0x30u] = tagAddr;
+                    }
+
+                    if (mode == 0u || mode == 1u)
+                    {
+                        m_ioRegisters[channelBase + 0x10u] = endMadr & 0x7FFFFFF0u;
+                        completeDmacChannel(channelBase, 4u);
+
+                        static std::atomic<uint32_t> s_ipuDmaDone{0u};
+                        const uint32_t nDone = s_ipuDmaDone.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                        if (nDone <= 40u || (nDone % 200u) == 0u)
+                        {
+                            RUNTIME_LOG("[ipudma] n=" << std::dec << nDone
+                                                      << " mode=" << mode
+                                                      << " tags=" << tagCount
+                                                      << " bytes=0x" << std::hex << (totalQwc * 16ull)
+                                                      << " madr=0x" << madr
+                                                      << "->0x" << (endMadr & 0x7FFFFFF0u)
+                                                      << " chcr=0x" << value
+                                                      << std::dec << std::endl);
+                        }
+                    }
+                    return true;
+                }
+            }
+
             if ((channelBase == 0x1000A000u || channelBase == 0x10009000u || channelBase == 0x10008000u) && (m_gsVRAM || channelBase == 0x10008000u))
             {
                 auto enqueueTransfer = [&](uint32_t srcAddr, uint32_t qwCount)

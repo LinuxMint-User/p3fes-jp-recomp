@@ -17,15 +17,14 @@
 |---|---|
 | 启动 | 通过 |
 | 标题 | 通过 |
-| OP | 基线冻结在 `served=3`；`PS2X_MOVIE_CLOCK_EXP=1` 可推到 25 帧，`+PS2X_MOVIE_QALIGN=1` 到 26 帧后停。停帧根因已定位（C-150）：`0x5950A8` 依赖 DMA 的 MADR 推进来计算消费，而 runtime 对 `0x1000B400` 通道无搬运、MADR 不前进 → 消费页号恒 0 → BS 队列填满 → 待解单元饿死 |
+| OP | 通过（C-152）：`0x1000B400` 补 DMA 完成语义后（C-151）OP2 完整播放。播完后进程自动退出，根因=尾跳 `0x5016C0` 无函数表项（C-153，层 1） |
 | 3D | 未到达 |
 
-## 当前主线（补 DMA 完成语义，让 guest 自己的消费记账转起来）
+## 当前主线（OP 已解冻；修 OP 结束后的退出）
 
-1. 架构判定（C-146/C-147）：`0x501708` 只是 guest ELF 的导入桩，libmpeg/IOP MPEG 模块从未加载；guest 无解码器；IPU 区间全程 27 次写且全为 CHCR=0，无 CMD/CTRL/FIFO 写入。→ B 路线不可行。
-2. 字段语义（C-150 事实）：BS 对象 `mpegAddr+0x48`：`+0x0C`=消费页号 C、`+0x10`=已产未消费整页数 N、`+0x14`=页内写偏移 O、`+0x18`=环字节数（P<<11）、`+0x48`=累计产出字节；写指针=`((C+N)<<11)+O`，空闲=`((P−N)<<11)−0x1000−O`。
-3. 根因（C-150）：`0x5950A8` 读 DMA 通道当前 `MADR` 换算消费页 `p`，算 `a0=(p+P−C)%P` 后再写 C/N。runtime 对 `0x1000B400` 无搬运、`MADR` 不前进 → `p≡C` → `a0=0` → 永不消费（实测 `bsC` 恒 0、`bs10` 0x74→0xfd）。
-4. 修法：补该通道的“DMA 完成”硬件语义（按 tag 累加字节推进 `MADR`、置 `D_STAT`、清 BUSY），**不改 guest 记账字段**；这正是 legacy `RING_CONSUME` 三次失败的教训（C-149）。
+1. 已验证（C-151）：`0x1000B400` 链模式按 tag 累加 `qwc` 推进 MADR、清 STR、置 D_STAT；`bsC` 恢复前进并回绕、`bs10` 回落、`bs14` 回绕，OP2 完整播放（C-152）。不改 guest 记账字段。
+2. 播完后的自动退出（C-153，层 1）：`0x595C60` 尾跳 `0x5016C0`（`jr $ra; addiu v0,1`）无函数表项 → `missing-target` → 主循环退出。`p3fes.toml` 把 `sub_005016C0@0x005016C0` 误放在 `[performance] critical`（L7584），应移入 `entry_points`（L224）后重新生成。
+3. 修好后退回 `PS2X_MOVIE_QALIGN=0` 回归，若闸门自然打开则删除托底补丁（`MPEG.cpp:2646-2671`、`:7942-7958`）。
 
 ## 旧线索（OP 供给链，已被 C-116 收敛为下游）
 
@@ -44,11 +43,10 @@
 
 ## 下一步
 
-1. 实现 `0x1000B400` 通道的 DMA 完成语义：链模式按 tag 累加 `qwc`（0x80 qword = 0x800 字节/页），完成时 `MADR += 总字节`、置 `D_STAT`、清 BUSY/CIP；带开关，默认关。
-2. 首轮只验证硬件语义：`[ipudma]` 打印每次推进量与 `bsC/bs10`，确认 `bsC` 开始前进、`bs10` 回落、`bs14` 回绕正确。
-3. 验证通过后，再评估是否把解码数据源切到 guest 页（可选）；不切也能让 guest 播放器继续步进。
-4. 回归：`PS2X_MOVIE_QALIGN` 置 0 复验，若闸门自然打开则删除托底补丁（`MPEG.cpp:2646-2671`、`:7942-7958`）。
-5. 开关现状：`PS2X_MOVIE_CLOCK_EXP=1`、`PS2X_MOVIE_QALIGN=1`、`PS2X_IPUCAP=0`。
+1. 修退出（C-153，层 1）：把 `sub_005016C0@0x005016C0` 从 `[performance] critical` 移到 `entry_points`，重新生成产物（新 tag）并 `ln -sfn` 切换，构建后验证 OP 播完能进标题。
+2. 回归：`PS2X_MOVIE_QALIGN=0` 复验，若闸门自然打开则删除托底补丁（`MPEG.cpp:2646-2671`、`:7942-7958`）。
+3. 完整 OP 复跑，确认 `[ipudma]` 全程不停；进入标题/3D 后记录下一个失败点。
+4. 开关现状：`PS2X_MOVIE_CLOCK_EXP=1`、`PS2X_MOVIE_QALIGN=1`、`PS2X_IPUCAP=0`、`PS2X_IPUDMA=1`、`RUN_SECONDS=1800`。
 
 ## 冷启动验收（待做）
 

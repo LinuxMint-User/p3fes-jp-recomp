@@ -1346,6 +1346,45 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 
     if (address >= 0x10008000 && address < 0x1000F000)
     {
+        // [EXPERIMENT] C-145b：IPU 寄存器写入统计（PS2X_IPUCAP=1，只读）。
+        // 目的：确认压缩数据到底走哪个 IPU 寄存器（CMD/IN_FIFO/BUSDIR/FROM），
+        // 因为实测 IPU_TO DMA 一次都没启动。
+        if (address >= 0x1000B000u && address < 0x1000B100u)
+        {
+            static const bool s_ipuRegEnabled = []
+            {
+                const char *v = std::getenv("PS2X_IPUCAP");
+                return v != nullptr && v[0] == '1' && v[1] == '\0';
+            }();
+            if (s_ipuRegEnabled)
+            {
+                static std::atomic<uint32_t> s_regCnt[64];
+                static std::atomic<uint32_t> s_regTotal{0u};
+                const uint32_t regIdx = ((address - 0x1000B000u) >> 2) & 63u;
+                s_regCnt[regIdx].fetch_add(1u, std::memory_order_relaxed);
+                const uint32_t regTot = s_regTotal.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (regTot <= 40u || (regTot % 1000u) == 0u)
+                {
+                    RUNTIME_LOG("[ipureg] n=" << std::dec << regTot
+                                              << " off=0x" << std::hex << (address - 0x1000B000u)
+                                              << " val=0x" << value
+                                              << std::dec << std::endl);
+                }
+                if (regTot == 2000u)
+                {
+                    std::ostringstream oss;
+                    for (uint32_t i = 0u; i < 64u; ++i)
+                    {
+                        const uint32_t c = s_regCnt[i].load(std::memory_order_relaxed);
+                        if (c != 0u)
+                        {
+                            oss << " 0x" << std::hex << (i << 2) << "=" << std::dec << c;
+                        }
+                    }
+                    RUNTIME_LOG("[ipureg-sum]" << oss.str() << std::endl);
+                }
+            }
+        }
         if ((address & 0xFF) == 0x00 && (value & 0x100))
         {
             const auto dctrlIt = m_ioRegisters.find(0x1000E000u);

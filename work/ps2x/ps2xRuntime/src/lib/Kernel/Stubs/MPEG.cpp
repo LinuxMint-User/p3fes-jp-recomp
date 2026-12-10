@@ -2643,6 +2643,28 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             const uint32_t a0 = getRegU32(ctx, 4);
             const uint32_t a2 = getRegU32(ctx, 6);
             const uint32_t ra = getRegU32(ctx, 31);
+            // C-136 [EXPERIMENT] 在 guest 就绪判定入口做队列记账对齐（PS2X_MOVIE_QALIGN=1）。
+            // 上一版放在出帧路径，但出帧停了就永远执行不到；这里每次判定前托底到 3。
+            if (pc == 0x596318u)
+            {
+                static const bool s_qalign = []()
+                {
+                    const char *v = std::getenv("PS2X_MOVIE_QALIGN");
+                    return v != nullptr && v[0] == '1' && v[1] == '\0';
+                }();
+                if (s_qalign && a0 >= 0x100000u && a0 < 0x2000000u)
+                {
+                    const uint32_t inner = FAST_READ32(a0 + 0x1FC0u);
+                    if (inner >= 0x100000u && inner < 0x2000000u)
+                    {
+                        const uint32_t qp = inner + 0x1128u + 0xCu;
+                        if (FAST_READ32(qp) < 3u)
+                        {
+                            FAST_WRITE32(qp, 3u);
+                        }
+                    }
+                }
+            }
             switch (pc)
             {
             case 0x596318u: sub_00596318_0x596318(rdram, ctx, runtime); break;

@@ -2691,7 +2691,8 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                           : (pc == 0x55B918u) ? 8
                           : (pc == 0x558BE8u) ? 9 : 10;
             const uint32_t n = s_n[idx].fetch_add(1u, std::memory_order_relaxed);
-            if ((n % 20u) != 0u)
+            const uint32_t step = (pc == 0x559588u) ? 10u : 20u; // C-126：0x559588 按 a0 看各脚本 id 的返回
+            if ((n % step) != 0u)
             {
                 return;
             }

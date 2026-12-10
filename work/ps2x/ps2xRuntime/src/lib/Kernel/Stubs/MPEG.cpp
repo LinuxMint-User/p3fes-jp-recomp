@@ -3201,6 +3201,13 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                 const uint32_t subBusy = subValid ? FAST_READ32(sub + 0xCu) : 0u;
                 // 0x5392D8 用 R=[[obj+8]+0x10] 与 +0x50/+0x54/+0x58/+0x70 算 +0x90/+0x94；R=0 时两者都得 0。
                 const uint32_t r = subValid ? FAST_READ32(sub + 0x10u) : 0u;
+                // C-116 追加（只读）：obj+0x18 是输出驱动对象（54A7B0 经 vtable+0x24 向它要已传输字节），
+                // 连同 [0x789028]（传输完成计数，唯一写点 0x53F608）一起打出来，判定消费侧是否整条停摆。
+                const auto inGuestRam = [](uint32_t a) { return a >= 0x100000u && a < 0x2000000u; };
+                const uint32_t drv = valid ? FAST_READ32(obj + 0x18u) : 0u;
+                const uint32_t drvVt = inGuestRam(drv) ? FAST_READ32(drv) : 0u;
+                const uint32_t drvM24 = inGuestRam(drvVt) ? FAST_READ32(drvVt + 0x24u) : 0u;
+                const uint32_t g789028 = FAST_READ32(0x789028u);
                 RUNTIME_LOG("[stage] n=" << std::dec << n
                                          << " pc=0x" << std::hex << pc
                                          << " obj=0x" << obj
@@ -3236,6 +3243,10 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
                                          << " preAcc=0x" << preAcc
                                          << " wp=0x" << (valid && FAST_READ32(obj + 0x7Cu) >= 0x100000u && FAST_READ32(obj + 0x7Cu) < 0x2000000u ? FAST_READ32(FAST_READ32(obj + 0x7Cu) + 0x1Cu) : 0u)
                                          << " acc=0x" << (valid && FAST_READ32(obj + 0x7Cu) >= 0x100000u && FAST_READ32(obj + 0x7Cu) < 0x2000000u ? FAST_READ32(FAST_READ32(obj + 0x7Cu) + 0x98u) : 0u)
+                                         << " drv=0x" << drv
+                                         << " drvVt=0x" << drvVt
+                                         << " drvM24=0x" << drvM24
+                                         << " g789028=0x" << g789028
                                          << std::dec << std::endl);
             }
         }

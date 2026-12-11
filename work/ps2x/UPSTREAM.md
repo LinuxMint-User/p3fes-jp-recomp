@@ -30,6 +30,8 @@
 | `ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp`、`src/lib/ps2_runtime.cpp` | 2026-12-10 第三批：删除 MPEG.cpp 68 个探针钩子、streamProbe 安装链与 `movieTraceEnabled`；删除 ps2_runtime.cpp 常驻 `[startmiss]`/`[mvch]`/`[mvmcall]`/`[mvckpt]` 探针 | OP 回归通过（2026-12-10） |
 | `ps2xRuntime/src/lib/ps2_memory.cpp` | C-151：`0x1000B400`（IPU 通道）补 DMA 完成语义——链模式按 tag qwc 累加，完成时推进 MADR、清 STR、置 D_STAT bit4；`PS2X_IPUDMA=1` 门控（默认关）+ `[ipudma]` 日志。不改 guest 记账字段 | 已验证（bsC 前进并回绕、bs10 回落、OP 播放） |
 | `ps2xRecomp/src/lib/ps2_recompiler.cpp`、`include/ps2recomp/types.h`、`src/lib/config_manager.cpp` | 方案 A（C-157）：`[general] auto_entry_scan`（默认开）。在 `discoverAdditionalEntryPoints()` 内扫描非代码区 4 字节字，识别“连续 ≥3 个指向已解码指令”的指针表并注入 `guestFallbackEntryAddresses`；复用现有内部入口切片/独立入口合成路径。日志 `[auto-entry] scanned=… accepted=…`。未新增 `ElfParser` 访问器：`Section.data` 已暴露原始字节 | 已验证（2026-12-10） |
+| `ps2xRuntime/src/lib/game_overrides.cpp` | C-158 只读探针：`PS2X_EVT_PROBE=1` 时用 `PS2_REGISTER_GAME_OVERRIDE` 安装 `0x36DA20/0x3B5530/0x3B5B20/0x3B5870/0x108590/0x3669C0/0x3B55D0/0x10A6A0` 只读钩子（`[evt]`/`[evtload]`/`[evt1shot]`/`[evtint]`/`[rate]`），不改 guest 状态；标 `TODO(remove)` | 已跑机（C-159，只读；待归因结束后删除） |
+| `ps2xRuntime/src/lib/game_overrides.cpp` | C-160~C-168 只读探针扩展：`0x10A5B0`(`[evtread]`)、`0x10A560`(`[evtwait]`)、`0x194CC0`(`[evtnew]`)、`0x397400`(`[evtmesno]`)、`0x397410`(`[evtquery]`)、`0x397FD0`(`[evtobj]`)、`0x3941E0`(`[evtbuild]`)、`0x3A2FB0`/`0x39F300` 计数、`0x393D20`(`[evtreset]`)、`0x36E1F0`(`[evtrebuild]`)；`[evtsec]` 对前 4 个不同事件对象枚举段表；全部只读，`PS2X_EVT_PROBE=1` 门控 | 已跑机（C-167/C-168，只读；归因结束后随整组探针删除） |
 
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 

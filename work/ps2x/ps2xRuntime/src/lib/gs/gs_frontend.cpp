@@ -1353,15 +1353,15 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         t.csm = static_cast<uint8_t>((value >> 55) & 0x1);
         t.csa = static_cast<uint8_t>((value >> 56) & 0x1F);
         t.cld = static_cast<uint8_t>((value >> 61) & 0x7);
-        // [PROBE] PS2X_GS_TEX0LOG=1：打印 0x3780~0x3800 这一段 TEX0 写入，
-        // 用于确认"游戏到底写没写过 tbp=0x37c0"（PCSX2 的 T4 1024×512 就在 0x37c0）。
+        // [PROBE] PS2X_GS_TEX0LOG=1：打印 0x2B00~0x3B00 的 TEX0 写入（含 0x2BC0 整屏层与
+        // 0x3780 图集区），用于确认游戏实际写的 tbw/tw/th 与所属 context（C-216）。
         {
             static const bool s_tex0Log = []
             {
                 const char *v = std::getenv("PS2X_GS_TEX0LOG");
                 return v != nullptr && v[0] == '1';
             }();
-            if (s_tex0Log && t.tbp0 >= 0x2B00u && t.tbp0 <= 0x2E00u)
+            if (s_tex0Log && t.tbp0 >= 0x2B00u && t.tbp0 <= 0x3B00u)
             {
                 std::printf("[tex0] t=%llu ctx=%d raw=%016llx tbp=0x%04x tbw=%u psm=0x%02x tw=%u th=%u "
                             "cbp=0x%04x cpsm=0x%02x csm=%u csa=%u\n",
@@ -1578,7 +1578,7 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
     {
         m_texa.ta0 = static_cast<uint8_t>(value & 0xFFu);
         m_texa.aem = ((value >> 15) & 0x1u) != 0u;
-        m_texa.ta1 = static_cast<uint8_t>((value >> 32) & 0xFFu);
+        m_texa.ta1 = static_cast<uint8_t>((value >> 16) & 0xFFu);
         PS2_IF_AGRESSIVE_LOGS({
             const uint32_t texaIndex = s_debugTexaWriteCount.fetch_add(1u, std::memory_order_relaxed);
             if (texaIndex < 24u)

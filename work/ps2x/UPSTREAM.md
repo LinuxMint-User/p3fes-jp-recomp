@@ -36,7 +36,7 @@
 | `ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp`、`src/lib/ps2_runtime.cpp`、`src/lib/Kernel/Stubs/Pad.cpp` | C-198 只读探针：`PS2X_VU0_PROBE=1` 时打 `[vif0]`（VIF0 包/MPG/MSCAL/MSCNT 计数，`[vif0:mpg]`/`[vif0:start]` 前 8 条）、`[vu0mp]`（`executeVU0Microprogram` 前 8 次+每 300 次）；VIF0 的 MSCAL/MSCNT 分支只记录仍按原行为 `break`，不改变 guest 行为。`PS2X_PAD_PROBE=1` 时 `[pad:chg]` 只在按键/摇杆变化时打印（上限 200 条） | 已跑机（C-199，只读；TODO(remove)） |
 | `ps2xRuntime/src/lib/ps2_pad.cpp` | C-202：首次 `readState` 时 `SetGamepadMappings()` 注册本机手柄 GUID `030000003d4100003121000000010000`（`413d:2131 "Generic X-Box pad"`，GLFW 3.4 自带映射表没有）；`PS2X_PAD_MAP=0` 可关。不改 guest 语义，只补 host 输入映射 | 已跑机验证（C-203） |
 | `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-204 只读探针：`dispatchGuestBranch` 入口按 `sourcePc` 打印 `[mv]`：`0x1E0F78`→`f21(camYaw)`+基矩阵前 8 个 float、`0x1E0F90`→`f23(stick)`+矩阵、`0x1E0FA8`→最终基+`yawSum`+unit 节点位置 `[+0x30..0x38]`（`PS2X_MOVE_PROBE=1` 门控，只读不写 guest 内存） | 已跑机（C-206/C-207/C-208，只读；TODO(remove)） |
-| `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-209 只读探针：`dispatchGuestBranch` 入口按 `targetPc` 计数地面/碰撞链（`0x1CEB00/0x317630/0x311380/0x31E170/0x1EDBA0/0x1EED30/0x1E9020`）与 HBN 装载（`0x1E6E50/0x1E7430/0x1E7610`），每 100 万次分发打印 `[hit]` 汇总（`PS2X_HIT_PROBE=1` 门控，只读） | 待跑机（C-209） |
+| `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-209/C-210 只读探针：`dispatchGuestBranch` 入口按 `targetPc` 计数地面/碰撞链（`0x1CEB00/0x317630/0x311380/0x31E170/0x1EDBA0/0x1EED30/0x1E9020`）、HBN 装载（`0x1E6E50/0x1E7430/0x1E7610`）、槽位注册（`0x317350/0x316FC0/0x316590/0x316E70/0x319870`）与 `0x317630` 内调（`0x31D8C0/0x31DCA0/0x31F4C0`），每 100 万次分发打印 `[hit]` 汇总 + 前几次 `upd4 mgr=`/`reg`/`hbnload` 参数（`PS2X_HIT_PROBE=1` 门控，只读） | 已跑机（C-210，只读；TODO(remove)） |
 
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 

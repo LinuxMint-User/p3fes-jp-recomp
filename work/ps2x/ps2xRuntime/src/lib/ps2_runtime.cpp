@@ -1593,10 +1593,11 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             }
         }
     }
-    // [hitprobe] C-209：场地地面/碰撞查询链是否被调用（只读，PS2X_HIT_PROBE=1 门控）
+    // [hitprobe] C-209/C-210：场地地面/碰撞查询链是否被调用（只读，PS2X_HIT_PROBE=1 门控）
     //   判读：actor/upd4/colUpd 全 0 → 玩家更新没接碰撞；
     //         colQ/colEnt/colSet/tri 有计数 → 查询在跑，转查“返回无地面/结果未用”；
-    //         hbn 全 0 → HBN 碰撞数据没装载。
+    //         hbn 全 0 → HBN 碰撞数据没装载；
+    //         reg350>0 而 regFC0/reg870=0 → 槽位注册被 unit+0xD8 bit0x1000 拦住（C-210）。
     {
         static const bool hitProbeEnabled = std::getenv("PS2X_HIT_PROBE") != nullptr;
         if (hitProbeEnabled)
@@ -1605,7 +1606,9 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             static uint32_t s_colEnt = 0, s_colSet = 0, s_tri = 0;
             static uint32_t s_hbnA = 0, s_hbnB = 0, s_hbnC = 0;
             static uint32_t s_mvSet = 0, s_mvBasis = 0, s_mvSpd = 0, s_srcCol = 0;
-            static uint32_t s_logTri = 0, s_logHbn = 0, s_dump = 0;
+            static uint32_t s_reg350 = 0, s_regFC0 = 0, s_reg590 = 0, s_regE70 = 0, s_reg870 = 0;
+            static uint32_t s_colCb = 0, s_colTgt = 0, s_colF4 = 0;
+            static uint32_t s_logTri = 0, s_logHbn = 0, s_logUpd = 0, s_logReg = 0, s_dump = 0;
             switch (targetPc)
             {
             case 0x1CEB00u: ++s_actor;  break; // 场地 actor 更新（0x1CEE98 -> 0x317630）
@@ -1619,8 +1622,16 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             case 0x1E7430u: ++s_hbnB;   break; // HBN 装载
             case 0x1E7610u: ++s_hbnC;   break; // HBN 加载（field/pack）
             case 0x1E1730u: ++s_mvSet;   break; // 移动参数写入
-            case 0x1ADB80u: ++s_mvBasis; break; // 位移基写入（0x1E0FC8 死块内）
-            case 0x1AE060u: ++s_mvSpd;   break; // 动画速度写入（同一死块）
+            case 0x1ADB80u: ++s_mvBasis; break; // 位移基写入
+            case 0x1AE060u: ++s_mvSpd;   break; // 动画速度写入
+            case 0x317350u: ++s_reg350; break; // 单元碰撞装载入口（读 unit+0xD8 & 0x1000）
+            case 0x316FC0u: ++s_regFC0; break; // 写 manager+i*0x74+0x11C 槽
+            case 0x316590u: ++s_reg590; break; // 取碰撞源（0x317350 调）
+            case 0x316E70u: ++s_regE70; break; // 另一条注册入口
+            case 0x319870u: ++s_reg870; break; // 另一条注册入口（写 +0x11C）
+            case 0x31D8C0u: ++s_colCb;  break; // 0x317630 内调
+            case 0x31DCA0u: ++s_colTgt; break; // 0x317630 内调
+            case 0x31F4C0u: ++s_colF4;  break; // 0x317630 内调
             default: break;
             }
             if (sourcePc == 0x1CEE98u) ++s_srcCol;
@@ -1632,11 +1643,25 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                             << " ra=0x" << sourcePc << std::dec << std::endl);
                 ++s_logTri;
             }
+            if (targetPc == 0x317630u && s_logUpd < 4u)
+            {
+                RUNTIME_LOG("[hit] upd4#" << s_logUpd << " mgr=0x" << std::hex << GPR_U32(ctx, 4)
+                            << " ra=0x" << sourcePc << std::dec << std::endl);
+                ++s_logUpd;
+            }
+            if ((targetPc == 0x316FC0u || targetPc == 0x319870u) && s_logReg < 6u)
+            {
+                RUNTIME_LOG("[hit] reg tgt=0x" << std::hex << targetPc
+                            << " a0=0x" << GPR_U32(ctx, 4) << " a1=0x" << GPR_U32(ctx, 5)
+                            << " a2=0x" << GPR_U32(ctx, 6) << " ra=0x" << sourcePc << std::dec << std::endl);
+                ++s_logReg;
+            }
             if ((targetPc == 0x1E6E50u || targetPc == 0x1E7430u || targetPc == 0x1E7610u) && s_logHbn < 6u)
             {
                 RUNTIME_LOG("[hit] hbnload tgt=0x" << std::hex << targetPc
                             << " a0=0x" << GPR_U32(ctx, 4)
-                            << " a1=0x" << GPR_U32(ctx, 5) << std::dec << std::endl);
+                            << " a1=0x" << GPR_U32(ctx, 5)
+                            << " ra=0x" << sourcePc << std::dec << std::endl);
                 ++s_logHbn;
             }
             if ((++s_dump % 1000000u) == 0u)
@@ -1646,6 +1671,9 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                             << " colEnt=" << s_colEnt << " colSet=" << s_colSet
                             << " tri=" << s_tri
                             << " hbn=" << s_hbnA << "/" << s_hbnB << "/" << s_hbnC
+                            << " reg=" << s_reg350 << "/" << s_regFC0 << "/" << s_reg590
+                            << "/" << s_regE70 << "/" << s_reg870
+                            << " cb=" << s_colCb << "/" << s_colTgt << "/" << s_colF4
                             << " mv=" << s_mvSet << "/" << s_mvBasis << "/" << s_mvSpd
                             << " srcCol=" << s_srcCol << std::endl);
             }

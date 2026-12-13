@@ -689,15 +689,20 @@ namespace
                                              << " aa=" << evtRead32(rdram, 0x8386AAu) << std::endl);
                 if (idx == 1)
                 {
-                    // 记录表基址由 0x3BD3A0 固定返回 0x95D558；步长 24 字节。
-                    const uint32_t rec = 0x95D558u + getRegU32(ctx, 5) * 24u;
-                    RUNTIME_LOG("[evtrec] i=" << getRegU32(ctx, 5) << " rec=0x" << std::hex << rec
+                    // 0x3BD3A0 固定返回 0x95D558；表指针 = [0x95D558]，记录 = 表 + idx*24。
+                    const uint32_t table = evtRead32(rdram, 0x95D558u);
+                    const uint32_t rec = table + getRegU32(ctx, 5) * 24u;
+                    RUNTIME_LOG("[evtrec] i=" << getRegU32(ctx, 5) << " tbl=0x" << std::hex << table
+                                              << " rec=0x" << rec
                                               << " w=" << evtRead32(rdram, rec)
                                               << "," << evtRead32(rdram, rec + 4u)
                                               << "," << evtRead32(rdram, rec + 8u)
                                               << "," << evtRead32(rdram, rec + 12u)
                                               << "," << evtRead32(rdram, rec + 16u)
                                               << "," << evtRead32(rdram, rec + 20u) << std::dec
+                                              << " id=" << (evtRead32(rdram, rec + 4u) & 0xFFFFu)
+                                              << " b6=" << ((evtRead32(rdram, rec + 4u) >> 16) & 0xFFu)
+                                              << " b7=" << ((evtRead32(rdram, rec + 4u) >> 24) & 0xFFu)
                                               << std::endl);
                 }
             }

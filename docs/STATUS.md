@@ -47,7 +47,7 @@
 1. 当前（C-213）：再跑一轮，看 `reg870 … d8/uDC/u1E8/u3F4`、`regFC0 … uDC14/m3F4`、`q=…/0x31D5B0`：`uDC14=0` → 条目源为空（碰撞数据未绑定）；`u1E8` 与 `regFC0 mgr` 不同 → 两套 manager；`0x31D5B0` 有计数 → `0x3F4` 创建路径在跑。
 2. 备查（C-206）：移动用的 `[[0x7D0050]+4]+0x10` 矩阵不随相机旋转更新，但该角度 `f21` 在 `0x1E0F90` 被丢弃，不是方向固定的原因；碰撞修好后再评估。
 3. 已暂停：首句语音循环（C-166～C-189，C-190 记录暂停点）。恢复时先跑 `[evtctx]` 判“表 `[0x95D624]` 未装载”还是“键不匹配”。
-4. 3D 画面遗留：C-191 嫌疑清单（mipmap 强制 1、EFU 近似、未识别 VU 指令中止微程序）；已否证 GS 顶点符号扩展与 VU `ft` 目标两条。
+4. 3D 画面遗留：C-191 嫌疑清单（mipmap 强制 1、EFU 近似、未识别 VU 指令中止微程序）；已否证 GS 顶点符号扩展与 VU `ft` 目标两条。C-214：route-b 的 GS 后端继承了 legacy 的纹理页缓存/重叠失效/按写入时刻解码队列，`PS2X_GS_FLUSHALWAYS=1` 已开，待跑一轮判“标题/episode 32 块”是否变化。
 5. 已验证（C-153）：`0x5016C0` 已入表，OP 播完能进标题，不再 `missing-target 0x5016c0`。
 6. 回归：`PS2X_MOVIE_QALIGN=0` 复验，若闸门自然打开则删除托底补丁（`MPEG.cpp:2646-2671`、`:7942-7958`）。
 7. 开关现状：`PS2X_MOVIE_CLOCK_EXP=1`、`PS2X_MOVIE_QALIGN=1`、`PS2X_IPUCAP=0`、`PS2X_IPUDMA=1`、`PS2X_VU0_PROBE=1`、`PS2X_PAD_PROBE=1`、`PS2X_MOVE_PROBE=1`、`PS2X_HIT_PROBE=1`、`RUN_SECONDS=1800`；手柄映射默认开启，`PS2X_PAD_MAP=0` 可关。

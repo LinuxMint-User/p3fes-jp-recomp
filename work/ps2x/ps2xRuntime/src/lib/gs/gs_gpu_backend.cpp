@@ -3291,6 +3291,19 @@ std::unique_ptr<GSRasterBackend> CreateGsRasterBackend()
     RUNTIME_LOG("[gs] backend=" << caps.name << " (PS2X_GS_BACKEND=" << mode << ")"
                                 << " depthTest=" << (caps.depthTest ? 1 : 0)
                                 << " directPresent=" << (caps.directPresent ? 1 : 0) << std::endl);
+    // C-214：启动时打印实验开关的实际取值，堵住“环境变量没传进进程 → 白跑一轮”。
+    {
+        auto envFlag = [](const char *name)
+        {
+            const char *v = std::getenv(name);
+            return (v != nullptr && v[0] == '1') ? 1 : 0;
+        };
+        RUNTIME_LOG("[gs] switches: FLUSHALWAYS=" << envFlag("PS2X_GS_FLUSHALWAYS")
+                    << " FB_TEX_INVALIDATE=" << envFlag("PS2X_GS_FB_TEX_INVALIDATE")
+                    << " TEXCACHE=" << envFlag("PS2X_TEXCACHE")
+                    << " TEXDECODE=" << envFlag("PS2X_TEXDECODE")
+                    << " UPBUF=" << envFlag("PS2X_GS_UPBUF") << std::endl);
+    }
     return backend;
 }
 

@@ -380,12 +380,14 @@ namespace
     {
         static uint32_t s_n = 0u;
         ++s_n;
-        if (s_n <= 30u)
+        const uint32_t proc = getRegU32(ctx, 7);
+        if (s_n <= 30u || proc == 0x36ED20u || proc == 0x1B9620u || proc == 0x1B92E0u)
         {
             RUNTIME_LOG("[evtnew] n=" << s_n << " a0=0x" << std::hex << getRegU32(ctx, 4)
                                       << " str=0x" << getRegU32(ctx, 5) << " a2=0x" << getRegU32(ctx, 6)
-                                      << " proc=0x" << getRegU32(ctx, 7) << " dtor=0x" << getRegU32(ctx, 8)
-                                      << " ctx=0x" << getRegU32(ctx, 9) << std::dec << std::endl);
+                                      << " proc=0x" << proc << " dtor=0x" << getRegU32(ctx, 8)
+                                      << " ctx=0x" << getRegU32(ctx, 9) << " ra=0x" << getRegU32(ctx, 31)
+                                      << std::dec << std::endl);
         }
         sub_00194CC0_0x194cc0(rdram, ctx, runtime);
     }
@@ -509,6 +511,76 @@ namespace
         }
     }
 
+    // 0x1B9620：事件节点 mt 任务。h=a0，node=[h+0x3C]，状态 [node+0]（0..18 查表 0x7C86E0）。
+    // 状态 7 挂载 EventViewer（0x36F2A0）。只在节点/状态变化时打印，用于判断是否每轮新建 node。
+    void evtNodeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t s_n = 0u;
+        static uint32_t s_lastNode = 0xFFFFFFFFu;
+        static uint32_t s_lastSt = 0xFFFFFFFFu;
+        ++s_n;
+        const uint32_t h = getRegU32(ctx, 4);
+        const uint32_t ra = getRegU32(ctx, 31);
+        const uint32_t node = evtRead32(rdram, h + 0x3Cu);
+        const uint32_t st = evtRead32(rdram, node);
+        if (node != s_lastNode || st != s_lastSt || (s_n % 600u) == 1u)
+        {
+            RUNTIME_LOG("[evtnode] n=" << s_n << " h=0x" << std::hex << h << " node=0x" << node
+                                       << " ra=0x" << ra << std::dec << " st=" << st
+                                       << " f4=" << evtRead32(rdram, node + 0x4u)
+                                       << " f14=" << evtRead32(rdram, node + 0x14u)
+                                       << " f3c=0x" << std::hex << evtRead32(rdram, node + 0x3Cu)
+                                       << " f38=0x" << evtRead32(rdram, node + 0x38u) << std::dec
+                                       << std::endl);
+        }
+        s_lastNode = node;
+        s_lastSt = st;
+        sub_001B9620_0x1b9620(rdram, ctx, runtime);
+    }
+
+    // 0x1B92E0：与 0x1B9620 相邻切片的另一入口（a0=管理器, a1=节点）。只计数，确认谁是每帧 proc。
+    void evtNodeInitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t s_n = 0u;
+        ++s_n;
+        if (s_n <= 20u || (s_n % 600u) == 0u)
+        {
+            RUNTIME_LOG("[evtinit] n=" << s_n << " a0=0x" << std::hex << getRegU32(ctx, 4)
+                                       << " a1=0x" << getRegU32(ctx, 5) << " ra=0x" << getRegU32(ctx, 31)
+                                       << std::dec << std::endl);
+        }
+        sub_001B92E0_0x1b92e0(rdram, ctx, runtime);
+    }
+
+    // 0x36F2A0：把 EventViewer（proc=0x36ED20）注册为 mt 任务。记录参数与调用者。
+    void evtMountHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t s_n = 0u;
+        ++s_n;
+        if (s_n <= 30u)
+        {
+            RUNTIME_LOG("[evtmount] n=" << s_n << " a0=0x" << std::hex << getRegU32(ctx, 4)
+                                        << " a1=0x" << getRegU32(ctx, 5) << " ra=0x" << getRegU32(ctx, 31)
+                                        << std::dec << std::endl);
+        }
+        sub_0036F2A0_0x36f2a0(rdram, ctx, runtime);
+    }
+
+    // 0x36ED20：EventViewer 任务入口（调度器 0x194060 经 [h+0x34] 调用）。
+    void evtViewerHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t s_n = 0u;
+        ++s_n;
+        if (s_n <= 30u)
+        {
+            const uint32_t h = getRegU32(ctx, 4);
+            RUNTIME_LOG("[evtview] n=" << s_n << " h=0x" << std::hex << h
+                                       << " scene=0x" << evtRead32(rdram, h + 0x3Cu)
+                                       << " ra=0x" << getRegU32(ctx, 31) << std::dec << std::endl);
+        }
+        sub_0036ED20_0x36ed20(rdram, ctx, runtime);
+    }
+
     // 0x10A6A0：每帧场景更新入口。每秒输出 frame/scene/interp 三类计数。
     void evtFrameHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -614,6 +686,10 @@ namespace
                         runtime.replaceFunction(0x39F300u, &evtMsgDrvHook) &&
                         runtime.replaceFunction(0x393D20u, &evtResetHook) &&
                         runtime.replaceFunction(0x36E1F0u, &evtRebuildHook) &&
+                        runtime.replaceFunction(0x1B9620u, &evtNodeHook) &&
+                        runtime.replaceFunction(0x1B92E0u, &evtNodeInitHook) &&
+                        runtime.replaceFunction(0x36F2A0u, &evtMountHook) &&
+                        runtime.replaceFunction(0x36ED20u, &evtViewerHook) &&
                         runtime.replaceFunction(0x10A6A0u, &evtFrameHook);
         RUNTIME_LOG("[evtprobe] install=" << (ok ? 1 : 0) << std::endl);
     }

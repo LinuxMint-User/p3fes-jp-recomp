@@ -605,10 +605,22 @@ namespace
             const uint32_t res = evtRead32(rdram, c + 0x18u);
             if (key != s_lastKey || res != s_lastRes)
             {
+                // 0x3BD4C0 用 [0x95D624]..[0x95D628] 的 8 字节条目表匹配 (u16, u8)。
+                const uint32_t t0 = evtRead32(rdram, 0x95D624u);
+                const uint32_t t1 = evtRead32(rdram, 0x95D628u);
                 RUNTIME_LOG("[evtctx] n=" << s_n << " ctx=0x" << std::hex << c << " kC=0x"
                                           << evtRead32(rdram, c + 0xCu) << " k10=0x" << key
                                           << " k14=0x" << evtRead32(rdram, c + 0x14u) << " res=0x"
-                                          << res << std::dec << std::endl);
+                                          << res << " tbl=0x" << t0 << "..0x" << t1);
+                const uint32_t cnt = (t1 > t0 && (t1 - t0) < 0x10000u) ? ((t1 - t0) / 8u) : 0u;
+                RUNTIME_LOG(" cnt=" << std::dec << cnt << std::hex);
+                for (uint32_t i = 0; i < cnt && i < 10u; ++i)
+                {
+                    RUNTIME_LOG(" e" << std::dec << i << "=(" << std::hex
+                                     << (evtRead32(rdram, t0 + i * 8u) & 0xFFFFu) << ","
+                                     << ((evtRead32(rdram, t0 + i * 8u + 4u) >> 16) & 0xFFu) << ")");
+                }
+                RUNTIME_LOG(std::endl);
                 s_lastKey = key;
                 s_lastRes = res;
             }

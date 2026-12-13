@@ -33,6 +33,9 @@
 | `ps2xRuntime/src/lib/game_overrides.cpp` | C-158 只读探针：`PS2X_EVT_PROBE=1` 时用 `PS2_REGISTER_GAME_OVERRIDE` 安装 `0x36DA20/0x3B5530/0x3B5B20/0x3B5870/0x108590/0x3669C0/0x3B55D0/0x10A6A0` 只读钩子（`[evt]`/`[evtload]`/`[evt1shot]`/`[evtint]`/`[rate]`），不改 guest 状态；标 `TODO(remove)` | 已跑机（C-159，只读；待归因结束后删除） |
 | `ps2xRuntime/src/lib/game_overrides.cpp` | C-160~C-168 只读探针扩展：`0x10A5B0`(`[evtread]`)、`0x10A560`(`[evtwait]`)、`0x194CC0`(`[evtnew]`)、`0x397400`(`[evtmesno]`)、`0x397410`(`[evtquery]`)、`0x397FD0`(`[evtobj]`)、`0x3941E0`(`[evtbuild]`)、`0x3A2FB0`/`0x39F300` 计数、`0x393D20`(`[evtreset]`)、`0x36E1F0`(`[evtrebuild]`)；`[evtsec]` 对前 4 个不同事件对象枚举段表；全部只读，`PS2X_EVT_PROBE=1` 门控 | 已跑机（C-167/C-168，只读；归因结束后随整组探针删除） |
 | `ps2xRuntime/src/lib/game_overrides.cpp` | C-169 只读探针：`0x1B9620`(`[evtnode]`，打印 `h/node/st/f4/f14/f3c/f38`)、`0x1B92E0`(`[evtinit]`)、`0x36F2A0`(`[evtmount]`)、`0x36ED20`(`[evtview]`)；`[evtnew]` 增 `ra=` 且对 `proc=0x36ED20/0x1B9620/0x1B92E0` 无条件打印 | 已跑机（C-169，只读；归因结束后删除） |
+| `ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp`、`src/lib/ps2_runtime.cpp`、`src/lib/Kernel/Stubs/Pad.cpp` | C-198 只读探针：`PS2X_VU0_PROBE=1` 时打 `[vif0]`（VIF0 包/MPG/MSCAL/MSCNT 计数，`[vif0:mpg]`/`[vif0:start]` 前 8 条）、`[vu0mp]`（`executeVU0Microprogram` 前 8 次+每 300 次）；VIF0 的 MSCAL/MSCNT 分支只记录仍按原行为 `break`，不改变 guest 行为。`PS2X_PAD_PROBE=1` 时 `[pad:chg]` 只在按键/摇杆变化时打印（上限 200 条） | 已跑机（C-199，只读；TODO(remove)） |
+| `ps2xRuntime/src/lib/ps2_pad.cpp` | C-202：首次 `readState` 时 `SetGamepadMappings()` 注册本机手柄 GUID `030000003d4100003121000000010000`（`413d:2131 "Generic X-Box pad"`，GLFW 3.4 自带映射表没有）；`PS2X_PAD_MAP=0` 可关。不改 guest 语义，只补 host 输入映射 | 已跑机验证（C-203） |
+| `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-204 只读探针：`dispatchGuestBranch` 入口按 `sourcePc` 打印 `[mv]`：`0x1E0F78`→`f21(camYaw)`+基矩阵前 8 个 float、`0x1E0F90`→`f23(stick)`+矩阵、`0x1E0FA8`→最终基+`yawSum`+unit 节点位置 `[+0x30..0x38]`（`PS2X_MOVE_PROBE=1` 门控，只读不写 guest 内存） | 已跑机（C-206/C-207/C-208，只读；TODO(remove)） |
 
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 

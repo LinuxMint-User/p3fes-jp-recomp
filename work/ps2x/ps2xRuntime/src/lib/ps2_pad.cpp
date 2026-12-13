@@ -1,5 +1,6 @@
 #include "runtime/ps2_pad.h"
 #include "ps2_host_backend.h"
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 
@@ -30,6 +31,27 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
 {
     if (!data || size < 32)
         return false;
+
+    // 一次性注册本机手柄（413d:2131 "Generic X-Box pad"）的 SDL 映射。
+    // GLFW 3.4 自带映射表没有这个 GUID，未注册时 glfwGetGamepadState() 失败，
+    // raylib 只会拿到全 0 轴/按键（IsGamepadAvailable 仍为 true）。
+    // 布局依据 /proc/bus/input/devices：ABS=0x3003f（X/Y/Z/RX/RY/RZ+HAT0），
+    // KEY 仅 BTN_SOUTH/EAST/NORTH/WEST/TL/TR/SELECT/START/MODE/THUMBL/THUMBR。
+    // A/B 开关：PS2X_PAD_MAP=0 关闭注册（默认开）。
+    static const bool s_mappingApplied = []()
+    {
+        const char *disable = std::getenv("PS2X_PAD_MAP");
+        if (disable && std::strcmp(disable, "0") == 0)
+            return false;
+        SetGamepadMappings(
+            "030000003d4100003121000000010000,Generic X-Box pad,"
+            "a:b0,b:b1,x:b2,y:b3,back:b6,start:b7,guide:b8,"
+            "leftshoulder:b4,rightshoulder:b5,leftstick:b9,rightstick:b10,"
+            "leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,"
+            "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8");
+        return true;
+    }();
+    (void)s_mappingApplied;
 
     std::memset(data, 0, 32);
     data[0] = 0x01;

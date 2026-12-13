@@ -187,6 +187,14 @@ namespace ps2_stubs
             return static_cast<uint8_t>(std::lround(mapped));
         }
 
+        // [PROBE] TODO(remove) PS2X_PAD_PROBE=1：只在输入变化时打印，
+        // 替代只截前若干次调用的 [pad:out]（C-197 的采样盲区）。
+        bool padProbeEnabled()
+        {
+            static const bool enabled = std::getenv("PS2X_PAD_PROBE") != nullptr;
+            return enabled;
+        }
+
         void setButton(PadInputState &state, uint16_t mask, bool pressed)
         {
             if (pressed)
@@ -443,6 +451,33 @@ namespace ps2_stubs
             }
 
             fillPadStatus(outData, state, portState);
+
+            // [PROBE] TODO(remove) PS2X_PAD_PROBE=1
+            if (padProbeEnabled())
+            {
+                static std::mutex s_probeMutex;
+                static PadInputState s_lastProbe{};
+                static uint32_t s_changes = 0u;
+                static uint32_t s_printed = 0u;
+                std::lock_guard<std::mutex> probeLock(s_probeMutex);
+                if (state.buttons != s_lastProbe.buttons || state.lx != s_lastProbe.lx ||
+                    state.ly != s_lastProbe.ly || state.rx != s_lastProbe.rx || state.ry != s_lastProbe.ry)
+                {
+                    s_lastProbe = state;
+                    ++s_changes;
+                    if (s_printed < 200u)
+                    {
+                        ++s_printed;
+                        RUNTIME_LOG("[pad:chg] n=" << s_changes << " b=0x" << std::hex << state.buttons
+                                                   << std::dec << " lx/ly=" << static_cast<int>(state.lx) << "/"
+                                                   << static_cast<int>(state.ly) << " rx/ry="
+                                                   << static_cast<int>(state.rx) << "/"
+                                                   << static_cast<int>(state.ry) << " gp=" << findFirstGamepad()
+                                                   << " override=" << (useOverride ? 1 : 0)
+                                                   << " backend=" << (usedBackend ? 1 : 0) << std::endl);
+                    }
+                }
+            }
 
             {
                 std::lock_guard<std::mutex> lock(g_padStateMutex);

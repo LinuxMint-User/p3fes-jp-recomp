@@ -45,6 +45,25 @@ namespace
     };
     VifProbeCounters g_vifProbe;
 
+    // [PROBE] TODO(remove) PS2X_VU0_PROBE=1：VIF0（EE→VU0）命令流。用途：确认游戏是否
+    // 通过 VIF0 装载/启动 VU0 微程序（当前 MSCAL/MSCNT 未实现，解析到即停）。
+    bool vu0ProbeEnabled()
+    {
+        static const bool enabled = std::getenv("PS2X_VU0_PROBE") != nullptr;
+        return enabled;
+    }
+
+    struct Vu0Vif0Counters
+    {
+        std::atomic<uint64_t> calls{0};
+        std::atomic<uint64_t> bytes{0};
+        std::atomic<uint64_t> mpg{0};
+        std::atomic<uint64_t> mscal{0};
+        std::atomic<uint64_t> mscnt{0};
+        std::atomic<uint64_t> unpack{0};
+    };
+    Vu0Vif0Counters g_vu0Vif0;
+
     constexpr uint8_t kGifFmtImage = 2u;
 
     // [PROBE] PS2X_VIF1_DUMPUNPACK=1：按“签名”打印 VIF1 UNPACK 参数（格式/掩码/CL/WL/模式/源数据）。
@@ -220,6 +239,24 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
     if (sizeBytes == 0u)
         return;
 
+    // [PROBE] TODO(remove) PS2X_VU0_PROBE=1
+    if (vu0ProbeEnabled())
+    {
+        const uint64_t n = g_vu0Vif0.calls.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        g_vu0Vif0.bytes.fetch_add(sizeBytes, std::memory_order_relaxed);
+        if (n == 1u || (n % 600u) == 0u)
+        {
+            std::fprintf(stderr,
+                         "[vif0] n=%llu bytes=%llu mpg=%llu mscal=%llu mscnt=%llu unpack=%llu\n",
+                         static_cast<unsigned long long>(n),
+                         static_cast<unsigned long long>(sizeBytes),
+                         static_cast<unsigned long long>(g_vu0Vif0.mpg.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long long>(g_vu0Vif0.mscal.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long long>(g_vu0Vif0.mscnt.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long long>(g_vu0Vif0.unpack.load(std::memory_order_relaxed)));
+        }
+    }
+
     uint32_t pos = 0;
     while (pos + 4 <= sizeBytes)
     {
@@ -308,13 +345,44 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
                 }
             }
 
+            if (vu0ProbeEnabled())
+            {
+                const uint64_t n = g_vu0Vif0.mpg.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (n <= 8u)
+                {
+                    std::fprintf(stderr, "[vif0:mpg] n=%llu dest=0x%x instrs=%u\n",
+                                 static_cast<unsigned long long>(n), destAddr, instructionCount);
+                }
+            }
+
             pos += mpgBytes;
             if (pos > sizeBytes)
                 break;
             continue;
         }
+        else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF || opcode == VIF_MSCNT)
+        {
+            // [PROBE] TODO(remove) PS2X_VU0_PROBE=1：当前 VIF0 不启动 VU0 微程序。
+            // 只记录并按原行为停止解析本包（与改动前一致），不改变 guest 行为。
+            if (vu0ProbeEnabled())
+            {
+                Vu0Vif0Counters &c = g_vu0Vif0;
+                const uint64_t n = (opcode == VIF_MSCNT
+                                        ? c.mscnt.fetch_add(1u, std::memory_order_relaxed)
+                                        : c.mscal.fetch_add(1u, std::memory_order_relaxed)) +
+                                   1u;
+                if (n <= 8u)
+                {
+                    std::fprintf(stderr, "[vif0:start] n=%llu op=0x%x imm=0x%x\n",
+                                 static_cast<unsigned long long>(n), opcode, imm);
+                }
+            }
+            break;
+        }
         else if ((opcode & 0x60u) == 0x60u)
         {
+            if (vu0ProbeEnabled())
+                g_vu0Vif0.unpack.fetch_add(1u, std::memory_order_relaxed);
             const uint8_t vn = static_cast<uint8_t>((opcode >> 2) & 0x3u);
             const uint8_t vl = static_cast<uint8_t>(opcode & 0x3u);
             const int components = static_cast<int>(vn) + 1;

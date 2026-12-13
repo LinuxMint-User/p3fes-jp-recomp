@@ -1530,6 +1530,69 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                      const char *debugName)
 {
     ctx->pc = targetPc;
+    // [mvprobe] C-204：场地移动方向的两个角度（只读，PS2X_MOVE_PROBE=1 门控）
+    //   0x1E0F78 调用前 f12=f21：相机偏航角（来自 [[0x7D0050]+4]+0x10 矩阵 + atan2）
+    //   0x1E0F90 调用前 f12=f23：摇杆方向角（0x1B0460 -> atan2 变体）
+    // 每类独立计数，前 12 次全打，之后每 25 次一条（避免与两跳交替采样混淆）。
+    {
+        static const bool mvProbeEnabled = std::getenv("PS2X_MOVE_PROBE") != nullptr;
+        if (mvProbeEnabled)
+        {
+            if (sourcePc == 0x1E0F78u)
+            {
+                static uint32_t s_n21 = 0;
+                if (s_n21 < 12u || (s_n21 % 25u) == 0u)
+                {
+                    const uint32_t mAddr = (GPR_U32(ctx, 29) + 0xC0u) & 0x01FFFFFFu;
+                    float m[8];
+                    std::memcpy(m, rdram + mAddr, sizeof(m));
+                    RUNTIME_LOG("[mv] f21(camYaw)=" << ctx->f[12] << " n=" << s_n21
+                                << " pre=" << m[0] << "," << m[1] << "," << m[2] << "," << m[3]
+                                << "," << m[4] << "," << m[5] << "," << m[6] << "," << m[7] << std::endl);
+                }
+                ++s_n21;
+            }
+            else if (sourcePc == 0x1E0F90u)
+            {
+                static uint32_t s_n23 = 0;
+                if (s_n23 < 12u || (s_n23 % 25u) == 0u)
+                {
+                    const uint32_t mAddr = (GPR_U32(ctx, 29) + 0xC0u) & 0x01FFFFFFu;
+                    float m[8];
+                    std::memcpy(m, rdram + mAddr, sizeof(m));
+                    RUNTIME_LOG("[mv] f23(stick)=" << ctx->f[12] << " n=" << s_n23
+                                << " post=" << m[0] << "," << m[1] << "," << m[2] << "," << m[3]
+                                << "," << m[4] << "," << m[5] << "," << m[6] << "," << m[7] << std::endl);
+                }
+                ++s_n23;
+            }
+            else if (sourcePc == 0x1E0FA8u)
+            {
+                // 第二次 0x4C3DA0 之后的最终位移基（送给 0x1ADB80 的那块）
+                static uint32_t s_nFin = 0;
+                if (s_nFin < 12u || (s_nFin % 25u) == 0u)
+                {
+                    const uint32_t mAddr = (GPR_U32(ctx, 29) + 0xC0u) & 0x01FFFFFFu;
+                    float m[8];
+                    std::memcpy(m, rdram + mAddr, sizeof(m));
+                    RUNTIME_LOG("[mv] basis(final)=" << m[0] << "," << m[1] << "," << m[2] << "," << m[3]
+                                << "," << m[4] << "," << m[5] << "," << m[6] << "," << m[7]
+                                << " yawSum=" << ctx->f[13] << " n=" << s_nFin << std::endl);
+                    // 角色 unit 节点位置：[ctx+0x54] -> [+0x3C] -> [+0x10] -> +0x30(y/z=+0x34/+0x38)
+                    auto rd32 = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
+                    auto rdF = [&](uint32_t a) { float v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
+                    const uint32_t unitData = rd32(GPR_U32(ctx, 17) + 0x54u);
+                    const uint32_t node = rd32(rd32(unitData + 0x3Cu) + 0x10u);
+                    if (unitData && node)
+                    {
+                        RUNTIME_LOG("[mv] pos=" << rdF(node + 0x30u) << "," << rdF(node + 0x34u) << "," << rdF(node + 0x38u)
+                                    << " node=0x" << std::hex << node << std::dec << std::endl);
+                    }
+                }
+                ++s_nFin;
+            }
+        }
+    }
     // [mvprobe] 电影播放关键阶段调用计数（临时埋点）
     {
         static uint32_t s_seq = 0, s_dec = 0, s_pic = 0, s_init = 0, s_disp = 0;
@@ -1715,6 +1778,19 @@ void PS2Runtime::SignalException(R5900Context *ctx, PS2Exception exception)
 void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint32_t address)
 {
     (void)rdram;
+
+    // [PROBE] TODO(remove) PS2X_VU0_PROBE=1：VU0 微程序启动次数（vcallms/vcallmsr/VIF0）。
+    // 判读：3D 场景中若恒为 0，说明相机不走 VU0 微程序，只可能走 EE 侧 VU0 宏模式。
+    static const bool vu0Probe = std::getenv("PS2X_VU0_PROBE") != nullptr;
+    if (vu0Probe)
+    {
+        static std::atomic<uint64_t> s_runs{0};
+        const uint64_t n = s_runs.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 8u || (n % 300u) == 0u)
+        {
+            RUNTIME_LOG("[vu0mp] n=" << n << " start=0x" << std::hex << (address & ~0x7u) << std::dec << std::endl);
+        }
+    }
 
     uint8_t *const vu0Code = m_memory.getVU0Code();
     uint8_t *const vu0Data = m_memory.getVU0Data();

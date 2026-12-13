@@ -1607,7 +1607,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             static uint32_t s_hbnA = 0, s_hbnB = 0, s_hbnC = 0;
             static uint32_t s_mvSet = 0, s_mvBasis = 0, s_mvSpd = 0, s_srcCol = 0;
             static uint32_t s_reg350 = 0, s_regFC0 = 0, s_reg590 = 0, s_regE70 = 0, s_reg870 = 0;
-            static uint32_t s_colCb = 0, s_colTgt = 0, s_colF4 = 0, s_3184 = 0, s_3133 = 0, s_314c = 0;
+            static uint32_t s_colCb = 0, s_colTgt = 0, s_colF4 = 0, s_3184 = 0, s_3133 = 0, s_314c = 0, s_31d5 = 0;
             static uint32_t s_logTri = 0, s_logHbn = 0, s_logUpd = 0, s_logReg = 0, s_logFC0 = 0, s_log350 = 0, s_logJr = 0, s_dump = 0;
             switch (targetPc)
             {
@@ -1635,6 +1635,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             case 0x3184B0u: ++s_3184;   break; // 0x317630 内：单元第 i 个碰撞条目是否存在
             case 0x313390u: ++s_3133;   break; // 0x317630 内：碰撞条目解算
             case 0x314C30u: ++s_314c;   break; // 0x317630 内：收尾
+            case 0x31D5B0u: ++s_31d5;   break; // 创建 mgr+0x3F4 动态碰撞目标
             default: break;
             }
             if (sourcePc == 0x1CEE98u) ++s_srcCol;
@@ -1667,10 +1668,14 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             if (targetPc == 0x316FC0u && s_logFC0 < 8u)
             {
                 auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
+                const uint32_t m = GPR_U32(ctx, 5);
+                const uint32_t d = rd32p(GPR_U32(ctx, 4) + 0xDCu);
                 RUNTIME_LOG("[hit] regFC0 unit=0x" << std::hex << GPR_U32(ctx, 4)
-                            << " mgr=0x" << GPR_U32(ctx, 5)
-                            << " uDC=0x" << rd32p(GPR_U32(ctx, 4) + 0xDCu)
-                            << " mgr11C=0x" << rd32p(GPR_U32(ctx, 5) + 0x11Cu) << std::dec << std::endl);
+                            << " mgr=0x" << m
+                            << " uDC=0x" << d
+                            << " uDC14=0x" << rd32p(d + 0x14u)
+                            << " m3F4=0x" << rd32p(m + 0x3F4u)
+                            << " mgr11C=0x" << rd32p(m + 0x11Cu) << std::dec << std::endl);
                 ++s_logFC0;
             }
             if (sourcePc == 0x31716Cu && s_logJr < 4u)
@@ -1684,9 +1689,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             }
             if (targetPc == 0x319870u && s_logReg < 6u)
             {
-                RUNTIME_LOG("[hit] reg tgt=0x" << std::hex << targetPc
-                            << " a0=0x" << GPR_U32(ctx, 4) << " a1=0x" << GPR_U32(ctx, 5)
-                            << " a2=0x" << GPR_U32(ctx, 6) << " ra=0x" << sourcePc << std::dec << std::endl);
+                auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
+                auto rd16p = [&](uint32_t a) { uint16_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 2); return (uint32_t)v; };
+                const uint32_t u = GPR_U32(ctx, 4);
+                RUNTIME_LOG("[hit] reg870 unit=0x" << std::hex << u
+                            << " d8=0x" << rd16p(u + 0xD8u)
+                            << " uDC=0x" << rd32p(u + 0xDCu)
+                            << " u1E8=0x" << rd32p(u + 0x1E8u)
+                            << " u3F4=0x" << rd32p(u + 0x3F4u)
+                            << " a1=0x" << GPR_U32(ctx, 5) << " ra=0x" << sourcePc << std::dec << std::endl);
                 ++s_logReg;
             }
             if ((targetPc == 0x1E6E50u || targetPc == 0x1E7430u || targetPc == 0x1E7610u) && s_logHbn < 6u)
@@ -1707,7 +1718,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                             << " reg=" << s_reg350 << "/" << s_regFC0 << "/" << s_reg590
                             << "/" << s_regE70 << "/" << s_reg870
                             << " cb=" << s_colCb << "/" << s_colTgt << "/" << s_colF4
-                            << " q=" << s_3184 << "/" << s_3133 << "/" << s_314c
+                            << " q=" << s_3184 << "/" << s_3133 << "/" << s_314c << "/" << s_31d5
                             << " mv=" << s_mvSet << "/" << s_mvBasis << "/" << s_mvSpd
                             << " srcCol=" << s_srcCol << std::endl);
             }

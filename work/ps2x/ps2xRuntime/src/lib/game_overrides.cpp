@@ -531,7 +531,11 @@ namespace
                                        << " f14=" << evtRead32(rdram, node + 0x14u)
                                        << " f3c=0x" << std::hex << evtRead32(rdram, node + 0x3Cu)
                                        << " f38=0x" << evtRead32(rdram, node + 0x38u)
-                                       << " p34=0x" << std::hex << evtRead32(rdram, h + 0x34u) << std::dec
+                                       << " p34=0x" << std::hex << evtRead32(rdram, h + 0x34u)
+                                       << " mC=0x" << evtRead32(rdram, evtRead32(rdram, node + 0x38u) + 0xCu)
+                                       << " m10=0x" << evtRead32(rdram, evtRead32(rdram, node + 0x38u) + 0x10u)
+                                       << " m14=0x" << evtRead32(rdram, evtRead32(rdram, node + 0x38u) + 0x14u)
+                                       << std::dec
                                        << std::endl);
         }
         s_lastNode = node;
@@ -716,6 +720,28 @@ namespace
         }
     }
 
+    // 0x397DB0：按消息/语音 id 建消息对象。记录入参与返回对象字段，判定是否每轮都复用同一份内容。
+    void evtMsgObjHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t s_hits = 0u;
+        const uint32_t a0 = getRegU32(ctx, 4);
+        const uint32_t a1 = getRegU32(ctx, 5);
+        const uint32_t a2 = getRegU32(ctx, 6);
+        const uint32_t a3 = getRegU32(ctx, 7);
+        sub_00397DB0_0x397db0(rdram, ctx, runtime);
+        const uint32_t ret = getRegU32(ctx, 2);
+        if (s_hits < 60u)
+        {
+            ++s_hits;
+            RUNTIME_LOG("[evtmsgobj] a0=0x" << std::hex << a0 << " a1=0x" << a1 << " a2=0x" << a2
+                                            << " a3=0x" << a3 << " ret=0x" << ret
+                                            << " rC=0x" << evtRead32(rdram, ret + 0xCu)
+                                            << " r10=0x" << evtRead32(rdram, ret + 0x10u)
+                                            << " r14=0x" << evtRead32(rdram, ret + 0x14u) << std::dec
+                                            << std::endl);
+        }
+    }
+
     // 0x10A6A0：每帧场景更新入口。每秒输出 frame/scene/interp 三类计数。
     void evtFrameHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -833,7 +859,8 @@ namespace
                         runtime.replaceFunction(0x194D20u, &evtSpawn2Hook) &&
                         runtime.replaceFunction(0x180480u, &evtMsgDispatchHook) &&
                         runtime.replaceFunction(0x1813B0u, &evtMsgDispatchHook) &&
-                        runtime.replaceFunction(0x16EC00u, &evtMsgDispatchHook);
+                        runtime.replaceFunction(0x16EC00u, &evtMsgDispatchHook) &&
+                        runtime.replaceFunction(0x397DB0u, &evtMsgObjHook);
         RUNTIME_LOG("[evtprobe] install=" << (ok ? 1 : 0) << std::endl);
     }
 }

@@ -1607,8 +1607,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             static uint32_t s_hbnA = 0, s_hbnB = 0, s_hbnC = 0;
             static uint32_t s_mvSet = 0, s_mvBasis = 0, s_mvSpd = 0, s_srcCol = 0;
             static uint32_t s_reg350 = 0, s_regFC0 = 0, s_reg590 = 0, s_regE70 = 0, s_reg870 = 0;
-            static uint32_t s_colCb = 0, s_colTgt = 0, s_colF4 = 0;
-            static uint32_t s_logTri = 0, s_logHbn = 0, s_logUpd = 0, s_logReg = 0, s_dump = 0;
+            static uint32_t s_colCb = 0, s_colTgt = 0, s_colF4 = 0, s_3184 = 0, s_3133 = 0, s_314c = 0;
+            static uint32_t s_logTri = 0, s_logHbn = 0, s_logUpd = 0, s_logReg = 0, s_logFC0 = 0, s_log350 = 0, s_dump = 0;
             switch (targetPc)
             {
             case 0x1CEB00u: ++s_actor;  break; // 场地 actor 更新（0x1CEE98 -> 0x317630）
@@ -1632,6 +1632,9 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             case 0x31D8C0u: ++s_colCb;  break; // 0x317630 内调
             case 0x31DCA0u: ++s_colTgt; break; // 0x317630 内调
             case 0x31F4C0u: ++s_colF4;  break; // 0x317630 内调
+            case 0x3184B0u: ++s_3184;   break; // 0x317630 内：单元第 i 个碰撞条目是否存在
+            case 0x313390u: ++s_3133;   break; // 0x317630 内：碰撞条目解算
+            case 0x314C30u: ++s_314c;   break; // 0x317630 内：收尾
             default: break;
             }
             if (sourcePc == 0x1CEE98u) ++s_srcCol;
@@ -1649,7 +1652,28 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                             << " ra=0x" << sourcePc << std::dec << std::endl);
                 ++s_logUpd;
             }
-            if ((targetPc == 0x316FC0u || targetPc == 0x319870u) && s_logReg < 6u)
+            if (targetPc == 0x317350u && s_log350 < 6u)
+            {
+                auto rd16p = [&](uint32_t a) { uint16_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 2); return (uint32_t)v; };
+                auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
+                const uint32_t u = GPR_U32(ctx, 4);
+                RUNTIME_LOG("[hit] reg350 unit=0x" << std::hex << u
+                            << " d8=0x" << rd16p(u + 0xD8u)
+                            << " d4=0x" << rd16p(u + 0xD4u)
+                            << " d6=0x" << rd16p(u + 0xD6u)
+                            << " uDC=0x" << rd32p(u + 0xDCu) << std::dec << std::endl);
+                ++s_log350;
+            }
+            if (targetPc == 0x316FC0u && s_logFC0 < 8u)
+            {
+                auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
+                RUNTIME_LOG("[hit] regFC0 unit=0x" << std::hex << GPR_U32(ctx, 4)
+                            << " mgr=0x" << GPR_U32(ctx, 5)
+                            << " uDC=0x" << rd32p(GPR_U32(ctx, 4) + 0xDCu)
+                            << " mgr11C=0x" << rd32p(GPR_U32(ctx, 5) + 0x11Cu) << std::dec << std::endl);
+                ++s_logFC0;
+            }
+            if (targetPc == 0x319870u && s_logReg < 6u)
             {
                 RUNTIME_LOG("[hit] reg tgt=0x" << std::hex << targetPc
                             << " a0=0x" << GPR_U32(ctx, 4) << " a1=0x" << GPR_U32(ctx, 5)
@@ -1674,6 +1698,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                             << " reg=" << s_reg350 << "/" << s_regFC0 << "/" << s_reg590
                             << "/" << s_regE70 << "/" << s_reg870
                             << " cb=" << s_colCb << "/" << s_colTgt << "/" << s_colF4
+                            << " q=" << s_3184 << "/" << s_3133 << "/" << s_314c
                             << " mv=" << s_mvSet << "/" << s_mvBasis << "/" << s_mvSpd
                             << " srcCol=" << s_srcCol << std::endl);
             }

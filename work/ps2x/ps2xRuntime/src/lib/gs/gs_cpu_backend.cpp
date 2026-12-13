@@ -3884,6 +3884,33 @@ void GSCpuBackend::BeginTransfer(const GSTransferCommand &command)
     m_uploadPendingBytes = 0u;
     m_uploadBuffer.clear();
 
+    // [PROBE] C-220：local→local(2) / local→host(1) 传输的来源与目标，只读、上限 400 条。
+    // PS2X_GS_TRXLOG=1 打开；用于确认 0x2BC0/0x3BE0 的双缓冲图像是不是由 VRAM→VRAM 转换出来的。
+    {
+        static const bool s_trxLog = []
+        {
+            const char *value = std::getenv("PS2X_GS_TRXLOG");
+            return value != nullptr && value[0] == '1';
+        }();
+        static int s_trxLogCount = 0;
+        if (s_trxLog && command.direction != 0u && s_trxLogCount < 400)
+        {
+            ++s_trxLogCount;
+            std::printf("[trx] dir=%u sbp=0x%04x sbw=%u spsm=0x%02x dbp=0x%04x dbw=%u dpsm=0x%02x "
+                        "ssax=%u ssay=%u dsax=%u dsay=%u dirxy=%u rrw=%u rrh=%u\n",
+                        (unsigned)command.direction,
+                        (unsigned)command.bitbltbuf.sbp, (unsigned)command.bitbltbuf.sbw,
+                        (unsigned)command.bitbltbuf.spsm,
+                        (unsigned)command.bitbltbuf.dbp, (unsigned)command.bitbltbuf.dbw,
+                        (unsigned)command.bitbltbuf.dpsm,
+                        (unsigned)command.trxpos.ssax, (unsigned)command.trxpos.ssay,
+                        (unsigned)command.trxpos.dsax, (unsigned)command.trxpos.dsay,
+                        (unsigned)command.trxpos.dir,
+                        (unsigned)command.trxreg.rrw, (unsigned)command.trxreg.rrh);
+            std::fflush(stdout);
+        }
+    }
+
     if (command.direction == 2u)
         PerformLocalToLocalTransfer();
     else if (command.direction == 1u)

@@ -530,7 +530,8 @@ namespace
                                        << " f4=" << evtRead32(rdram, node + 0x4u)
                                        << " f14=" << evtRead32(rdram, node + 0x14u)
                                        << " f3c=0x" << std::hex << evtRead32(rdram, node + 0x3Cu)
-                                       << " f38=0x" << evtRead32(rdram, node + 0x38u) << std::dec
+                                       << " f38=0x" << evtRead32(rdram, node + 0x38u)
+                                       << " p34=0x" << std::hex << evtRead32(rdram, h + 0x34u) << std::dec
                                        << std::endl);
         }
         s_lastNode = node;
@@ -579,6 +580,44 @@ namespace
                                        << " ra=0x" << getRegU32(ctx, 31) << std::dec << std::endl);
         }
         sub_0036ED20_0x36ed20(rdram, ctx, runtime);
+    }
+
+    // 0x36ECC0 / 0x36EC20 / 0x36E590：EventViewer 收尾 -> 拆对象 -> 事件续跑 的下游链。
+    // 只计数并记录前若干次，用于判定状态 16 之后实际走了哪条链、0x36E590 是否被执行。
+    void evtChainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t pc = ctx->pc;
+        static uint32_t s_counts[3] = {0u, 0u, 0u};
+        int idx = -1;
+        if (pc == 0x36ECC0u)
+        {
+            idx = 0;
+        }
+        else if (pc == 0x36EC20u)
+        {
+            idx = 1;
+        }
+        else if (pc == 0x36E590u)
+        {
+            idx = 2;
+        }
+        if (idx >= 0)
+        {
+            ++s_counts[idx];
+            if (s_counts[idx] <= 20u)
+            {
+                RUNTIME_LOG("[evtchain] pc=0x" << std::hex << pc << " a0=0x" << getRegU32(ctx, 4)
+                                               << " ra=0x" << getRegU32(ctx, 31) << std::dec
+                                               << " n=" << s_counts[idx] << std::endl);
+            }
+        }
+        switch (pc)
+        {
+        case 0x36ECC0u: sub_0036ECC0_0x36ecc0(rdram, ctx, runtime); break;
+        case 0x36EC20u: sub_0036EC20_0x36ec20(rdram, ctx, runtime); break;
+        case 0x36E590u: sub_0036E590_0x36e590(rdram, ctx, runtime); break;
+        default: break;
+        }
     }
 
     // 0x10A6A0：每帧场景更新入口。每秒输出 frame/scene/interp 三类计数。
@@ -690,7 +729,10 @@ namespace
                         runtime.replaceFunction(0x1B92E0u, &evtNodeInitHook) &&
                         runtime.replaceFunction(0x36F2A0u, &evtMountHook) &&
                         runtime.replaceFunction(0x36ED20u, &evtViewerHook) &&
-                        runtime.replaceFunction(0x10A6A0u, &evtFrameHook);
+                        runtime.replaceFunction(0x10A6A0u, &evtFrameHook) &&
+                        runtime.replaceFunction(0x36ECC0u, &evtChainHook) &&
+                        runtime.replaceFunction(0x36EC20u, &evtChainHook) &&
+                        runtime.replaceFunction(0x36E590u, &evtChainHook);
         RUNTIME_LOG("[evtprobe] install=" << (ok ? 1 : 0) << std::endl);
     }
 }

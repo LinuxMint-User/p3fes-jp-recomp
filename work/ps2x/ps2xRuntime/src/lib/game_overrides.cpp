@@ -595,6 +595,23 @@ namespace
                                             << std::dec << std::endl);
                 s_lastMesno = mesno;
             }
+            // [scene+0x934] 是 0x397DB0 建的任务节点，+0x3C 指向 ctx；
+            // ctx+0xC/+0x10 是资源键，+0x14 是 mesno，+0x18 是查表解析结果。
+            static uint32_t s_lastKey = 0xFFFFFFFFu;
+            static uint32_t s_lastRes = 0xFFFFFFFFu;
+            const uint32_t node = evtRead32(rdram, scene + 0x934u);
+            const uint32_t c = evtRead32(rdram, node + 0x3Cu);
+            const uint32_t key = evtRead32(rdram, c + 0x10u);
+            const uint32_t res = evtRead32(rdram, c + 0x18u);
+            if (key != s_lastKey || res != s_lastRes)
+            {
+                RUNTIME_LOG("[evtctx] n=" << s_n << " ctx=0x" << std::hex << c << " kC=0x"
+                                          << evtRead32(rdram, c + 0xCu) << " k10=0x" << key
+                                          << " k14=0x" << evtRead32(rdram, c + 0x14u) << " res=0x"
+                                          << res << std::dec << std::endl);
+                s_lastKey = key;
+                s_lastRes = res;
+            }
         }
         sub_0036ED20_0x36ed20(rdram, ctx, runtime);
     }

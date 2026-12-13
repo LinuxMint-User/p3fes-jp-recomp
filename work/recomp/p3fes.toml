@@ -1747,6 +1747,10 @@ entry_points = [
   "sub_004D90B0@0x004D90B0",
   "sub_004D9B30@0x004D9B30",
   "sub_004DA050@0x004DA050",
+  # 读档进 3D 后 JALR 目标：[0x961FD8] = 0x4DA100（`sw a1,0(a0); jr ra; li v0,1`，
+  # 0x4DA0F0 与 0x4DA110 分别是前后独立函数）。该地址未被指针表扫描收录，
+  # 缺入口会触发 guest-branch:missing-target。见 DECISIONS C-192。
+  "sub_004DA100@0x004DA100",
   "sub_004DDA90@0x004DDA90",
   "sub_004DFB00@0x004DFB00",
   "sub_004DFBC0@0x004DFBC0",

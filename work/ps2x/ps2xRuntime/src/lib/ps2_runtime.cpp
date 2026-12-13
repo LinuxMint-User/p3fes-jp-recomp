@@ -1608,7 +1608,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             static uint32_t s_mvSet = 0, s_mvBasis = 0, s_mvSpd = 0, s_srcCol = 0;
             static uint32_t s_reg350 = 0, s_regFC0 = 0, s_reg590 = 0, s_regE70 = 0, s_reg870 = 0;
             static uint32_t s_colCb = 0, s_colTgt = 0, s_colF4 = 0, s_3184 = 0, s_3133 = 0, s_314c = 0;
-            static uint32_t s_logTri = 0, s_logHbn = 0, s_logUpd = 0, s_logReg = 0, s_logFC0 = 0, s_log350 = 0, s_dump = 0;
+            static uint32_t s_logTri = 0, s_logHbn = 0, s_logUpd = 0, s_logReg = 0, s_logFC0 = 0, s_log350 = 0, s_logJr = 0, s_dump = 0;
             switch (targetPc)
             {
             case 0x1CEB00u: ++s_actor;  break; // 场地 actor 更新（0x1CEE98 -> 0x317630）
@@ -1672,6 +1672,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                             << " uDC=0x" << rd32p(GPR_U32(ctx, 4) + 0xDCu)
                             << " mgr11C=0x" << rd32p(GPR_U32(ctx, 5) + 0x11Cu) << std::dec << std::endl);
                 ++s_logFC0;
+            }
+            if (sourcePc == 0x31716Cu && s_logJr < 4u)
+            {
+                auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
+                RUNTIME_LOG("[hit] jr962078 tgt=0x" << std::hex << targetPc
+                            << " heap=0x" << rd32p(0x7849F0u)
+                            << " a0=0x" << GPR_U32(ctx, 4)
+                            << " size=0x" << GPR_U32(ctx, 5) << std::dec << std::endl);
+                ++s_logJr;
             }
             if (targetPc == 0x319870u && s_logReg < 6u)
             {

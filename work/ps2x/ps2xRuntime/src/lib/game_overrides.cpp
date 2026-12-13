@@ -575,6 +575,7 @@ namespace
     void evtViewerHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         static uint32_t s_n = 0u;
+        static uint32_t s_lastMesno = 0xFFFFFFFFu;
         ++s_n;
         if (s_n <= 30u)
         {
@@ -582,6 +583,18 @@ namespace
             RUNTIME_LOG("[evtview] n=" << s_n << " h=0x" << std::hex << h
                                        << " scene=0x" << evtRead32(rdram, h + 0x3Cu)
                                        << " ra=0x" << getRegU32(ctx, 31) << std::dec << std::endl);
+        }
+        {
+            const uint32_t h = getRegU32(ctx, 4);
+            const uint32_t scene = evtRead32(rdram, h + 0x3Cu);
+            const uint32_t mesno = evtRead32(rdram, scene + 0x970u);
+            if (mesno != s_lastMesno)
+            {
+                RUNTIME_LOG("[evtmesno] n=" << s_n << " mesno=0x" << std::hex << mesno << " scene=0x"
+                                            << scene << " ctx=0x" << evtRead32(rdram, scene + 0x934u)
+                                            << std::dec << std::endl);
+                s_lastMesno = mesno;
+            }
         }
         sub_0036ED20_0x36ed20(rdram, ctx, runtime);
     }
@@ -720,26 +733,19 @@ namespace
         }
     }
 
-    // 0x397DB0：按消息/语音 id 建消息对象。记录入参与返回对象字段，判定是否每轮都复用同一份内容。
+    // 0x397DB0：消息对象入口。只记录入参（返回后 r2 会被续跑代码覆盖，不可靠）。
     void evtMsgObjHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         static uint32_t s_hits = 0u;
-        const uint32_t a0 = getRegU32(ctx, 4);
-        const uint32_t a1 = getRegU32(ctx, 5);
-        const uint32_t a2 = getRegU32(ctx, 6);
-        const uint32_t a3 = getRegU32(ctx, 7);
-        sub_00397DB0_0x397db0(rdram, ctx, runtime);
-        const uint32_t ret = getRegU32(ctx, 2);
         if (s_hits < 60u)
         {
             ++s_hits;
-            RUNTIME_LOG("[evtmsgobj] a0=0x" << std::hex << a0 << " a1=0x" << a1 << " a2=0x" << a2
-                                            << " a3=0x" << a3 << " ret=0x" << ret
-                                            << " rC=0x" << evtRead32(rdram, ret + 0xCu)
-                                            << " r10=0x" << evtRead32(rdram, ret + 0x10u)
-                                            << " r14=0x" << evtRead32(rdram, ret + 0x14u) << std::dec
-                                            << std::endl);
+            RUNTIME_LOG("[evtmsgobj] a0=0x" << std::hex << getRegU32(ctx, 4)
+                                            << " a1=0x" << getRegU32(ctx, 5)
+                                            << " a2=0x" << getRegU32(ctx, 6)
+                                            << " a3=0x" << getRegU32(ctx, 7) << std::dec << std::endl);
         }
+        sub_00397DB0_0x397db0(rdram, ctx, runtime);
     }
 
     // 0x10A6A0：每帧场景更新入口。每秒输出 frame/scene/interp 三类计数。

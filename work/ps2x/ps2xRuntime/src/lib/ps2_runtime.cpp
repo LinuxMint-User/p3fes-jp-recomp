@@ -1593,6 +1593,64 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             }
         }
     }
+    // [hitprobe] C-209：场地地面/碰撞查询链是否被调用（只读，PS2X_HIT_PROBE=1 门控）
+    //   判读：actor/upd4/colUpd 全 0 → 玩家更新没接碰撞；
+    //         colQ/colEnt/colSet/tri 有计数 → 查询在跑，转查“返回无地面/结果未用”；
+    //         hbn 全 0 → HBN 碰撞数据没装载。
+    {
+        static const bool hitProbeEnabled = std::getenv("PS2X_HIT_PROBE") != nullptr;
+        if (hitProbeEnabled)
+        {
+            static uint32_t s_actor = 0, s_upd4 = 0, s_colUpd = 0, s_colQ = 0;
+            static uint32_t s_colEnt = 0, s_colSet = 0, s_tri = 0;
+            static uint32_t s_hbnA = 0, s_hbnB = 0, s_hbnC = 0;
+            static uint32_t s_mvSet = 0, s_mvBasis = 0, s_mvSpd = 0, s_srcCol = 0;
+            static uint32_t s_logTri = 0, s_logHbn = 0, s_dump = 0;
+            switch (targetPc)
+            {
+            case 0x1CEB00u: ++s_actor;  break; // 场地 actor 更新（0x1CEE98 -> 0x317630）
+            case 0x317630u: ++s_upd4;   break; // 碰撞管理器：更新 4 个碰撞源
+            case 0x311380u: ++s_colUpd; break; // 单个碰撞源更新管线
+            case 0x31E170u: ++s_colQ;   break; // -> 0x1EDBA0（命中查询起点）
+            case 0x1EDBA0u: ++s_colEnt; break; // -> 0x1EE480 / 0x1EED30
+            case 0x1EED30u: ++s_colSet; break; // -> 0x1E9020
+            case 0x1E9020u: ++s_tri;    break; // 三角网场景查询主体
+            case 0x1E6E50u: ++s_hbnA;   break; // HBN 加载（field/data）
+            case 0x1E7430u: ++s_hbnB;   break; // HBN 装载
+            case 0x1E7610u: ++s_hbnC;   break; // HBN 加载（field/pack）
+            case 0x1E1730u: ++s_mvSet;   break; // 移动参数写入
+            case 0x1ADB80u: ++s_mvBasis; break; // 位移基写入（0x1E0FC8 死块内）
+            case 0x1AE060u: ++s_mvSpd;   break; // 动画速度写入（同一死块）
+            default: break;
+            }
+            if (sourcePc == 0x1CEE98u) ++s_srcCol;
+            if (targetPc == 0x1E9020u && s_logTri < 6u)
+            {
+                RUNTIME_LOG("[hit] query" << s_logTri
+                            << " a0=0x" << std::hex << GPR_U32(ctx, 4)
+                            << " a1=0x" << GPR_U32(ctx, 5)
+                            << " ra=0x" << sourcePc << std::dec << std::endl);
+                ++s_logTri;
+            }
+            if ((targetPc == 0x1E6E50u || targetPc == 0x1E7430u || targetPc == 0x1E7610u) && s_logHbn < 6u)
+            {
+                RUNTIME_LOG("[hit] hbnload tgt=0x" << std::hex << targetPc
+                            << " a0=0x" << GPR_U32(ctx, 4)
+                            << " a1=0x" << GPR_U32(ctx, 5) << std::dec << std::endl);
+                ++s_logHbn;
+            }
+            if ((++s_dump % 1000000u) == 0u)
+            {
+                RUNTIME_LOG("[hit] actor=" << s_actor << " upd4=" << s_upd4
+                            << " colUpd=" << s_colUpd << " colQ=" << s_colQ
+                            << " colEnt=" << s_colEnt << " colSet=" << s_colSet
+                            << " tri=" << s_tri
+                            << " hbn=" << s_hbnA << "/" << s_hbnB << "/" << s_hbnC
+                            << " mv=" << s_mvSet << "/" << s_mvBasis << "/" << s_mvSpd
+                            << " srcCol=" << s_srcCol << std::endl);
+            }
+        }
+    }
     // [mvprobe] 电影播放关键阶段调用计数（临时埋点）
     {
         static uint32_t s_seq = 0, s_dec = 0, s_pic = 0, s_init = 0, s_disp = 0;

@@ -687,6 +687,19 @@ namespace
                                              << getRegU32(ctx, 31) << std::dec << " n=" << s_counts[idx]
                                              << " busy=" << evtRead32(rdram, 0x8386ACu)
                                              << " aa=" << evtRead32(rdram, 0x8386AAu) << std::endl);
+                if (idx == 1)
+                {
+                    // 记录表基址由 0x3BD3A0 固定返回 0x95D558；步长 24 字节。
+                    const uint32_t rec = 0x95D558u + getRegU32(ctx, 5) * 24u;
+                    RUNTIME_LOG("[evtrec] i=" << getRegU32(ctx, 5) << " rec=0x" << std::hex << rec
+                                              << " w=" << evtRead32(rdram, rec)
+                                              << "," << evtRead32(rdram, rec + 4u)
+                                              << "," << evtRead32(rdram, rec + 8u)
+                                              << "," << evtRead32(rdram, rec + 12u)
+                                              << "," << evtRead32(rdram, rec + 16u)
+                                              << "," << evtRead32(rdram, rec + 20u) << std::dec
+                                              << std::endl);
+                }
             }
         }
         switch (pc)

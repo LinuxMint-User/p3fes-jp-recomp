@@ -2054,7 +2054,13 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
     }
 
     // [EXPERIMENT] 把该 tick 用到的每种纹理按当前描述符解码成 PNG，判断"VRAM 内容错"还是"采样错"。
-    if (state.prim.tme && shouldDumpDrawTick(batch.tick))
+    // C-217：该块会写出大量 PNG（每 tick 最多 12 张），默认关闭，需显式 PS2X_GS_TEXPNG=1。
+    static const bool s_texPngEnabled = []
+    {
+        const char *v = std::getenv("PS2X_GS_TEXPNG");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_texPngEnabled && state.prim.tme && shouldDumpDrawTick(batch.tick))
     {
         static uint64_t s_texTick = UINT64_MAX;
         static std::vector<uint64_t> s_texKeys;

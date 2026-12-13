@@ -639,6 +639,65 @@ namespace
         sub_00194DF0_0x194df0(rdram, ctx, runtime);
     }
 
+    // 0x194D20：任务挂链/启动的上层封装（a0=链根、a1=槽位、a2=proc、a3=dtor、a4=上下文）。
+    // 记录调用者 ra，用来定位“谁把 proc=0x1B9620 的事件节点装回去”。
+    void evtSpawn2Hook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t s_n = 0u;
+        static uint32_t s_hits = 0u;
+        const uint32_t proc = getRegU32(ctx, 6);
+        ++s_n;
+        if (proc >= 0x100000u && proc < 0x2000000u && s_hits < 120u)
+        {
+            ++s_hits;
+            RUNTIME_LOG("[evtspawn2] n=" << s_n << " a0=0x" << std::hex << getRegU32(ctx, 4)
+                                         << " a1=0x" << getRegU32(ctx, 5) << " proc=0x" << proc
+                                         << " a3=0x" << getRegU32(ctx, 7) << " a4=0x" << getRegU32(ctx, 8)
+                                         << " ra=0x" << getRegU32(ctx, 31) << std::dec << std::endl);
+        }
+        sub_00194D20_0x194d20(rdram, ctx, runtime);
+    }
+
+    // 0x180480 / 0x1813B0 / 0x16EC00：消息命令派发、按记录索引建节点、写忙碌标志 [0x8386AC]。
+    // 用于判定“为什么每轮又选中同一条消息记录”。
+    void evtMsgDispatchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t pc = ctx->pc;
+        static uint32_t s_counts[3] = {0u, 0u, 0u};
+        int idx = -1;
+        if (pc == 0x180480u)
+        {
+            idx = 0;
+        }
+        else if (pc == 0x1813B0u)
+        {
+            idx = 1;
+        }
+        else if (pc == 0x16EC00u)
+        {
+            idx = 2;
+        }
+        if (idx >= 0)
+        {
+            ++s_counts[idx];
+            if (s_counts[idx] <= 40u)
+            {
+                RUNTIME_LOG("[evtmsg] pc=0x" << std::hex << pc << " a0=0x" << getRegU32(ctx, 4)
+                                             << " a1=0x" << getRegU32(ctx, 5) << " ra=0x"
+                                             << getRegU32(ctx, 31) << std::dec << " n=" << s_counts[idx]
+                                             << " busy=" << evtRead32(rdram, 0x8386ACu)
+                                             << " aa=" << evtRead32(rdram, 0x8386AAu) << std::endl);
+            }
+        }
+        switch (pc)
+        {
+        case 0x180480u: sub_00180480_0x180480(rdram, ctx, runtime); break;
+        case 0x1813B0u: sub_001813B0_0x1813b0(rdram, ctx, runtime); break;
+        case 0x16EC00u: sub_0016EC00_0x16ec00(rdram, ctx, runtime); break;
+        default: break;
+        }
+    }
+
     // 0x10A6A0：每帧场景更新入口。每秒输出 frame/scene/interp 三类计数。
     void evtFrameHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -752,7 +811,11 @@ namespace
                         runtime.replaceFunction(0x36ECC0u, &evtChainHook) &&
                         runtime.replaceFunction(0x36EC20u, &evtChainHook) &&
                         runtime.replaceFunction(0x36E590u, &evtChainHook) &&
-                        runtime.replaceFunction(0x194DF0u, &evtSpawnHook);
+                        runtime.replaceFunction(0x194DF0u, &evtSpawnHook) &&
+                        runtime.replaceFunction(0x194D20u, &evtSpawn2Hook) &&
+                        runtime.replaceFunction(0x180480u, &evtMsgDispatchHook) &&
+                        runtime.replaceFunction(0x1813B0u, &evtMsgDispatchHook) &&
+                        runtime.replaceFunction(0x16EC00u, &evtMsgDispatchHook);
         RUNTIME_LOG("[evtprobe] install=" << (ok ? 1 : 0) << std::endl);
     }
 }

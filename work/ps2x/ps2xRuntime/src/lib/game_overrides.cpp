@@ -620,6 +620,25 @@ namespace
         }
     }
 
+    // 0x194DF0：任务启动 API（写 [task+0x34]=proc、[task+0x3C]=参数、[task+0x1C]=1）。
+    // 只记录事件区 proc（0x100000..0x2000000）的调用，用于定位“谁把 proc 装回 0x1B9620”。
+    void evtSpawnHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t s_n = 0u;
+        static uint32_t s_hits = 0u;
+        const uint32_t proc = getRegU32(ctx, 6);
+        ++s_n;
+        if (proc >= 0x100000u && proc < 0x2000000u && s_hits < 120u)
+        {
+            ++s_hits;
+            RUNTIME_LOG("[evtspawn] n=" << s_n << " a0=0x" << std::hex << getRegU32(ctx, 4)
+                                        << " a1=0x" << getRegU32(ctx, 5) << " proc=0x" << proc
+                                        << " a3=0x" << getRegU32(ctx, 7) << " a4=0x" << getRegU32(ctx, 8)
+                                        << " ra=0x" << getRegU32(ctx, 31) << std::dec << std::endl);
+        }
+        sub_00194DF0_0x194df0(rdram, ctx, runtime);
+    }
+
     // 0x10A6A0：每帧场景更新入口。每秒输出 frame/scene/interp 三类计数。
     void evtFrameHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -732,7 +751,8 @@ namespace
                         runtime.replaceFunction(0x10A6A0u, &evtFrameHook) &&
                         runtime.replaceFunction(0x36ECC0u, &evtChainHook) &&
                         runtime.replaceFunction(0x36EC20u, &evtChainHook) &&
-                        runtime.replaceFunction(0x36E590u, &evtChainHook);
+                        runtime.replaceFunction(0x36E590u, &evtChainHook) &&
+                        runtime.replaceFunction(0x194DF0u, &evtSpawnHook);
         RUNTIME_LOG("[evtprobe] install=" << (ok ? 1 : 0) << std::endl);
     }
 }

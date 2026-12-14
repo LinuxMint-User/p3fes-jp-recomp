@@ -51,6 +51,22 @@ namespace
         const char *value = std::getenv(name);
         return value != nullptr && value[0] != '\0' && value[0] != '0';
     }
+
+    // [EXPERIMENT] PS2X_GS_TEXFORCE_CT32=<tbp>：把该 tbp 的图元强制按 CT32/tbw=4/256×256 解码上屏。
+    // 验证 C-241：同一 256KB 区域"按 CT32 256×256 写、按 T8 512×512 读"是否为 32 块拼贴的根因。
+    // UV 分母仍用 TEX0 的 tw/th（512），因此整张 256×256 云图会铺满原图元（约 2× 放大，仅诊断用）。
+    // TODO(re-eval)：诊断开关，默认关（未设置=不生效）；结论落盘后删除。
+    uint32_t texForceCt32Tbp()
+    {
+        static const uint32_t tbp = []
+        {
+            const char *value = std::getenv("PS2X_GS_TEXFORCE_CT32");
+            if (value == nullptr || value[0] == '\0')
+                return 0xFFFFFFFFu;
+            return static_cast<uint32_t>(std::strtoul(value, nullptr, 0));
+        }();
+        return tbp;
+    }
 }
 
 #if !defined(PLATFORM_VITA)
@@ -2874,8 +2890,30 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         std::shared_ptr<const std::vector<uint8_t>> pixels;
         uint32_t texWidth = 0u;
         uint32_t texHeight = 0u;
-        if (SnapshotTexture(batch.state.context, batch.state.context.tex0, batch.state.texa,
-                            batch.state.textureWidth, batch.state.textureHeight,
+        // [EXPERIMENT] C-241：命中 TEXFORCE 的 tbp 时，按"上传时的真实写入布局"（CT32/tbw=4/256×256）解码。
+        GSTex0Reg tex0 = batch.state.context.tex0;
+        int texW = static_cast<int>(batch.state.textureWidth);
+        int texH = static_cast<int>(batch.state.textureHeight);
+        const uint32_t forceTbp = texForceCt32Tbp();
+        if (forceTbp != 0xFFFFFFFFu && tex0.tbp0 == forceTbp)
+        {
+            tex0.psm = GS_PSM_CT32;
+            tex0.tbw = 4u;
+            texW = 256;
+            texH = 256;
+            static int s_forceLogCount = 0;
+            if (s_forceLogCount < 6)
+            {
+                ++s_forceLogCount;
+                std::printf("[texforce] tbp=0x%04x psm=0x%02x->0x00 tbw=%u->4 decode=%dx%d uvDenom=%ux%u\n",
+                            (unsigned)tex0.tbp0, (unsigned)batch.state.context.tex0.psm,
+                            (unsigned)batch.state.context.tex0.tbw, texW, texH,
+                            (unsigned)batch.state.textureWidth, (unsigned)batch.state.textureHeight);
+                std::fflush(stdout);
+            }
+        }
+        if (SnapshotTexture(batch.state.context, tex0, batch.state.texa,
+                            texW, texH,
                             key, pixels, texWidth, texHeight))
         {
             command.hasTexture = true;
@@ -2884,7 +2922,7 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
             command.textureWidth = texWidth;
             command.textureHeight = texHeight;
             command.textureLinear = batch.state.linearFilter;
-            command.texturePsm = static_cast<uint8_t>(batch.state.context.tex0.psm & 0x3Fu);
+            command.texturePsm = static_cast<uint8_t>(tex0.psm & 0x3Fu);
             command.textureCbp = batch.state.context.tex0.cbp;
             command.textureCpsm = batch.state.context.tex0.cpsm;
             command.textureCsm = batch.state.context.tex0.csm;

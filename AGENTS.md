@@ -89,6 +89,7 @@
 | `docs/DECISIONS.md` | 结论台账，只认 `active` 行；推翻旧结论不改历史行 |
 | `docs/RECORDING.md` | 记录规范（四层结构、模板、更新时机） |
 | `docs/PIPELINE.md` | 分层规则、产物版本、固定命令、闸门 |
+| `docs/PROBES.md` | 调试探针/日志开关签名表（环境变量、日志标签、实现位置） |
 | `docs/LEGACY-CLASSIFICATION.md` | 旧线 122 文件的 A/B/C/D/T 分类（参考） |
 | `work/ps2x/UPSTREAM.md` | 上游仓库、快照提交、本地补丁记录 |
 | `docs/legacy/路线B-大纲.md` | 冻结历史：路线定义与十轮实验（按小节查） |

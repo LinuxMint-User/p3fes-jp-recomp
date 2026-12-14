@@ -25,6 +25,26 @@ extern std::atomic<uint64_t> g_gsVertexCount;
 
 namespace
 {
+    bool threadProbeEnabled()
+    {
+        static const bool enabled = []()
+        {
+            const char *v = std::getenv("PS2X_THREAD_PROBE");
+            return v != nullptr && v[0] != '\0' && v[0] != '0';
+        }();
+        return enabled;
+    }
+
+    bool schedProbeEnabled()
+    {
+        static const bool enabled = []()
+        {
+            const char *v = std::getenv("PS2X_SCHED_PROBE");
+            return v != nullptr && v[0] != '\0' && v[0] != '0';
+        }();
+        return enabled;
+    }
+
     constexpr int KE_OK = 0;
     constexpr int KE_ERROR = -1;
     constexpr int KE_ILLEGAL_PRIORITY = -403;
@@ -269,6 +289,7 @@ void EeScheduler::run()
                                 29,
                                 m_lastExecutionSp != 0u ? m_lastExecutionSp : invocationStackTop());
                 }
+                if (schedProbeEnabled())
                 {
                     static std::atomic<uint32_t> s_invokeLogCount{0u};
                     if (s_invokeLogCount.fetch_add(1u, std::memory_order_relaxed) < 200u)
@@ -365,6 +386,7 @@ void EeScheduler::run()
                             29,
                             interruptedSp != 0u ? interruptedSp : invocationStackTop());
             }
+            if (schedProbeEnabled())
             {
                 static std::atomic<uint32_t> s_invokeLogCount2{0u};
                 if (s_invokeLogCount2.fetch_add(1u, std::memory_order_relaxed) < 200u)
@@ -410,7 +432,7 @@ void EeScheduler::run()
 
         // [resume] 记录主线程在影片检查链上的实际恢复入口：
         // 0x592B38 -> 0x594618 -> 0x565488 被截断后，调度器是否还能接着跑回来。
-        if (m_currentThreadId == kMainThreadId)
+        if (schedProbeEnabled() && m_currentThreadId == kMainThreadId)
         {
             static uint32_t s_rs[10] = {};
             static const uint32_t kRsPc[10] = {0x565488u, 0x594630u, 0x594618u, 0x592B38u,
@@ -456,6 +478,7 @@ void EeScheduler::run()
             throw;
         }
 
+        if (schedProbeEnabled())
         {
             static std::atomic<uint64_t> s_dispatchCount{0u};
             static std::atomic<uint32_t> s_dumpCount{0u};
@@ -876,6 +899,7 @@ int EeScheduler::wakeupThread(int id, bool interruptSafe)
     {
         ++target->wakeupCount;
     }
+    if (threadProbeEnabled())
     {
         static std::atomic<uint32_t> s_wakeLog{0u};
         const uint32_t n = s_wakeLog.fetch_add(1u);

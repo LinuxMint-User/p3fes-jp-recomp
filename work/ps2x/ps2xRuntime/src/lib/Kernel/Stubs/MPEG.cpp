@@ -109,6 +109,26 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
+        bool movieRingProbeEnabled()
+        {
+            static const bool enabled = []()
+            {
+                const char *v = std::getenv("PS2X_MOVIE_RING_PROBE");
+                return v != nullptr && v[0] != '\0' && v[0] != '0';
+            }();
+            return enabled;
+        }
+
+        bool semProbeEnabled()
+        {
+            static const bool enabled = []()
+            {
+                const char *v = std::getenv("PS2X_SEM_PROBE");
+                return v != nullptr && v[0] != '\0' && v[0] != '0';
+            }();
+            return enabled;
+        }
+
         // 临时补丁开关：默认开启（与之前行为一致）。
         // PS2X_MOVIE_RING_PATCH=0 时只保留探针、不做记账修正，用于 A/B 验证这两个 hook
         // 是否仍是影片能播放的唯一支撑。
@@ -137,7 +157,7 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
 
         void movieRingProbeRecord(uint8_t *rdram, PS2Runtime *runtime, uint32_t ring, int op, int side, uint32_t bytes)
         {
-            if (!isMovieRing(ring))
+            if (!movieRingProbeEnabled() || !isMovieRing(ring))
             {
                 return;
             }
@@ -3237,17 +3257,20 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             }
         }
 
-        static std::atomic<uint32_t> s_probe{0u};
-        const uint32_t n = s_probe.fetch_add(1u);
-        if (n < 200u || (n % 50u) == 0u)
+        if (semProbeEnabled())
         {
-            RUNTIME_LOG("[mpegsem] n=" << std::dec << n
-                        << " id=" << semaId
-                        << " ra=0x" << std::hex << ra << std::dec
-                        << " signal=" << (shouldSignal ? 1 : 0)
-                        << " pending=" << pendingTotal
-                        << " movies=" << playbacks
-                        << std::endl);
+            static std::atomic<uint32_t> s_probe{0u};
+            const uint32_t n = s_probe.fetch_add(1u);
+            if (n < 200u || (n % 50u) == 0u)
+            {
+                RUNTIME_LOG("[mpegsem] n=" << std::dec << n
+                            << " id=" << semaId
+                            << " ra=0x" << std::hex << ra << std::dec
+                            << " signal=" << (shouldSignal ? 1 : 0)
+                            << " pending=" << pendingTotal
+                            << " movies=" << playbacks
+                            << std::endl);
+            }
         }
 
         if (shouldSignal && runtime != nullptr)
@@ -4241,13 +4264,16 @@ bool cdReadSectorsToGuest(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t b
             if (movieSemaId >= 0 && runtime != nullptr)
             {
                 runtime->eeScheduler().signalSemaphore(movieSemaId, false);
-                static std::atomic<uint32_t> s_serveProbe{0u};
-                const uint32_t n = s_serveProbe.fetch_add(1u);
-                if (n < 24u || (n % 100u) == 0u)
+                if (semProbeEnabled())
                 {
-                    RUNTIME_LOG("[mpegsem] serve n=" << std::dec << n
-                                << " id=" << movieSemaId
-                                << " frame=" << frameCount << std::endl);
+                    static std::atomic<uint32_t> s_serveProbe{0u};
+                    const uint32_t n = s_serveProbe.fetch_add(1u);
+                    if (n < 24u || (n % 100u) == 0u)
+                    {
+                        RUNTIME_LOG("[mpegsem] serve n=" << std::dec << n
+                                    << " id=" << movieSemaId
+                                    << " frame=" << frameCount << std::endl);
+                    }
                 }
             }
         }

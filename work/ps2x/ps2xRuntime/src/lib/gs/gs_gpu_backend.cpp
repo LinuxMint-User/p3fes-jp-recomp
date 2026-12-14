@@ -3077,6 +3077,8 @@ uint32_t GSGpuBackend::ExecutePendingCommands()
     {
         // [PROBE] 重帧（3D 场景图元数远高于界面帧）每 2 秒抽一帧，打印前 24 条图元的顶点细节。
         // 界面帧只有几千图元/秒，3D 帧是几万，用这个阈值可以自动抓到 3D 帧。
+        // PS2X_GS_SPIKE_PROBE=1 开启（默认关）。
+        if (envFlag("PS2X_GS_SPIKE_PROBE"))
         {
             size_t submits = 0u;
             for (const auto &command : m_renderQueue)

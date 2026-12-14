@@ -9,6 +9,16 @@ namespace
     constexpr uint8_t kPadAnalogMarker = 0x73;
     constexpr uint8_t kPadStickCenter = 0x80;
 
+    bool padProbeEnabled()
+    {
+        static const bool enabled = []()
+        {
+            const char *v = std::getenv("PS2X_PAD_PROBE");
+            return v != nullptr && v[0] != '\0' && v[0] != '0';
+        }();
+        return enabled;
+    }
+
     constexpr uint16_t PAD_LEFT = 0x0080u;
     constexpr uint16_t PAD_DOWN = 0x0040u;
     constexpr uint16_t PAD_RIGHT = 0x0020u;
@@ -145,6 +155,7 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
 
     data[2] = static_cast<uint8_t>(btns & 0xFF);
     data[3] = static_cast<uint8_t>(btns >> 8);
+    if (padProbeEnabled())
     {
         static uint16_t s_last = 0xFFFFu;
         static uint32_t s_calls = 0u;

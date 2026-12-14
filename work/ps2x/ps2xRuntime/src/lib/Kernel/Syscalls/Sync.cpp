@@ -5,11 +5,22 @@
 #include "Stubs/MPEG.h"
 
 #include <atomic>
+#include <cstdlib>
 
 namespace ps2_syscalls
 {
     namespace
     {
+        bool semProbeEnabled()
+        {
+            static const bool enabled = []()
+            {
+                const char *v = std::getenv("PS2X_SEM_PROBE");
+                return v != nullptr && v[0] != '\0' && v[0] != '0';
+            }();
+            return enabled;
+        }
+
         constexpr uint32_t WEF_OR = 0x01u;
         constexpr uint32_t WEF_CLEAR = 0x10u;
         constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
@@ -42,6 +53,7 @@ namespace ps2_syscalls
             EeScheduler &ee = scheduler(rdram, ctx, runtime);
             const int semaId = static_cast<int>(getRegU32(ctx, 4));
             const int result = ee.signalSemaphore(semaId, interruptSafe);
+            if (semProbeEnabled())
             {
                 static std::atomic<uint32_t> s_signalCounts[64];
                 static std::atomic<uint32_t> s_signalTotal{0u};
@@ -114,13 +126,16 @@ namespace ps2_syscalls
                                                 param->max_count,
                                                 param->attr,
                                                 param->option);
-        RUNTIME_LOG("[ee:sem-create] id=" << semaId
-                                          << " init=" << param->init_count
-                                          << " max=" << param->max_count
-                                          << " tid=" << scheduler(rdram, ctx, runtime).currentThreadId()
-                                          << " ra=0x" << std::hex << getRegU32(ctx, 31)
-                                          << " pc=0x" << ctx->pc << std::dec
-                                          << std::endl);
+        if (semProbeEnabled())
+        {
+            RUNTIME_LOG("[ee:sem-create] id=" << semaId
+                                              << " init=" << param->init_count
+                                              << " max=" << param->max_count
+                                              << " tid=" << scheduler(rdram, ctx, runtime).currentThreadId()
+                                              << " ra=0x" << std::hex << getRegU32(ctx, 31)
+                                              << " pc=0x" << ctx->pc << std::dec
+                                              << std::endl);
+        }
         setReturnS32(ctx, semaId);
     }
 
@@ -148,6 +163,7 @@ namespace ps2_syscalls
     {
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
         const int semaId = static_cast<int>(getRegU32(ctx, 4));
+        if (semProbeEnabled())
         {
             static std::atomic<uint32_t> s_waitCount{0u};
             const uint32_t n = s_waitCount.fetch_add(1u, std::memory_order_relaxed);
@@ -171,6 +187,7 @@ namespace ps2_syscalls
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
         const int semaId = static_cast<int>(getRegU32(ctx, 4));
         const int result = ee.pollSemaphore(semaId);
+        if (semProbeEnabled())
         {
             static std::atomic<uint32_t> s_pollCounts[64];
             if (semaId >= 0 && semaId < 64)

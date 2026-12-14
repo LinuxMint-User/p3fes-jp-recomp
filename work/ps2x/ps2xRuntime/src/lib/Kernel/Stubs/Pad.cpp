@@ -3,11 +3,22 @@
 #include "ps2_runtime_impl.h"
 
 #include <atomic>
+#include <cstdlib>
 
 namespace ps2_stubs
 {
     namespace
     {
+        bool padProbeEnabled()
+        {
+            static const bool enabled = []()
+            {
+                const char *v = std::getenv("PS2X_PAD_PROBE");
+                return v != nullptr && v[0] != '\0' && v[0] != '0';
+            }();
+            return enabled;
+        }
+
         constexpr uint8_t kPadModeDigital = 0x41;
         constexpr uint8_t kPadModeDualShock = 0x73;
         constexpr uint8_t kPadAnalogCenter = 0x80;
@@ -282,15 +293,18 @@ namespace ps2_stubs
             setButton(state, kPadBtnR3, IsKeyDown(KEY_RIGHT_CONTROL));
 
             {
-                static std::atomic<uint32_t> s_keyLog{0u};
-                static uint16_t s_lastMask = 0xFFFFu;
-                const uint16_t nowMask = state.buttons;
-                if (nowMask != s_lastMask)
+                if (padProbeEnabled())
                 {
-                    s_lastMask = nowMask;
-                    if (s_keyLog.fetch_add(1u) < 200u)
+                    static std::atomic<uint32_t> s_keyLog{0u};
+                    static uint16_t s_lastMask = 0xFFFFu;
+                    const uint16_t nowMask = state.buttons;
+                    if (nowMask != s_lastMask)
                     {
-                        RUNTIME_LOG("[pad:key] mask=0x" << std::hex << nowMask << std::dec << std::endl);
+                        s_lastMask = nowMask;
+                        if (s_keyLog.fetch_add(1u) < 200u)
+                        {
+                            RUNTIME_LOG("[pad:key] mask=0x" << std::hex << nowMask << std::dec << std::endl);
+                        }
                     }
                 }
             }
@@ -779,6 +793,7 @@ namespace ps2_stubs
         const int port = static_cast<int>(getRegU32(ctx, 4));
         const int slot = static_cast<int>(getRegU32(ctx, 5));
         const uint32_t dataAddr = getRegU32(ctx, 6);
+        if (padProbeEnabled())
         {
             static std::atomic<uint32_t> s_padCallLog{0u};
             const uint32_t n = s_padCallLog.fetch_add(1u, std::memory_order_relaxed);

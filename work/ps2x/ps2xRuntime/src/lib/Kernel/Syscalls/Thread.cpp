@@ -11,6 +11,16 @@ namespace ps2_syscalls
 {
     namespace
     {
+        bool threadProbeEnabled()
+        {
+            static const bool enabled = []()
+            {
+                const char *v = std::getenv("PS2X_THREAD_PROBE");
+                return v != nullptr && v[0] != '\0' && v[0] != '0';
+            }();
+            return enabled;
+        }
+
         // 模拟"翻转到真正上屏要下一场才完成"：线程睡下后的同一场内，
         // ReferThreadStatus 不报 WAIT，这样游戏自己的 VBlank 回调会晚一场再唤醒它
         // （循环周期 2 场 = 30fps，与真机/PCSX2 的呈现延迟一致）。
@@ -139,7 +149,7 @@ namespace ps2_syscalls
             const int priority = static_cast<int>(getRegU32(ctx, 5));
             int oldPriority = 0;
             const int result = ee.changePriority(id, priority, interruptSafe, oldPriority);
-            if (id == 0 || id == 1)
+            if (threadProbeEnabled() && (id == 0 || id == 1))
             {
                 static std::atomic<uint32_t> s_prioLog{0u};
                 if (s_prioLog.fetch_add(1u) < 40u)
@@ -174,6 +184,7 @@ namespace ps2_syscalls
             EeScheduler &ee = scheduler(rdram, ctx, runtime);
             const int target = static_cast<int>(getRegU32(ctx, 4));
             const int result = ee.wakeupThread(target, interruptSafe);
+            if (threadProbeEnabled())
             {
                 static std::atomic<uint32_t> s_wakeLog{0u};
                 const uint32_t n = s_wakeLog.fetch_add(1u, std::memory_order_relaxed);
@@ -401,6 +412,7 @@ namespace ps2_syscalls
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
         const int target = static_cast<int>(getRegU32(ctx, 4));
         const int result = ee.suspendThread(target, false);
+        if (threadProbeEnabled())
         {
             static std::atomic<uint32_t> s_sus{0u};
             const uint32_t n = s_sus.fetch_add(1u);
@@ -423,6 +435,7 @@ namespace ps2_syscalls
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
         const int target = static_cast<int>(getRegU32(ctx, 4));
         const int result = ee.resumeThread(target, false);
+        if (threadProbeEnabled())
         {
             static std::atomic<uint32_t> s_res{0u};
             const uint32_t n = s_res.fetch_add(1u);
@@ -443,6 +456,7 @@ namespace ps2_syscalls
     void GetThreadId(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const int id = scheduler(rdram, ctx, runtime).currentThreadId();
+        if (threadProbeEnabled())
         {
             static std::atomic<uint32_t> s_getLog{0u};
             const uint32_t n = s_getLog.fetch_add(1u, std::memory_order_relaxed);

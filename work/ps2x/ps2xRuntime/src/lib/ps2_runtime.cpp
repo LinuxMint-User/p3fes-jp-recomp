@@ -1532,8 +1532,13 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     ctx->pc = targetPc;
     // [PROBE] PS2X_GS_TEX0PROBE=1：记录淡入层贴图路径上的调用边（源 pc → 目标 pc 与实参），用于定位
     //   sub_004F0ED0(a0,a1,a2,a3) 的 node+4（VRAM 字节地址/4）来源以及 0x4D7780/0x4F1B20/0x4F1C10 的调用者。
-    if ((targetPc == 0x004F0ED0u || targetPc == 0x004D7780u || targetPc == 0x004F1B20u || targetPc == 0x004F1C10u) &&
-        std::getenv("PS2X_GS_TEX0PROBE") != nullptr)
+    static const bool s_tex0ProbeCallLog = []()
+    {
+        const char *v = std::getenv("PS2X_GS_TEX0PROBE");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_tex0ProbeCallLog &&
+        (targetPc == 0x004F0ED0u || targetPc == 0x004D7780u || targetPc == 0x004F1B20u || targetPc == 0x004F1C10u))
     {
         static std::atomic<uint32_t> s_callCounts[4]{};
         const int idx = (targetPc == 0x004F0ED0u) ? 0 : (targetPc == 0x004D7780u) ? 1 : (targetPc == 0x004F1B20u) ? 2 : 3;

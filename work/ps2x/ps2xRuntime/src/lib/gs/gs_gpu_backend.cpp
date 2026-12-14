@@ -1677,6 +1677,97 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
         bboxMaxY = std::max(bboxMaxY, vertices[i].y);
     }
 
+    // [PROBE] TODO(remove) C-233：PS2X_GS_PRIMSUM=<起始帧f> 时，取第一个 f>=起始帧 的整帧，
+    // 把该帧全部图元按 (fbp,tbp,psm,tw,th,tme,abe,atst,sprite) 聚合，帧结束时按覆盖面积降序打印。
+    // 目的：找出真正覆盖屏幕且 alpha≠0 的那批图元（此前每帧只打第一条，那条 a=0 会被 alpha test 丢弃）。
+    // 只打印一次，随后自动停用。
+    static const uint64_t s_primSumStart = []
+    {
+        const char *v = std::getenv("PS2X_GS_PRIMSUM");
+        return (v != nullptr && v[0] != '\0') ? std::strtoull(v, nullptr, 0) : ~0ull;
+    }();
+    struct PrimSumAgg
+    {
+        uint32_t fbp, tbp, psm, tw, th;
+        int tme, abe, atst, sprite;
+        uint64_t count;
+        double areaSum, maxArea;
+        unsigned amin, amax;
+    };
+    static std::vector<PrimSumAgg> s_primSumAggs;
+    static uint64_t s_primSumFrame = ~0ull;
+    static uint64_t s_primSumLastFrame = ~0ull;
+    static bool s_primSumDone = false;
+    if (!s_primSumDone && s_primSumStart != ~0ull)
+    {
+        const uint64_t curFrame = GSCpuBackend::PresentCount();
+        if (s_primSumFrame == ~0ull && curFrame >= s_primSumStart)
+            s_primSumFrame = curFrame;
+        if (s_primSumFrame != ~0ull && curFrame == s_primSumFrame)
+        {
+            s_primSumLastFrame = curFrame;
+            const double area = static_cast<double>(std::max(0.0f, bboxMaxX - bboxMinX)) *
+                                static_cast<double>(std::max(0.0f, bboxMaxY - bboxMinY));
+            unsigned aMin = 255u, aMax = 0u;
+            for (int i = 0; i < vertexCount; ++i)
+            {
+                const unsigned av = static_cast<unsigned>(vertices[i].a * 255.0f + 0.5f);
+                aMin = std::min(aMin, av);
+                aMax = std::max(aMax, av);
+            }
+            const uint32_t fbp = ctx.frame.fbp;
+            const uint32_t tbp = ctx.tex0.tbp0;
+            const uint32_t psm = ctx.tex0.psm;
+            const uint32_t tw = static_cast<uint32_t>(state.textureWidth);
+            const uint32_t th = static_cast<uint32_t>(state.textureHeight);
+            const int tme = state.prim.tme ? 1 : 0;
+            const int abe = state.prim.abe ? 1 : 0;
+            const int atst = static_cast<int>(ctx.test & 0x1u);
+            const int sprite = isSprite ? 1 : 0;
+            PrimSumAgg *hit = nullptr;
+            for (auto &a : s_primSumAggs)
+            {
+                if (a.fbp == fbp && a.tbp == tbp && a.psm == psm && a.tw == tw && a.th == th &&
+                    a.tme == tme && a.abe == abe && a.atst == atst && a.sprite == sprite)
+                {
+                    hit = &a;
+                    break;
+                }
+            }
+            if (hit == nullptr)
+            {
+                PrimSumAgg a{};
+                a.fbp = fbp; a.tbp = tbp; a.psm = psm; a.tw = tw; a.th = th;
+                a.tme = tme; a.abe = abe; a.atst = atst; a.sprite = sprite;
+                a.amin = 255u; a.amax = 0u;
+                s_primSumAggs.push_back(a);
+                hit = &s_primSumAggs.back();
+            }
+            ++hit->count;
+            hit->areaSum += area;
+            hit->maxArea = std::max(hit->maxArea, area);
+            hit->amin = std::min(hit->amin, aMin);
+            hit->amax = std::max(hit->amax, aMax);
+        }
+        else if (s_primSumLastFrame == s_primSumFrame)
+        {
+            std::sort(s_primSumAggs.begin(), s_primSumAggs.end(),
+                      [](const PrimSumAgg &x, const PrimSumAgg &y) { return x.areaSum > y.areaSum; });
+            std::printf("[primsum] f=%llu groups=%zu（按覆盖面积降序）\n",
+                        (unsigned long long)s_primSumFrame, s_primSumAggs.size());
+            for (const PrimSumAgg &a : s_primSumAggs)
+            {
+                std::printf("[primsum]   fbp=%u tbp=0x%04x psm=0x%02x tw=%u th=%u tme=%d abe=%d atst=%d sprite=%d "
+                            "n=%llu area=%.0f maxarea=%.0f alpha=%u..%u\n",
+                            a.fbp, a.tbp, a.psm, a.tw, a.th, a.tme, a.abe, a.atst, a.sprite,
+                            (unsigned long long)a.count, a.areaSum, a.maxArea, a.amin, a.amax);
+            }
+            std::fflush(stdout);
+            s_primSumAggs.clear();
+            s_primSumDone = true;
+        }
+    }
+
     // [PROBE] TODO(remove) C-230：PS2X_GS_PRIMTBP=0x2bc0 时只打印该 tbp 且开启纹理的图元，
     // 每个 tick 仅第一条，用于把绘制与 [upw] 上传按帧号对齐。
     static const uint32_t s_primTbp = []

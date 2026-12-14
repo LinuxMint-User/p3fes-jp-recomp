@@ -1697,11 +1697,15 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
     static std::vector<PrimSumAgg> s_primSumAggs;
     static uint64_t s_primSumFrame = ~0ull;
     static uint64_t s_primSumLastFrame = ~0ull;
-    static bool s_primSumDone = false;
-    if (!s_primSumDone && s_primSumStart != ~0ull)
+    static uint64_t s_primSumFloor = 0ull;
+    static int s_primSumDumped = 0;
+    // 最多抓 3 个“含全屏纹理网”的帧（纹理组覆盖面积 ≥ 半屏），彼此至少隔 30 帧，
+    // 跳过 OP/转场等没有全屏纹理层的帧。
+    constexpr int kPrimSumMaxDump = 3;
+    if (s_primSumStart != ~0ull && s_primSumDumped < kPrimSumMaxDump)
     {
         const uint64_t curFrame = GSCpuBackend::PresentCount();
-        if (s_primSumFrame == ~0ull && curFrame >= s_primSumStart)
+        if (s_primSumFrame == ~0ull && curFrame >= s_primSumStart && curFrame >= s_primSumFloor)
             s_primSumFrame = curFrame;
         if (s_primSumFrame != ~0ull && curFrame == s_primSumFrame)
         {
@@ -1749,22 +1753,34 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
             hit->amin = std::min(hit->amin, aMin);
             hit->amax = std::max(hit->amax, aMax);
         }
-        else if (s_primSumLastFrame == s_primSumFrame)
+        else if (s_primSumFrame != ~0ull && s_primSumLastFrame == s_primSumFrame)
         {
-            std::sort(s_primSumAggs.begin(), s_primSumAggs.end(),
-                      [](const PrimSumAgg &x, const PrimSumAgg &y) { return x.areaSum > y.areaSum; });
-            std::printf("[primsum] f=%llu groups=%zu（按覆盖面积降序）\n",
-                        (unsigned long long)s_primSumFrame, s_primSumAggs.size());
+            double bestTexArea = 0.0;
             for (const PrimSumAgg &a : s_primSumAggs)
+                if (a.tme == 1)
+                    bestTexArea = std::max(bestTexArea, a.areaSum);
+            const double halfScreen = 0.5 * static_cast<double>(framebufferWidth) *
+                                      static_cast<double>(framebufferHeight);
+            if (bestTexArea >= halfScreen)
             {
-                std::printf("[primsum]   fbp=%u tbp=0x%04x psm=0x%02x tw=%u th=%u tme=%d abe=%d atst=%d sprite=%d "
-                            "n=%llu area=%.0f maxarea=%.0f alpha=%u..%u\n",
-                            a.fbp, a.tbp, a.psm, a.tw, a.th, a.tme, a.abe, a.atst, a.sprite,
-                            (unsigned long long)a.count, a.areaSum, a.maxArea, a.amin, a.amax);
+                std::sort(s_primSumAggs.begin(), s_primSumAggs.end(),
+                          [](const PrimSumAgg &x, const PrimSumAgg &y) { return x.areaSum > y.areaSum; });
+                std::printf("[primsum] f=%llu groups=%zu bestTexArea=%.0f halfScreen=%.0f（按覆盖面积降序）\n",
+                            (unsigned long long)s_primSumFrame, s_primSumAggs.size(), bestTexArea, halfScreen);
+                for (const PrimSumAgg &a : s_primSumAggs)
+                {
+                    std::printf("[primsum]   fbp=%u tbp=0x%04x psm=0x%02x tw=%u th=%u tme=%d abe=%d atst=%d sprite=%d "
+                                "n=%llu area=%.0f maxarea=%.0f alpha=%u..%u\n",
+                                a.fbp, a.tbp, a.psm, a.tw, a.th, a.tme, a.abe, a.atst, a.sprite,
+                                (unsigned long long)a.count, a.areaSum, a.maxArea, a.amin, a.amax);
+                }
+                std::fflush(stdout);
+                ++s_primSumDumped;
+                s_primSumFloor = s_primSumFrame + 30ull;
             }
-            std::fflush(stdout);
             s_primSumAggs.clear();
-            s_primSumDone = true;
+            s_primSumFrame = ~0ull;
+            s_primSumLastFrame = ~0ull;
         }
     }
 

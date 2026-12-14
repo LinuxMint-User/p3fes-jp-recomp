@@ -1677,8 +1677,20 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
         bboxMaxY = std::max(bboxMaxY, vertices[i].y);
     }
 
+    // [PROBE] TODO(remove) C-230：PS2X_GS_PRIMTBP=0x2bc0 时只打印该 tbp 且开启纹理的图元，
+    // 每个 tick 仅第一条，用于把绘制与 [upw] 上传按帧号对齐。
+    static const uint32_t s_primTbp = []
+    {
+        const char *v = std::getenv("PS2X_GS_PRIMTBP");
+        return (v != nullptr) ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0xFFFFFFFFu;
+    }();
+    static uint64_t s_primTbpLastTick = ~0ull;
+    const bool primTbpHit = (s_primTbp != 0xFFFFFFFFu) && (ctx.tex0.tbp0 == s_primTbp) &&
+                            state.prim.tme && (batch.tick != s_primTbpLastTick);
+    if (primTbpHit)
+        s_primTbpLastTick = batch.tick;
     if (primLog || shouldPrimLogTick(batch.tick) || shouldPrimLogBurst() ||
-        shouldPrimLog3d(ctx.frame.fbp) ||
+        shouldPrimLog3d(ctx.frame.fbp) || primTbpHit ||
         shouldPrimLogRegion(batch.tick, bboxMinX, bboxMinY, bboxMaxX, bboxMaxY))
     {
         const float minX = bboxMinX, minY = bboxMinY, maxX = bboxMaxX, maxY = bboxMaxY;

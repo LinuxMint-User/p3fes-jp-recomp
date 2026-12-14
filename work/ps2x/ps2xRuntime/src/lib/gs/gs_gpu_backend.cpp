@@ -3008,6 +3008,48 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         hit->uMax = std::max(hit->uMax, uMax);
         hit->vMin = std::min(hit->vMin, vMin);
         hit->vMax = std::max(hit->vMax, vMax);
+        // [PROBE] PS2X_GS_FSDUMP=1：把"T8 512×512 整屏 + 低 alpha"这类淡入层图元的完整状态打出来
+        //（tick/帧号/混色/测试/CLUT/TEX0 各字段），用于判断它到底该采样什么。只读，最多 60 条。
+        {
+            static const bool dumpEnabled = []
+            {
+                const char *value = std::getenv("PS2X_GS_FSDUMP");
+                return value != nullptr && value[0] != '\0' && value[0] != '0';
+            }();
+            static uint64_t budget = 60u;
+            static uint64_t lastFrame = ~0ull;
+            static uint32_t perFrame = 0u;
+            if (dumpEnabled && budget > 0u && psm == GS_PSM_T8 && tw == 512u && th == 512u &&
+                area >= 640.0 * 448.0 * 0.6 && aMax <= 32u && batch.state.prim.tme)
+            {
+                if (frame != lastFrame)
+                {
+                    lastFrame = frame;
+                    perFrame = 0u;
+                }
+                if (perFrame < 2u)
+                {
+                    ++perFrame;
+                    --budget;
+                    const GSVertex &v0 = batch.vertices[0];
+                    std::printf("[fsd] tick=%llu f=%llu fbp=%u tbp=0x%04x tbw=%u tw=%u th=%u "
+                                "alpha=%u..%u fst=%u abe=%u atst=0x%02x aref=%u "
+                                "cbp=0x%04x cpsm=0x%02x csm=%u csa=%u tcc=%u tfx=%u "
+                                "s/q=%.5f t/q=%.5f\n",
+                                (unsigned long long)batch.tick, (unsigned long long)frame,
+                                (unsigned)fbp, (unsigned)tbp, (unsigned)tbw,
+                                (unsigned)tw, (unsigned)th, aMin, aMax, (unsigned)primFst,
+                                (unsigned)batch.state.prim.abe, (unsigned)(ctx.test & 0xFFu),
+                                (unsigned)((ctx.test >> 3) & 0xFFu),
+                                (unsigned)ctx.tex0.cbp, (unsigned)ctx.tex0.cpsm,
+                                (unsigned)ctx.tex0.csm, (unsigned)ctx.tex0.csa,
+                                (unsigned)ctx.tex0.tcc, (unsigned)ctx.tex0.tfx,
+                                (double)(v0.q != 0.0f ? v0.s / v0.q : 0.0),
+                                (double)(v0.q != 0.0f ? v0.t / v0.q : 0.0));
+                    std::fflush(stdout);
+                }
+            }
+        }
     }
 
     // 纹理快照必须在 CPU 光栅化之前取：那正是 CPU 采样纹理的时刻。

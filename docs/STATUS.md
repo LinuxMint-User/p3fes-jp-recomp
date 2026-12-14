@@ -52,7 +52,8 @@
 ⑧C-257：`PS2X_GIF_NATIVE=0` 一轮与 native 轮完全一致（上传原文 md5 相同、`[fslayer]`/`[trxpsm]` 相同）⇒ native 上传快速路径排除。
 ⑨C-258（层 1 静态）：TEX0 构造与图传包同在 `0x4DBDF0–0x4DE070`；存在**从未触发**的 T8/T4 专用上传分支（`0x4DD0CC` 的 `desc+0x36 &2/&4`，T8 在 `0x4DD80C→0x4DD824`）；实测上传走通用分支（psm=0），采样用 psm=0x13 描述符 ⇒ 两组描述符。未查清：`0x4DE920` 调用者、`desc+0x23/+0x36` 写入者、两描述符是否同一纹理对象。
 ⑩C-259（ELF 反汇编复核，capstone）：`0x4DC3A4`/`0x4DC510`（T8 置 PSM=0x13，TCC=1、CLD=1，与实测 raw 一致）、`0x4DD0CC`–`0x4DD134`（`&2` T8 专用分支 / `&4` T4 / 通用取 `8($s3)>>20` 作 psm）均与产物注释一致。
-下一步：`run.env` 已设 `TEX0LOG=1`（`DUMPCT32=0`，无需重编），跑一轮后用 `[tex0]` 看 guest 对 0x2c60 等淡入页写过哪些 TEX0（是否也写过 CT32 描述符、与上传的帧序）。探针现状：`FSLAYER=1`、`FSDUMP=1`、`TRXPSM=1`、`TEX0LOG=1`、`DUMPCT32=0`、`TEXVAR=0`、`TEXFORCE_CT32=`(空)、`TRXALL=0`；`TEXVAR`/`TEXFORCE`/`TRXPSM`/`DUMPCT32` 均为诊断开关，结论后应删。
+⑪C-260（`TEX0LOG=1` 一轮）：0x2c60 只写过 1 次 T8 512×512（t=888 `raw=20060c0665322c60`，紧接 `[fsd] f=843`），**从未写过 CT32 的 TEX0**；另 `tbp=0x2e80 psm=0x00 tw=10 th=9`（CT32 1024×512）21 次（t≈780，对应 `f=735/737 alpha=8..17`，该段淡入与上传规格一致）；GS 布局复算（`/tmp/swizcheck.py`）CT32 256×256 写 ↔ T8 512×512 读只有 2/65536 重合 ⇒ 真机也会 4×8 页级拼贴，不是合法组合。
+下一步（小步，二选一）：①层 1 入口探针：在 `sub_004DBDF0` 打印 `s3/s4` 与 `+0x23/+0x36`（需用户重编），抓上传那一刻的描述符；②runtime 侧：在 `UploadImageBytes` 命中 dbp=0x2c60 时打印调用线索。探针现状：`FSLAYER=1`、`FSDUMP=1`、`TRXPSM=1`、`TEX0LOG=1`、`DUMPCT32=0`、`TEXVAR=0`、`TEXFORCE_CT32=`(空)、`TRXALL=0`；`TEXVAR`/`TEXFORCE`/`TRXPSM`/`DUMPCT32` 均为诊断开关，结论后应删。
 5. 已验证（C-153）：`0x5016C0` 已入表，OP 播完能进标题，不再 `missing-target 0x5016c0`。
 6. 回归：`PS2X_MOVIE_QALIGN=0` 复验，若闸门自然打开则删除托底补丁（`MPEG.cpp:2646-2671`、`:7942-7958`）。
 7. 开关现状：`PS2X_MOVIE_CLOCK_EXP=1`、`PS2X_MOVIE_QALIGN=1`、`PS2X_IPUCAP=0`、`PS2X_IPUDMA=1`、`PS2X_VU0_PROBE=1`、`PS2X_PAD_PROBE=1`、`PS2X_MOVE_PROBE=1`、`PS2X_HIT_PROBE=1`、`RUN_SECONDS=1800`；手柄映射默认开启，`PS2X_PAD_MAP=0` 可关。

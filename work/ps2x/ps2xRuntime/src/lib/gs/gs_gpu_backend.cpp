@@ -2894,6 +2894,8 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
             double area;
             uint64_t n;
             unsigned aMin, aMax;
+            // [PROBE] 归一化 UV 覆盖范围（0..1 为整张贴图），用来区分"整张铺满"与"只取子矩形"。
+            float uMin, uMax, vMin, vMax;
         };
         static std::vector<FsGroup> s_frameGroups;
         static std::vector<FsGroup> s_seenGroups;
@@ -2920,10 +2922,11 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
                     continue;
                 s_seenGroups.push_back(g);
                 std::printf("[fslayer] #%zu f=%llu fbp=%u tbp=0x%04x psm=0x%02x tw=%u th=%u tbw=%u "
-                            "area=%.0f n=%llu alpha=%u..%u\n",
+                            "area=%.0f n=%llu alpha=%u..%u uv=%.2f..%.2f,%.2f..%.2f\n",
                             s_seenGroups.size() - 1u, (unsigned long long)s_frame,
                             g.fbp, g.tbp, g.psm, g.tw, g.th, g.tbw,
-                            g.area, (unsigned long long)g.n, g.aMin, g.aMax);
+                            g.area, (unsigned long long)g.n, g.aMin, g.aMax,
+                            g.uMin, g.uMax, g.vMin, g.vMax);
                 std::fflush(stdout);
             }
             s_frameGroups.clear();
@@ -2932,6 +2935,11 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         float minX = batch.vertices[0].x, maxX = batch.vertices[0].x;
         float minY = batch.vertices[0].y, maxY = batch.vertices[0].y;
         unsigned aMin = 255u, aMax = 0u;
+        // [PROBE] 归一化 UV（fst 用 texel/纹理宽，STQ 直接用 s/t）。
+        const float twf = static_cast<float>(std::max<uint16_t>(batch.state.textureWidth, 1u));
+        const float thf = static_cast<float>(std::max<uint16_t>(batch.state.textureHeight, 1u));
+        const bool primFst = batch.state.prim.fst != 0u;
+        float uMin = 1e9f, uMax = -1e9f, vMin = 1e9f, vMax = -1e9f;
         for (int i = 0; i < batch.vertexCount; ++i)
         {
             const GSVertex &v = batch.vertices[i];
@@ -2941,6 +2949,12 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
             maxY = std::max(maxY, v.y);
             aMin = std::min(aMin, static_cast<unsigned>(v.a));
             aMax = std::max(aMax, static_cast<unsigned>(v.a));
+            const float u01 = primFst ? (static_cast<float>(v.u >> 4) / twf) : v.s;
+            const float v01 = primFst ? (static_cast<float>(v.v >> 4) / thf) : v.t;
+            uMin = std::min(uMin, u01);
+            uMax = std::max(uMax, u01);
+            vMin = std::min(vMin, v01);
+            vMax = std::max(vMax, v01);
         }
         const double area = static_cast<double>(std::max(0.0f, maxX - minX)) *
                             static_cast<double>(std::max(0.0f, maxY - minY));
@@ -2972,6 +2986,10 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
             g.tbw = tbw;
             g.aMin = 255u;
             g.aMax = 0u;
+            g.uMin = 1e9f;
+            g.uMax = -1e9f;
+            g.vMin = 1e9f;
+            g.vMax = -1e9f;
             s_frameGroups.push_back(g);
             hit = &s_frameGroups.back();
         }
@@ -2979,6 +2997,10 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         ++hit->n;
         hit->aMin = std::min(hit->aMin, aMin);
         hit->aMax = std::max(hit->aMax, aMax);
+        hit->uMin = std::min(hit->uMin, uMin);
+        hit->uMax = std::max(hit->uMax, uMax);
+        hit->vMin = std::min(hit->vMin, vMin);
+        hit->vMax = std::max(hit->vMax, vMax);
     }
 
     // 纹理快照必须在 CPU 光栅化之前取：那正是 CPU 采样纹理的时刻。

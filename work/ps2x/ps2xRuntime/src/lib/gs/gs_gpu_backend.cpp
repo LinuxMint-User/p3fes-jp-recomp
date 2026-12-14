@@ -64,6 +64,9 @@ namespace
             const char *value = std::getenv("PS2X_GS_TEXFORCE_CT32");
             if (value == nullptr || value[0] == '\0')
                 return 0xFFFFFFFFu;
+            // "auto"：对所有 T8 512×512 的整屏图元生效（标题淡入层的 tbp 每帧轮换，按固定 tbp 抓不到）。
+            if (std::strcmp(value, "auto") == 0)
+                return 0xFFFFFFFEu;
             return static_cast<uint32_t>(std::strtoul(value, nullptr, 0));
         }();
         return tbp;
@@ -3022,7 +3025,12 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         int texW = static_cast<int>(batch.state.textureWidth);
         int texH = static_cast<int>(batch.state.textureHeight);
         const uint32_t forceTbp = texForceCt32Tbp();
-        if (forceTbp != 0xFFFFFFFFu && tex0.tbp0 == forceTbp)
+        const bool forceAuto = forceTbp == 0xFFFFFFFEu;
+        const bool forceHit = forceAuto
+            ? (static_cast<uint8_t>(tex0.psm & 0x3Fu) == GS_PSM_T8 &&
+               batch.state.textureWidth == 512u && batch.state.textureHeight == 512u)
+            : (forceTbp != 0xFFFFFFFFu && tex0.tbp0 == forceTbp);
+        if (forceHit)
         {
             const uint8_t srcPsm = static_cast<uint8_t>(tex0.psm & 0x3Fu);
             static uint64_t s_nT8 = 0u;

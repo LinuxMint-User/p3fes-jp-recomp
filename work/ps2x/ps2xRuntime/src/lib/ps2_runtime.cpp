@@ -1530,6 +1530,27 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                      const char *debugName)
 {
     ctx->pc = targetPc;
+    // [PROBE] PS2X_GS_TEX0PROBE=1：记录淡入层贴图路径上的调用边（源 pc → 目标 pc 与实参），用于定位
+    //   sub_004F0ED0(a0,a1,a2,a3) 的 node+4（VRAM 字节地址/4）来源以及 0x4D7780/0x4F1B20/0x4F1C10 的调用者。
+    if ((targetPc == 0x004F0ED0u || targetPc == 0x004D7780u || targetPc == 0x004F1B20u || targetPc == 0x004F1C10u) &&
+        std::getenv("PS2X_GS_TEX0PROBE") != nullptr)
+    {
+        static std::atomic<uint32_t> s_callCounts[4]{};
+        const int idx = (targetPc == 0x004F0ED0u) ? 0 : (targetPc == 0x004D7780u) ? 1 : (targetPc == 0x004F1B20u) ? 2 : 3;
+        const uint32_t n = s_callCounts[idx].fetch_add(1u, std::memory_order_relaxed);
+        if (n < 30u)
+        {
+            std::printf("[callprobe] n=%u src=0x%08x target=0x%08x ra=0x%08x a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x sp=0x%08x\n",
+                        n, sourcePc, targetPc,
+                        static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0)),
+                        static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0)),
+                        static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0)),
+                        static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0)),
+                        static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0)),
+                        static_cast<uint32_t>(_mm_extract_epi32(ctx->r[29], 0)));
+            std::fflush(stdout);
+        }
+    }
     // [mvprobe] C-204：场地移动方向的两个角度（只读，PS2X_MOVE_PROBE=1 门控）
     //   0x1E0F78 调用前 f12=f21：相机偏航角（来自 [[0x7D0050]+4]+0x10 矩阵 + atan2）
     //   0x1E0F90 调用前 f12=f23：摇杆方向角（0x1B0460 -> atan2 变体）
@@ -2577,6 +2598,155 @@ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 // [slotwatch] 影片槽位数组写入监视基址；由 MPEG 侧首次调用时设置，0 = 关闭。
 uint32_t g_ps2SlotWatchBase = 0u;
 
+// [PROBE] PS2X_GS_TEX0PROBE=1：定位目标 TEX0（淡入 T8 512×512，tbp 0x2B00..0x3B00）由哪段 guest 代码写入。
+// 流程：Store32/64 收到 DMAC/GIF MMIO 写（0x10008000..0x1000A100）时记录当前 guest ctx；gs_frontend 命中
+// TEX0 时调 ps2Tex0ProbeNote 打印该 ctx 并在 RDRAM 里扫描该 64 位值所在 guest 地址，再把 g_ps2SlotWatchBase
+// 挂到该地址附近，由现有 [slotwatch] 日志给出真正写入该包地址的 pc/ra。
+static uint8_t *s_tex0ProbeRdram = nullptr;
+static uint32_t s_tex0ProbeKickPc = 0u;
+static uint32_t s_tex0ProbeKickRa = 0u;
+static uint32_t s_tex0ProbeKickSp = 0u;
+static uint32_t s_tex0ProbeKickA[4] = {0u, 0u, 0u, 0u};
+static uint32_t s_tex0ProbeStoreAddr = 0u;
+static uint32_t s_tex0ProbeStoreVal = 0u;
+static uint32_t s_tex0ProbeKickHit = 0u;
+static uint64_t s_tex0ProbeRaw = 0u;
+static std::atomic<uint32_t> s_tex0ProbeHits{0u};
+static uint32_t s_tex0ProbeGp = 0u;
+static bool s_tex0ProbeBaseLocked = false;
+
+static bool ps2Tex0ProbeEnabled()
+{
+    static const bool enabled = []()
+    {
+        const char *v = std::getenv("PS2X_GS_TEX0PROBE");
+        if (v != nullptr && v[0] == '1')
+        {
+            // R195：固定监视 VRAM 分配记录表 [0x780CD4]（0x9b1300 起，12B/项），抓分配器写入者 pc/ra。
+            g_ps2SlotWatchBase = 0x9b1300u;
+            s_tex0ProbeBaseLocked = true;
+            return true;
+        }
+        return false;
+    }();
+    return enabled;
+}
+
+static void ps2Tex0ProbeCaptureStore(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)
+{
+    if (!ps2Tex0ProbeEnabled() || ctx == nullptr)
+        return;
+    if (vaddr < 0x10008000u || vaddr >= 0x1000A100u)
+        return;
+    s_tex0ProbeRdram = rdram;
+    s_tex0ProbeGp = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[28], 0));
+    s_tex0ProbeKickPc = static_cast<uint32_t>(ctx->pc);
+    s_tex0ProbeKickRa = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0));
+    s_tex0ProbeKickSp = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[29], 0));
+    s_tex0ProbeKickA[0] = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0));
+    s_tex0ProbeKickA[1] = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0));
+    s_tex0ProbeKickA[2] = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0));
+    s_tex0ProbeKickA[3] = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0));
+    s_tex0ProbeStoreAddr = vaddr;
+    s_tex0ProbeStoreVal = value;
+}
+
+void ps2Tex0ProbeNote(uint64_t raw)
+{
+    if (!ps2Tex0ProbeEnabled())
+        return;
+    s_tex0ProbeRaw = raw;
+    s_tex0ProbeKickHit = 1u;
+    const uint32_t n = s_tex0ProbeHits.fetch_add(1u, std::memory_order_relaxed);
+    if (n >= 40u)
+        return;
+    std::printf("[tex0pc] #%u store=0x%08x:%08x pc=0x%08x ra=0x%08x sp=0x%08x "
+                "a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x raw=%016llx\n",
+                n, s_tex0ProbeStoreAddr, s_tex0ProbeStoreVal, s_tex0ProbeKickPc, s_tex0ProbeKickRa,
+                s_tex0ProbeKickSp, s_tex0ProbeKickA[0], s_tex0ProbeKickA[1], s_tex0ProbeKickA[2],
+                s_tex0ProbeKickA[3], static_cast<unsigned long long>(raw));
+    if (n == 0u && s_tex0ProbeRdram != nullptr)
+    {
+        const uint32_t gp = s_tex0ProbeGp;
+        uint32_t k = 0u;
+        if (gp >= 0x41a8u && gp - 0x41a8u + 4u <= PS2_RAM_SIZE)
+            std::memcpy(&k, s_tex0ProbeRdram + (gp - 0x41a8u), 4u);
+        std::printf("[tex0kdump] gp=0x%08x [gp-0x41a8]=0x%08x\n", gp, k);
+        for (uint32_t off = 0x136e120u; off < 0x136e1c8u; off += 32u)
+        {
+            std::printf("[tex0kdump] %08x:", off);
+            for (uint32_t i = 0u; i < 7u; ++i)
+            {
+                uint32_t w = 0u;
+                std::memcpy(&w, s_tex0ProbeRdram + off + i * 4u, 4u);
+                std::printf(" %08x", w);
+            }
+            std::printf("\n");
+        }
+        // [PROBE] R194：node+4 来源表（[0x780CC4] 索引、[0x780CD4] 表指针，每项 12B，s0 = [+4]+[+8]）
+        auto rd32p = [&](uint32_t a) -> uint32_t
+        {
+            uint32_t w = 0u;
+            const uint32_t p = a & 0x01FFFFFFu;
+            if (p + 4u <= PS2_RAM_SIZE)
+                std::memcpy(&w, s_tex0ProbeRdram + p, 4u);
+            return w;
+        };
+        const uint32_t idx = rd32p(0x780CC4u);
+        const uint32_t tbl = rd32p(0x780CD4u);
+        std::printf("[tex0tbl] cc4=0x%08x cd4=0x%08x cd8=0x%08x cdc=0x%08x cec=0x%08x\n",
+                    idx, tbl, rd32p(0x780CD8u), rd32p(0x780CDCu), rd32p(0x780CECu));
+        if (tbl != 0u && idx != 0xFFFFFFFFu && idx < 64u)
+        {
+            for (uint32_t i = 0u; i <= idx && i < 16u; ++i)
+            {
+                const uint32_t e = tbl + i * 12u;
+                std::printf("[tex0tbl] e[%u] +0=%08x +4=%08x +8=%08x\n", i, rd32p(e), rd32p(e + 4u), rd32p(e + 8u));
+            }
+        }
+    }
+    if (n < 4u && s_tex0ProbeRdram != nullptr)
+    {
+        uint32_t found = 0u;
+        uint32_t foundHeap = 0u;
+        uint32_t foundCount = 0u;
+        for (uint32_t off = 0u; off + 8u <= PS2_RAM_SIZE; off += 4u)
+        {
+            uint64_t v = 0u;
+            std::memcpy(&v, s_tex0ProbeRdram + off, 8u);
+            if (v != raw)
+                continue;
+            ++foundCount;
+            if (foundCount <= 4u)
+            {
+                uint64_t prev = 0u;
+                uint64_t next = 0u;
+                if (off >= 8u)
+                    std::memcpy(&prev, s_tex0ProbeRdram + off - 8u, 8u);
+                if (off + 16u <= PS2_RAM_SIZE)
+                    std::memcpy(&next, s_tex0ProbeRdram + off + 8u, 8u);
+                std::printf("[tex0pkt] guest=0x%08x prev64=%016llx next64=%016llx\n", off,
+                            static_cast<unsigned long long>(prev), static_cast<unsigned long long>(next));
+            }
+            if (found == 0u)
+                found = off;
+            // 优先挂 heap 区（0x01000000..0x02000000）里的常驻缓冲/模板，它在后续帧会被重写。
+            if (foundHeap == 0u && off >= 0x01000000u && off < 0x02000000u)
+                foundHeap = off;
+        }
+        const uint32_t armAt = (foundHeap != 0u) ? foundHeap : found;
+        if (armAt != 0u && !s_tex0ProbeBaseLocked)
+        {
+            const uint32_t newBase = (armAt > 0x40u) ? (armAt - 0x40u) : armAt;
+            const bool changed = (newBase != g_ps2SlotWatchBase);
+            g_ps2SlotWatchBase = newBase;
+            std::printf("[tex0pkt] matches=%u armed slotwatch base=0x%08x%s\n", foundCount, newBase,
+                        changed ? "" : " (same)");
+        }
+    }
+    std::fflush(stdout);
+}
+
 void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 1u, value, 0u, "WRITE8", ctx);
@@ -2606,6 +2776,7 @@ void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
 void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 4u, value, 0u, "WRITE32", ctx);
+    ps2Tex0ProbeCaptureStore(rdram, ctx, vaddr, value);
     try
     {
         m_memory.write32(vaddr, value);
@@ -2657,6 +2828,69 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
     constexpr uint32_t GIF_TADR = 0x1000A030u;
     constexpr uint32_t GIF_CHCR = 0x1000A000u;
 
+    // [PROBE] PS2X_GS_TEX0PROBE=1（见 ps2Tex0ProbeNote 注释）
+    static const bool s_tex0ProbeEnabled = []()
+    {
+        const char *v = std::getenv("PS2X_GS_TEX0PROBE");
+        return v != nullptr && v[0] == '1';
+    }();
+    auto probeReg = [&](int gpr) -> uint32_t
+    {
+        return (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[gpr], 0)) : 0u;
+    };
+    const auto probeBeginKick = [&]()
+    {
+        if (!s_tex0ProbeEnabled)
+            return;
+        s_tex0ProbeKickPc = (ctx != nullptr) ? static_cast<uint32_t>(ctx->pc) : 0u;
+        s_tex0ProbeKickRa = probeReg(31);
+        s_tex0ProbeKickSp = probeReg(29);
+        s_tex0ProbeKickA[0] = probeReg(4);
+        s_tex0ProbeKickA[1] = probeReg(5);
+        s_tex0ProbeKickA[2] = probeReg(6);
+        s_tex0ProbeKickA[3] = probeReg(7);
+        s_tex0ProbeStoreAddr = tadr;
+        s_tex0ProbeKickHit = 0u;
+        s_tex0ProbeRaw = 0u;
+    };
+    const auto probeEndKick = [&]()
+    {
+        if (!s_tex0ProbeEnabled || s_tex0ProbeKickHit == 0u)
+            return;
+        const uint64_t want = s_tex0ProbeRaw;
+        const uint32_t phys = tadr & 0x1FFFFFFFu;
+        if (rdram == nullptr || phys >= PS2_RAM_SIZE)
+            return;
+        const uint32_t avail = static_cast<uint32_t>(PS2_RAM_SIZE - phys);
+        const uint32_t maxLen = (avail < 0x40000u) ? avail : 0x40000u;
+        uint32_t foundGuest = 0u;
+        for (uint32_t off = 0u; off + 8u <= maxLen; off += 4u)
+        {
+            uint64_t v = 0u;
+            std::memcpy(&v, rdram + phys + off, 8u);
+            if (v != want)
+                continue;
+            const uint32_t gaddr = tadr + off;
+            uint64_t prev = 0u;
+            uint64_t next = 0u;
+            if (off >= 8u)
+                std::memcpy(&prev, rdram + phys + off - 8u, 8u);
+            if (off + 16u <= maxLen)
+                std::memcpy(&next, rdram + phys + off + 8u, 8u);
+            std::printf("[tex0pkt] guest=0x%08x (tadr+0x%x) prev64=%016llx next64=%016llx\n",
+                        gaddr, off, static_cast<unsigned long long>(prev),
+                        static_cast<unsigned long long>(next));
+            if (foundGuest == 0u)
+                foundGuest = gaddr;
+        }
+        if (foundGuest != 0u)
+        {
+            g_ps2SlotWatchBase = (foundGuest > 0x40u) ? (foundGuest - 0x40u) : foundGuest;
+            std::printf("[tex0pkt] armed slotwatch base=0x%08x\n", g_ps2SlotWatchBase);
+        }
+        std::fflush(stdout);
+    };
+
     ps2TraceGuestWrite(rdram, D_PCR, 4u, dPcrValue, 0u, "WRITE32", ctx);
     m_memory.writeIORegister(D_PCR, dPcrValue);
     ps2TraceGuestWrite(rdram, D_STAT, 4u, dStatValue, 0u, "WRITE32", ctx);
@@ -2664,18 +2898,22 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
     ps2TraceGuestWrite(rdram, GIF_TADR, 4u, tadr, 0u, "WRITE32", ctx);
     m_memory.writeIORegister(GIF_TADR, tadr);
     ps2TraceGuestWrite(rdram, GIF_CHCR, 4u, chcr, 0u, "WRITE32", ctx);
+    probeBeginKick();
     if (m_memory.tryProcessNativeGifImageUploadChain(*m_gs, tadr, chcr))
     {
+        probeEndKick();
         drainCompletedDmacHandlers(rdram);
         return;
     }
     if (m_memory.tryProcessNativeGifPackedChain(*m_gs, tadr, chcr))
     {
+        probeEndKick();
         drainCompletedDmacHandlers(rdram);
         return;
     }
     m_memory.writeIORegister(GIF_CHCR, chcr);
     m_memory.processPendingTransfers();
+    probeEndKick();
     drainCompletedDmacHandlers(rdram);
 }
 

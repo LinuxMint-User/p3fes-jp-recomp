@@ -44,6 +44,8 @@
 | `ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp` | C-266 只读探针：`PS2X_GS_T8DUMP=<起始帧>` 时，对每个首次出现的整屏 T8 512×512 图元按真实路径 `SnapshotTexture` 解码导出 `/tmp/ps2x_t8dump_tbp<hex>_f<frame>.png`（≤16 张）并打印 `[t8dump]` | 已改，待用户重编跑机（TODO(remove)） |
 | `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-209/C-210 只读探针：`dispatchGuestBranch` 入口按 `targetPc` 计数地面/碰撞链（`0x1CEB00/0x317630/0x311380/0x31E170/0x1EDBA0/0x1EED30/0x1E9020`）、HBN 装载（`0x1E6E50/0x1E7430/0x1E7610`）、槽位注册（`0x317350/0x316FC0/0x316590/0x316E70/0x319870`）与 `0x317630` 内调（`0x31D8C0/0x31DCA0/0x31F4C0/0x3184B0/0x313390/0x314C30`），每 100 万次分发打印 `[hit]` 汇总 + 前几次 `upd4 mgr=`/`reg`/`hbnload` 参数（`PS2X_HIT_PROBE=1` 门控，只读）；C-211 追加 `reg350 unit/d8/d4/d6/uDC` 与 `regFC0 unit/mgr/uDC/mgr11C` 前几次打印 | 已跑机（C-210/C-211，只读；TODO(remove)） |
 
+| `ps2xRuntime/src/lib/ps2_runtime.cpp`、`src/lib/gs/gs_frontend.cpp` | C-274（R188–R196）只读探针：`PS2X_GS_TEX0PROBE=1` 门控（`tools/run.env` 当前开启，默认关才符合“探针默认安静”）：① `gs_frontend.cpp` `writeRegisterUnlocked` TEX0 分支命中 T8/tbw=8/tw=9/th=9 且 tbp∈[0x2B00,0x3B00] 时调 `ps2Tex0ProbeNote`；② `ps2_runtime.cpp` `Store32` 对 0x10008000..0x1000A100 记录 guest ctx、`dispatchGuestBranch` 对 0x4F0ED0/0x4D7780/0x4F1B20/0x4F1C10 打 `[callprobe]`、首命中 dump `[tex0kdump]/[tex0tbl]`；③ 启动固定 `g_ps2SlotWatchBase=0x9B1300`（会刷满 4000 行，下轮应改/关）。只读不写 guest，`TODO(remove)` | 已跑机（R188–R196，只读；待归因结束删除） |
+
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。
 
 ## 已知上游线索

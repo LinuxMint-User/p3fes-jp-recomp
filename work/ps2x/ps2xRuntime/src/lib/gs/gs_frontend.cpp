@@ -1135,6 +1135,9 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
     writeRegisterUnlocked(regAddr, value);
 }
 
+// [PROBE] PS2X_GS_TEX0PROBE=1（定义在 ps2_runtime.cpp）
+extern void ps2Tex0ProbeNote(uint64_t raw);
+
 void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
 {
     // 翻页 = 绘制缓冲切换（FRAME_x 的 fbp 变化），即命令流里的帧边界。
@@ -1370,6 +1373,19 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
                             (unsigned)t.tw, (unsigned)t.th, t.cbp, (unsigned)t.cpsm,
                             (unsigned)t.csm, (unsigned)t.csa);
                 std::fflush(stdout);
+            }
+        }
+        // [PROBE] PS2X_GS_TEX0PROBE=1：命中目标淡入层 TEX0（T8 512×512，tbp 0x2B00..0x3B00）时通知 runtime。
+        {
+            static const bool s_tex0Probe = []
+            {
+                const char *v = std::getenv("PS2X_GS_TEX0PROBE");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (s_tex0Probe && t.psm == 0x13u && t.tbw == 8u && t.tw == 9u && t.th == 9u &&
+                t.tbp0 >= 0x2B00u && t.tbp0 <= 0x3B00u)
+            {
+                ps2Tex0ProbeNote(value);
             }
         }
         m_backend->LoadClut(t, m_texclut);

@@ -3172,13 +3172,30 @@ void PS2Runtime::run()
             gpuTexture.height = gpuView.textureHeight;
             gpuTexture.mipmaps = 1;
             gpuTexture.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
-            // [PROBE] 每 30 帧把"即将上屏的那张纹理"读回落图，
+            // [PROBE] 每 N 帧把"即将上屏的那张纹理"读回落图，
             // 用于确认窗口拿到的纹理内容与绘制参数是否与预期一致。
+            // C-246：改为 env 可调（默认仍是每 30 帧、前 10 张），否则启动阶段的黑帧会把名额用光。
             {
                 static int displayDumpCount = 0;
                 static int displayFrameCounter = 0;
+                static const int dumpEvery = []
+                {
+                    const char *v = std::getenv("PS2X_GS_DISPLAY_DUMP_EVERY");
+                    return (v != nullptr && v[0] != '\0') ? std::atoi(v) : 30;
+                }();
+                static const int dumpLimit = []
+                {
+                    const char *v = std::getenv("PS2X_GS_DISPLAY_DUMP_LIMIT");
+                    return (v != nullptr && v[0] != '\0') ? std::atoi(v) : 10;
+                }();
+                static const int dumpFrom = []
+                {
+                    const char *v = std::getenv("PS2X_GS_DISPLAY_DUMP_FROM");
+                    return (v != nullptr && v[0] != '\0') ? std::atoi(v) : 0;
+                }();
                 ++displayFrameCounter;
-                if (displayDumpCount < 10 && (displayFrameCounter % 30) == 0)
+                if (dumpEvery > 0 && displayDumpCount < dumpLimit &&
+                    displayFrameCounter >= dumpFrom && (displayFrameCounter % dumpEvery) == 0)
                 {
                     Image shot = LoadImageFromTexture(gpuTexture);
                     if (shot.data != nullptr)
@@ -3199,7 +3216,8 @@ void PS2Runtime::run()
                             }
                         }
                         char shotPath[96];
-                        std::snprintf(shotPath, sizeof(shotPath), "/tmp/ps2x_display_%d.png", displayDumpCount);
+                        std::snprintf(shotPath, sizeof(shotPath), "/tmp/ps2x_display_%d_f%d.png",
+                                      displayDumpCount, displayFrameCounter);
                         ExportImage(shot, shotPath);
                         UnloadImage(shot);
                         RUNTIME_LOG("[gpu:display] dump=" << shotPath

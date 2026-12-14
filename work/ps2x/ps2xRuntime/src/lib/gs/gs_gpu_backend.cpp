@@ -3183,6 +3183,82 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
     }
 #endif
 
+    // [PROBE] TODO(remove) C-266：对每个首次出现的整屏 T8 512×512 图元，按运行时真实路径
+    // 解码该纹理并导出 PNG（第一张 tbp 各一次，最多 16 张），用来确认"解码结果=云图还是拼贴"。
+    // PS2X_GS_T8DUMP=<起始帧> 启用；只读，不改渲染。
+#if !defined(PLATFORM_VITA)
+    {
+        static const bool s_t8DumpEnabled = []
+        {
+            const char *value = std::getenv("PS2X_GS_T8DUMP");
+            return value != nullptr && value[0] != '\0' && value[0] != '0';
+        }();
+        static const uint64_t s_t8DumpStart = []
+        {
+            const char *value = std::getenv("PS2X_GS_T8DUMP");
+            return value != nullptr ? static_cast<uint64_t>(std::strtoull(value, nullptr, 0)) : 0ull;
+        }();
+        static std::vector<uint32_t> s_t8DumpDone;
+        if (s_t8DumpEnabled && batch.state.prim.tme && batch.vertexCount > 0 &&
+            s_t8DumpDone.size() < 16u)
+        {
+            const uint64_t frame = GSCpuBackend::PresentCount();
+            const GSContext &ctx = batch.state.context;
+            const uint32_t psm = static_cast<uint32_t>(ctx.tex0.psm & 0x3Fu);
+            const uint32_t tw = static_cast<uint32_t>(batch.state.textureWidth);
+            const uint32_t th = static_cast<uint32_t>(batch.state.textureHeight);
+            float minX = batch.vertices[0].x, maxX = minX;
+            float minY = batch.vertices[0].y, maxY = minY;
+            for (int i = 1; i < batch.vertexCount; ++i)
+            {
+                minX = std::min(minX, batch.vertices[i].x);
+                maxX = std::max(maxX, batch.vertices[i].x);
+                minY = std::min(minY, batch.vertices[i].y);
+                maxY = std::max(maxY, batch.vertices[i].y);
+            }
+            const double area = static_cast<double>(std::max(0.0f, maxX - minX)) *
+                                static_cast<double>(std::max(0.0f, maxY - minY));
+            const uint32_t tbp = static_cast<uint32_t>(ctx.tex0.tbp0);
+            bool done = false;
+            for (uint32_t v : s_t8DumpDone)
+                done = done || (v == tbp);
+            if (frame >= s_t8DumpStart && psm == static_cast<uint32_t>(GS_PSM_T8) &&
+                tw == 512u && th == 512u && area >= 640.0 * 448.0 * 0.6 && !done)
+            {
+                s_t8DumpDone.push_back(tbp);
+                uint64_t key = 0u;
+                std::shared_ptr<const std::vector<uint8_t>> pixels;
+                uint32_t outWidth = 0u;
+                uint32_t outHeight = 0u;
+                if (SnapshotTexture(ctx, ctx.tex0, batch.state.texa, 512, 512, key, pixels,
+                                    outWidth, outHeight) &&
+                    pixels != nullptr && !pixels->empty())
+                {
+                    const std::string path = "/tmp/ps2x_t8dump_tbp" + std::to_string(tbp) +
+                                             "_f" + std::to_string(frame) + ".png";
+                    Image image{};
+                    image.data = const_cast<uint8_t *>(pixels->data());
+                    image.width = static_cast<int>(outWidth);
+                    image.height = static_cast<int>(outHeight);
+                    image.mipmaps = 1;
+                    image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+                    ExportImage(image, path.c_str());
+                    std::printf("[t8dump] f=%llu tbp=0x%04x cbp=0x%04x -> %s\n",
+                                (unsigned long long)frame, (unsigned)tbp,
+                                (unsigned)ctx.tex0.cbp, path.c_str());
+                    std::fflush(stdout);
+                }
+                else
+                {
+                    std::printf("[t8dump] f=%llu tbp=0x%04x snapshot failed\n",
+                                (unsigned long long)frame, (unsigned)tbp);
+                    std::fflush(stdout);
+                }
+            }
+        }
+    }
+#endif
+
     // 纹理快照必须在 CPU 光栅化之前取：那正是 CPU 采样纹理的时刻。
     // （反馈效果里纹理与帧缓冲重叠，绘制后的内容已经包含这一笔，不能用。）
     if (batch.state.prim.tme)

@@ -3994,7 +3994,9 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
             return v != nullptr && v[0] == '1';
         }();
         static uint32_t s_upLogCount = 0u;
-        if (s_upLog && s_upLogCount < 8u && m_transfer.bitbltbuf.dbp == 0x2c60u)
+        // [PROBE] TODO(remove) C-266：记录所有 >=256KB 的上传（淡入云图为 262144B），
+        // 判断每帧淡入层轮换的 tbp 是否都有对应的上传；不再只盯 dbp=0x2c60。
+        if (s_upLog && s_upLogCount < 800u && sizeBytes >= 262144u)
         {
             ++s_upLogCount;
             std::printf("[upl] #%u present=%llu size=%u sbp=0x%04x sbw=%u spsm=0x%02x dbp=0x%04x dbw=%u dpsm=0x%02x "

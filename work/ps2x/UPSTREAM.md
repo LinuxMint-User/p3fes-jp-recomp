@@ -40,7 +40,8 @@
 | `ps2xRuntime/src/lib/gs/gs_frontend.cpp` | C-216：① 修 `TEXA.TA1` 取位（bits[23:16]，原 `>>32` 错读成 bits[39:32]）；② `PS2X_GS_TEX0LOG` 打印范围 0x2B00–0x2E00 扩到 0x2B00–0x3B00（原注释说打 0x3780 但实际打不到），开关默认关、只读 | 待跑机验证（C-216） |
 | `ps2xRuntime/src/lib/gs/gs_frontend.cpp` | C-227 **已回退**（C-228）：曾按手册把 `BITBLTBUF` 改成 `>>14/>>20/>>46/>>52`，导致记忆卡/LOGO/OP/标题/episode 全画面错位；现保持原位移 `>>16/>>24/>>48/>>56` | 已回退（C-228），勿再按手册直改 |
 | `ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp` | C-226 只读探针：`PS2X_GS_DUMPCT32=1` 时把落到 `0x2BC000` 的 CT32 256×256 上传原文导出 PNG（最多 4 张），用于人眼确认该 VRAM 内容 | 已跑机（C-226，只读；TODO(remove)） |
-| `ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp` | C-261 只读探针：`UploadImageBytes` 里 `PS2X_GS_UPLOG=1` 时对 `dbp=0x2c60` 的前 8 次上传打印 `[upl]`（present/size/sbp/sbw/spsm/dbp/dbw/dpsm/rrw/rrh/x/y/dir/totalPx） | 已改，待用户重编跑机（TODO(remove)） |
+| `ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp` | C-261/C-266 只读探针：`UploadImageBytes` 里 `PS2X_GS_UPLOG=1` 时打印 `[upl]`（present/size/sbp/sbw/spsm/dbp/dbw/dpsm/rrw/rrh/x/y/dir/totalPx）；C-266 起改为记录全部 `size>=262144` 上传（≤800 条），不再只盯 `dbp=0x2c60` | 已改，待用户重编跑机（TODO(remove)） |
+| `ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp` | C-266 只读探针：`PS2X_GS_T8DUMP=<起始帧>` 时，对每个首次出现的整屏 T8 512×512 图元按真实路径 `SnapshotTexture` 解码导出 `/tmp/ps2x_t8dump_tbp<hex>_f<frame>.png`（≤16 张）并打印 `[t8dump]` | 已改，待用户重编跑机（TODO(remove)） |
 | `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-209/C-210 只读探针：`dispatchGuestBranch` 入口按 `targetPc` 计数地面/碰撞链（`0x1CEB00/0x317630/0x311380/0x31E170/0x1EDBA0/0x1EED30/0x1E9020`）、HBN 装载（`0x1E6E50/0x1E7430/0x1E7610`）、槽位注册（`0x317350/0x316FC0/0x316590/0x316E70/0x319870`）与 `0x317630` 内调（`0x31D8C0/0x31DCA0/0x31F4C0/0x3184B0/0x313390/0x314C30`），每 100 万次分发打印 `[hit]` 汇总 + 前几次 `upd4 mgr=`/`reg`/`hbnload` 参数（`PS2X_HIT_PROBE=1` 门控，只读）；C-211 追加 `reg350 unit/d8/d4/d6/uDC` 与 `regFC0 unit/mgr/uDC/mgr11C` 前几次打印 | 已跑机（C-210/C-211，只读；TODO(remove)） |
 
 核对前按“本地补丁仍然存在”处理；确认上游已修后再删除本地补丁。

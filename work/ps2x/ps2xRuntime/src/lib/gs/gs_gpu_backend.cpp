@@ -3247,6 +3247,29 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
                                 (unsigned long long)frame, (unsigned)tbp,
                                 (unsigned)ctx.tex0.cbp, path.c_str());
                     std::fflush(stdout);
+                    // 同时存该 tbp 的 256KB 显存原文 + 1KB CLUT 显存原文，便于离线比对“显存里到底是什么”。
+                    {
+                        const uint32_t base = (tbp << 8u) & 0x3FFFFFu;
+                        const std::string rawPath = "/tmp/ps2x_t8raw_tbp" + std::to_string(tbp) +
+                                                    "_f" + std::to_string(frame) + ".bin";
+                        FILE *rawFile = std::fopen(rawPath.c_str(), "wb");
+                        if (rawFile != nullptr)
+                        {
+                            const uint32_t remain = (m_vramSize > base) ? (m_vramSize - base) : 0u;
+                            std::fwrite(m_vram + base, 1u, std::min<uint32_t>(262144u, remain), rawFile);
+                            std::fclose(rawFile);
+                        }
+                        const uint32_t clutBase = (static_cast<uint32_t>(ctx.tex0.cbp) << 8u) & 0x3FFFFFu;
+                        const std::string clutPath = "/tmp/ps2x_t8clut_tbp" + std::to_string(tbp) +
+                                                     "_f" + std::to_string(frame) + ".bin";
+                        FILE *clutFile = std::fopen(clutPath.c_str(), "wb");
+                        if (clutFile != nullptr)
+                        {
+                            const uint32_t remain = (m_vramSize > clutBase) ? (m_vramSize - clutBase) : 0u;
+                            std::fwrite(m_vram + clutBase, 1u, std::min<uint32_t>(1024u, remain), clutFile);
+                            std::fclose(clutFile);
+                        }
+                    }
                 }
                 else
                 {

@@ -4009,6 +4009,20 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
                         (unsigned)m_transfer.trxpos.dsax, (unsigned)m_transfer.trxpos.dsay,
                         (unsigned)m_transferState.direction, (unsigned)m_transferState.totalPixels);
             std::fflush(stdout);
+            // 前 12 笔大上传同时存原文 PNG（256×256 RGBA），与 T8DUMP 的显存解码图逐张对照。
+            if (s_upLogCount <= 12u && sizeBytes >= 262144u)
+            {
+                Image image{};
+                image.data = const_cast<unsigned char *>(data);
+                image.width = 256;
+                image.height = 256;
+                image.mipmaps = 1;
+                image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+                const std::string path = "/tmp/ps2x_upl_" + std::to_string(s_upLogCount) +
+                                         "_p" + std::to_string(GsPresentCount()) +
+                                         "_dbp" + std::to_string(m_transfer.bitbltbuf.dbp) + ".png";
+                ExportImage(image, path.c_str());
+            }
         }
     }
 

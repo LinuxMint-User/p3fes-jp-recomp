@@ -3999,11 +3999,16 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
             const char *v = std::getenv("PS2X_GS_DUMPCT32_F");
             return (v != nullptr) ? static_cast<uint64_t>(std::strtoull(v, nullptr, 0)) : 0ull;
         }();
+        static const uint32_t s_dumpCt32Dbp = []
+        {
+            const char *v = std::getenv("PS2X_GS_DUMPCT32_DBP");
+            return (v != nullptr && v[0] != '\0') ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0x2bc0u;
+        }();
         static uint32_t s_dumpCount = 0u;
         if (s_dumpCt32 && s_dumpCount < 4u && sizeBytes >= 262144u &&
             GsPresentCount() >= s_dumpCt32From &&
             m_transfer.bitbltbuf.dpsm == GS_PSM_CT32 &&
-            (static_cast<uint32_t>(m_transfer.bitbltbuf.dbp) << 8u) == 0x2BC000u)
+            (static_cast<uint32_t>(m_transfer.bitbltbuf.dbp) << 8u) == (s_dumpCt32Dbp << 8u))
         {
             Image image{};
             image.data = const_cast<unsigned char *>(data);

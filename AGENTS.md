@@ -34,6 +34,8 @@
 - **网络克制**：不整仓 clone 上游；检查更新只用 `tools/sync_upstream.sh`。拉取 Ghidra/JDK 工具链用 `tools/fetch_tools.sh`。下载大文件前先看环境是否提供下载类 MCP/工具，若有则简单测速后择优，否则用 `curl`/`wget`；参考环境中的可用项见 `docs/PIPELINE.md` §6。
 - **时间以系统时钟为准**：会话开始和写日期前跑 `date`；禁止凭记忆、旧文档或“上次大概”推断日期；文档用绝对日期，不写“今天 / 最近”。
 - **按规范记录**：新结论加一行 `docs/DECISIONS.md`；状态变化重写 `docs/STATUS.md`；每轮实验追加 `docs/journal/YYYY-MM.md`。格式见 `docs/RECORDING.md`，不写叙述、不靠会话记忆；冻结的历史文档只读不改。
+- **阶段性结论尽快落盘**：拿到阶段性结论立即写入对应文档（`DECISIONS`/`STATUS`/`journal`），不攒到会话末尾，防止遗忘或丢失；每轮改动后同步更新受影响的条目。
+- **更新文档后查一致性**：每次改文档后核对所有相关文档：① 文档内一致性（`DECISIONS` 的 `active`/`superseded`/取代列、表格列数与转义、ID 交叉引用、探针开关名与 `run.env`/`UPSTREAM` 对齐）；② 文档与实际一致（代码、开关默认值、产物/日志证据、行号引用）。发现冲突当轮修正，不一致处写明。
 
 ## 实验与探针
 

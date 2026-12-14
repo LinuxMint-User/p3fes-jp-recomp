@@ -3986,6 +3986,30 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
     GSInternal::GsUploadBytes().fetch_add(sizeBytes, std::memory_order_relaxed);
     GSInternal::GsUploadCount().fetch_add(1u, std::memory_order_relaxed);
 
+    // [PROBE] TODO(remove) C-260：记录淡入页（dbp=0x2c60）每次上传的传输上下文，PS2X_GS_UPLOG=1 门控。
+    {
+        static const bool s_upLog = []
+        {
+            const char *v = std::getenv("PS2X_GS_UPLOG");
+            return v != nullptr && v[0] == '1';
+        }();
+        static uint32_t s_upLogCount = 0u;
+        if (s_upLog && s_upLogCount < 8u && m_transfer.bitbltbuf.dbp == 0x2c60u)
+        {
+            ++s_upLogCount;
+            std::printf("[upl] #%u present=%llu size=%u sbp=0x%04x sbw=%u spsm=0x%02x dbp=0x%04x dbw=%u dpsm=0x%02x "
+                        "rrw=%u rrh=%u x=%u y=%u dir=%u totalPx=%u\n",
+                        (unsigned)s_upLogCount, (unsigned long long)GsPresentCount(), (unsigned)sizeBytes,
+                        (unsigned)m_transfer.bitbltbuf.sbp, (unsigned)m_transfer.bitbltbuf.sbw,
+                        (unsigned)m_transfer.bitbltbuf.spsm, (unsigned)m_transfer.bitbltbuf.dbp,
+                        (unsigned)m_transfer.bitbltbuf.dbw, (unsigned)m_transfer.bitbltbuf.dpsm,
+                        (unsigned)m_transfer.trxreg.rrw, (unsigned)m_transfer.trxreg.rrh,
+                        (unsigned)m_transfer.trxpos.x, (unsigned)m_transfer.trxpos.y,
+                        (unsigned)m_transferState.direction, (unsigned)m_transferState.totalPixels);
+            std::fflush(stdout);
+        }
+    }
+
     // [PROBE] TODO(remove) C-226：把落到 0x2BC000 的 CT32 256×256 上传原文导出 PNG，供人眼确认这块
     // VRAM 里被写进的到底是什么图（标题层究竟是 T8 还是 CT32）。只读，PS2X_GS_DUMPCT32=1 门控。
     {

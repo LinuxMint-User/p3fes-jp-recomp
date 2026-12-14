@@ -3142,6 +3142,42 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
                              "/tmp/ps2x_texvar_3_ct16_512x256.png");
                 exportLayout("t4_1024x512", static_cast<uint8_t>(GS_PSM_T4), 16u, 1024, 512, true,
                              "/tmp/ps2x_texvar_4_t4_1024x512.png");
+                // C-253：T8 解码图里"FES"等元素内部清晰、块间错位 ⇒ 先排除页排列(tbw)口径差异。
+                exportLayout("t8_tbw4_512x512", static_cast<uint8_t>(GS_PSM_T8), 4u, 512, 512, true,
+                             "/tmp/ps2x_texvar_5_t8_tbw4_512x512.png");
+                exportLayout("t8_tbw16_512x512", static_cast<uint8_t>(GS_PSM_T8), 16u, 512, 512, true,
+                             "/tmp/ps2x_texvar_6_t8_tbw16_512x512.png");
+                // C-253：同时导出该图元实际使用的 256 色调色板(16×16 CT32)，判断它是"图像调色板"还是"渐变/抖动表"。
+                {
+                    GSTex0Reg clut = ctx.tex0;
+                    clut.psm = static_cast<uint8_t>(GS_PSM_CT32);
+                    clut.tbw = 1u;
+                    clut.tbp0 = ctx.tex0.cbp;
+                    clut.cbp = 0u;
+                    clut.cpsm = 0u;
+                    clut.csm = 0u;
+                    clut.csa = 0u;
+                    uint64_t key = 0u;
+                    std::shared_ptr<const std::vector<uint8_t>> pixels;
+                    uint32_t outWidth = 0u;
+                    uint32_t outHeight = 0u;
+                    if (SnapshotTexture(ctx, clut, batch.state.texa, 16, 16, key, pixels, outWidth, outHeight) &&
+                        pixels != nullptr && !pixels->empty())
+                    {
+                        Image image{};
+                        image.data = const_cast<uint8_t *>(pixels->data());
+                        image.width = static_cast<int>(outWidth);
+                        image.height = static_cast<int>(outHeight);
+                        image.mipmaps = 1;
+                        image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+                        ExportImage(image, "/tmp/ps2x_texvar_7_clut_16x16.png");
+                    }
+                    else
+                    {
+                        std::printf("[texvar] skip clut_16x16\n");
+                        std::fflush(stdout);
+                    }
+                }
             }
         }
     }

@@ -7,6 +7,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_gpu_backend.h"
+#include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_probe_stats.h"
 #include "ThreadNaming.h"
@@ -1553,6 +1554,64 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                         static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0)),
                         static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0)),
                         static_cast<uint32_t>(_mm_extract_epi32(ctx->r[29], 0)));
+            std::fflush(stdout);
+        }
+    }
+    // [PROBE] PS2X_GS_UPDESC_PROBE=1：记录上传构造函数 0x4DBF40 入口实参与 a1 结构前 0x40 字节，
+    //   并记录 0x4DD9E0（*(0x00962078)）与失败回退 0x4CEDA4（*(0x0096208C)）的间接调用目标/入参，
+    //   用于把标题淡入 [upw] 的 dbp 与描述符字段及基址分配回调对齐（C-278/C-281/C-282）。
+    static const bool s_upDescProbe = []()
+    {
+        const char *v = std::getenv("PS2X_GS_UPDESC_PROBE");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_upDescProbe && targetPc == 0x004DBF40u)
+    {
+        static std::atomic<uint32_t> s_upDescCount{0u};
+        const uint32_t n = s_upDescCount.fetch_add(1u, std::memory_order_relaxed);
+        if (n < 30000u)
+        {
+            const uint32_t a0 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0));
+            const uint32_t a1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0));
+            const uint32_t a2 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0));
+            const uint32_t a3 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0));
+            const uint32_t ra = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0));
+            const uint32_t sp = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[29], 0));
+            std::printf("[updesc] n=%u f=%llu src=0x%08x a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x ra=0x%08x sp=0x%08x m=",
+                        n, static_cast<unsigned long long>(GSCpuBackend::PresentCount()),
+                        sourcePc, a0, a1, a2, a3, ra, sp);
+            if (a1 < 0x02000000u && 0x40u <= 0x02000000u - a1)
+            {
+                for (uint32_t i = 0; i < 16u; ++i)
+                {
+                    uint32_t w = 0u;
+                    std::memcpy(&w, rdram + a1 + i * 4u, 4u);
+                    std::printf("%s%08x", i == 0u ? "" : ",", w);
+                }
+            }
+            else
+            {
+                std::printf("-");
+            }
+            std::printf("\n");
+            std::fflush(stdout);
+        }
+    }
+    if (s_upDescProbe && (sourcePc == 0x004DD9E0u || sourcePc == 0x004CEDA4u))
+    {
+        static std::atomic<uint32_t> s_upAllocCount{0u};
+        const uint32_t n = s_upAllocCount.fetch_add(1u, std::memory_order_relaxed);
+        if (n < 30000u)
+        {
+            const uint32_t a0 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0));
+            const uint32_t a1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0));
+            const uint32_t a2 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0));
+            const uint32_t a3 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0));
+            const uint32_t ra = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0));
+            const uint32_t sp = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[29], 0));
+            std::printf("[upalloc] n=%u f=%llu src=0x%08x target=0x%08x a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x ra=0x%08x sp=0x%08x\n",
+                        n, static_cast<unsigned long long>(GSCpuBackend::PresentCount()),
+                        sourcePc, targetPc, a0, a1, a2, a3, ra, sp);
             std::fflush(stdout);
         }
     }

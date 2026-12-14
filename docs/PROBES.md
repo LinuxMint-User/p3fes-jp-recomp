@@ -25,6 +25,7 @@
 | `PS2X_GS_FSLAYER` | `[fslayer]` 按帧汇总全屏纹理层 | `gs/gs_gpu_backend.cpp`；标题淡入层排查 |
 | `PS2X_GS_UPLOG` | `[upl]` 上传上下文（仅 `size≥256KB`） | `gs/gs_cpu_backend.cpp` |
 | `PS2X_GS_UPWATCH` | `[upw]` 指定 VRAM 区块的上传监视（值=地址，空=关） | `gs/gs_cpu_backend.cpp` / `gs_frontend.cpp` |
+| `PS2X_GS_UPDESC_PROBE` | `[updesc]` 记录上传构造函数 `0x4DBF40` 入口 `f/a0..a3/ra/sp` 与 `a1` 结构前 `0x40` 字节；`[upalloc]` 记录 `src=0x4DD9E0` 或回退 `src=0x4CEDA4` 的间接调用 `target/a0..a3`（各 ≤30000 条） | `ps2_runtime.cpp` `dispatchGuestBranch`；C-278/C-281/C-282 运行期描述符与基址回调证据，默认关 |
 | `PS2X_EVT_PROBE` | `[evt]` `[evtload]` `[evtread]` 等事件/对话循环探针 | `game_overrides.cpp`；C-158~C-190 暂停分支，恢复首句语音排查时再开 |
 | `PS2X_GS_XFERLOG` | `[xfer]` 每 60 场 GS 包/顶点/纹理上传吞吐 | `Kernel/EeScheduler.cpp` |
 | `PS2X_GS_TRXLOG` / `PS2X_GS_TRXALL` / `PS2X_GS_TRXPSM` / `PS2X_GS_TRXCHK` | `[trx]` / `[trxa]` / `[trxpsm]` 图传记录与规格检查 | `gs/gs_cpu_backend.cpp`、`gs/gs_frontend.cpp` |

@@ -4260,6 +4260,34 @@ void GSCpuBackend::PerformLocalToLocalTransfer()
         return;
     InvalidateDecodedTextures();
 
+    // [PROBE] TODO(remove) C-237：local→local（VRAM 内转换）的调用记录。
+    // 此前 [trxa]/[upw]/[trx] 都只在 UploadImageBytes（host→local）里，看不到这里的转换；
+    // 用来判“游戏是否用 local→local 把 CT32 源转成 T8/T4 调色板纹理”。
+    {
+        static const bool s_l2l = []
+        {
+            const char *v = std::getenv("PS2X_GS_L2L");
+            return v != nullptr && v[0] != '\0' && v[0] != '0';
+        }();
+        static uint64_t s_l2lCount = 0u;
+        if (s_l2l && s_l2lCount < 400u)
+        {
+            ++s_l2lCount;
+            std::printf("[l2l] n=%llu sbp=0x%04x sbw=%u spsm=0x%02x dbp=0x%04x dbw=%u dpsm=0x%02x "
+                        "rrw=%u rrh=%u ssax=%u ssay=%u dsax=%u dsay=%u dir=%u\n",
+                        (unsigned long long)s_l2lCount,
+                        (unsigned)m_transfer.bitbltbuf.sbp, (unsigned)m_transfer.bitbltbuf.sbw,
+                        (unsigned)m_transfer.bitbltbuf.spsm,
+                        (unsigned)m_transfer.bitbltbuf.dbp, (unsigned)m_transfer.bitbltbuf.dbw,
+                        (unsigned)m_transfer.bitbltbuf.dpsm,
+                        (unsigned)m_transfer.trxreg.rrw, (unsigned)m_transfer.trxreg.rrh,
+                        (unsigned)m_transfer.trxpos.ssax, (unsigned)m_transfer.trxpos.ssay,
+                        (unsigned)m_transfer.trxpos.dsax, (unsigned)m_transfer.trxpos.dsay,
+                        (unsigned)m_transfer.trxpos.dir);
+            std::fflush(stdout);
+        }
+    }
+
     const uint32_t rrw = m_transfer.trxreg.rrw;
     const uint32_t rrh = m_transfer.trxreg.rrh;
     const uint32_t total = rrw * rrh;

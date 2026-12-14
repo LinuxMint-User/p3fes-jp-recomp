@@ -2883,6 +2883,104 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
     command.kind = Command::Kind::Submit;
     command.batch = batch;
 
+    // [PROBE] TODO(remove) C-244：PS2X_GS_FSLAYER=1 时按帧聚合"带纹理图元的覆盖面积"，
+    // 把单帧面积 ≥60% 屏幕的 (fbp,tbp,psm,tw,th,tbw) 组各打印一次（最多 40 组），
+    // 用于枚举某个界面到底由哪些纹理层组成（全屏层常被拆成上百个三角形，逐条面积过滤会漏）。
+    if (batch.state.prim.tme && batch.vertexCount > 0 && envFlag("PS2X_GS_FSLAYER"))
+    {
+        struct FsGroup
+        {
+            uint32_t fbp, tbp, psm, tw, th, tbw;
+            double area;
+            uint64_t n;
+            unsigned aMin, aMax;
+        };
+        static std::vector<FsGroup> s_frameGroups;
+        static std::vector<FsGroup> s_seenGroups;
+        static uint64_t s_frame = ~0ull;
+        const uint64_t frame = GSCpuBackend::PresentCount();
+        if (frame != s_frame)
+        {
+            // 结算上一帧：新出现的全屏层各打印一次。
+            for (const FsGroup &g : s_frameGroups)
+            {
+                if (g.area < 640.0 * 448.0 * 0.6)
+                    continue;
+                bool seen = false;
+                for (const FsGroup &s : s_seenGroups)
+                {
+                    if (s.fbp == g.fbp && s.tbp == g.tbp && s.psm == g.psm &&
+                        s.tw == g.tw && s.th == g.th && s.tbw == g.tbw)
+                    {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen || s_seenGroups.size() >= 40u)
+                    continue;
+                s_seenGroups.push_back(g);
+                std::printf("[fslayer] #%zu f=%llu fbp=%u tbp=0x%04x psm=0x%02x tw=%u th=%u tbw=%u "
+                            "area=%.0f n=%llu alpha=%u..%u\n",
+                            s_seenGroups.size() - 1u, (unsigned long long)s_frame,
+                            g.fbp, g.tbp, g.psm, g.tw, g.th, g.tbw,
+                            g.area, (unsigned long long)g.n, g.aMin, g.aMax);
+                std::fflush(stdout);
+            }
+            s_frameGroups.clear();
+            s_frame = frame;
+        }
+        float minX = batch.vertices[0].x, maxX = batch.vertices[0].x;
+        float minY = batch.vertices[0].y, maxY = batch.vertices[0].y;
+        unsigned aMin = 255u, aMax = 0u;
+        for (int i = 0; i < batch.vertexCount; ++i)
+        {
+            const GSVertex &v = batch.vertices[i];
+            minX = std::min(minX, v.x);
+            maxX = std::max(maxX, v.x);
+            minY = std::min(minY, v.y);
+            maxY = std::max(maxY, v.y);
+            aMin = std::min(aMin, static_cast<unsigned>(v.a));
+            aMax = std::max(aMax, static_cast<unsigned>(v.a));
+        }
+        const double area = static_cast<double>(std::max(0.0f, maxX - minX)) *
+                            static_cast<double>(std::max(0.0f, maxY - minY));
+        const auto &ctx = batch.state.context;
+        const uint32_t fbp = ctx.frame.fbp;
+        const uint32_t tbp = ctx.tex0.tbp0;
+        const uint32_t psm = static_cast<uint32_t>(ctx.tex0.psm & 0x3Fu);
+        const uint32_t tw = static_cast<uint32_t>(batch.state.textureWidth);
+        const uint32_t th = static_cast<uint32_t>(batch.state.textureHeight);
+        const uint32_t tbw = static_cast<uint32_t>(ctx.tex0.tbw);
+        FsGroup *hit = nullptr;
+        for (FsGroup &g : s_frameGroups)
+        {
+            if (g.fbp == fbp && g.tbp == tbp && g.psm == psm &&
+                g.tw == tw && g.th == th && g.tbw == tbw)
+            {
+                hit = &g;
+                break;
+            }
+        }
+        if (hit == nullptr)
+        {
+            FsGroup g{};
+            g.fbp = fbp;
+            g.tbp = tbp;
+            g.psm = psm;
+            g.tw = tw;
+            g.th = th;
+            g.tbw = tbw;
+            g.aMin = 255u;
+            g.aMax = 0u;
+            s_frameGroups.push_back(g);
+            hit = &s_frameGroups.back();
+        }
+        hit->area += area;
+        ++hit->n;
+        hit->aMin = std::min(hit->aMin, aMin);
+        hit->aMax = std::max(hit->aMax, aMax);
+    }
+
     // 纹理快照必须在 CPU 光栅化之前取：那正是 CPU 采样纹理的时刻。
     // （反馈效果里纹理与帧缓冲重叠，绘制后的内容已经包含这一笔，不能用。）
     if (batch.state.prim.tme)

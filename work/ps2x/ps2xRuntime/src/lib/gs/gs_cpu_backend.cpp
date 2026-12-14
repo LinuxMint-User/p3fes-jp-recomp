@@ -4004,7 +4004,7 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
                         (unsigned)m_transfer.bitbltbuf.spsm, (unsigned)m_transfer.bitbltbuf.dbp,
                         (unsigned)m_transfer.bitbltbuf.dbw, (unsigned)m_transfer.bitbltbuf.dpsm,
                         (unsigned)m_transfer.trxreg.rrw, (unsigned)m_transfer.trxreg.rrh,
-                        (unsigned)m_transfer.trxpos.x, (unsigned)m_transfer.trxpos.y,
+                        (unsigned)m_transfer.trxpos.dsax, (unsigned)m_transfer.trxpos.dsay,
                         (unsigned)m_transferState.direction, (unsigned)m_transferState.totalPixels);
             std::fflush(stdout);
         }

@@ -1490,14 +1490,14 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
     }
     case GS_REG_BITBLTBUF:
     {
-        // C-227：按 GS 规格取位 SBP[13:0] SBW[19:14] SPSM[25:20] DBP[45:32] DBW[51:46] DPSM[57:52]。
-        // 原实现 SBW/SPSM/DBW/DPSM 各高移了 2/4/2/4 位，导致上传按错误的像素格式与行宽写入 VRAM。
+        // C-228：曾按 GS 手册改成 >>14/>>20/>>46/>>52，实测导致记忆卡/LOGO/OP/标题/episode 全画面错位，
+        // 已回退。保持原位移（本 runtime 其余路径与这套取位配套，改动前必须先做 raw 值对照）。
         m_bitbltbuf.sbp = static_cast<uint32_t>(value & 0x3FFF);
-        m_bitbltbuf.sbw = static_cast<uint8_t>((value >> 14) & 0x3F);
-        m_bitbltbuf.spsm = static_cast<uint8_t>((value >> 20) & 0x3F);
+        m_bitbltbuf.sbw = static_cast<uint8_t>((value >> 16) & 0x3F);
+        m_bitbltbuf.spsm = static_cast<uint8_t>((value >> 24) & 0x3F);
         m_bitbltbuf.dbp = static_cast<uint32_t>((value >> 32) & 0x3FFF);
-        m_bitbltbuf.dbw = static_cast<uint8_t>((value >> 46) & 0x3F);
-        m_bitbltbuf.dpsm = static_cast<uint8_t>((value >> 52) & 0x3F);
+        m_bitbltbuf.dbw = static_cast<uint8_t>((value >> 48) & 0x3F);
+        m_bitbltbuf.dpsm = static_cast<uint8_t>((value >> 56) & 0x3F);
         break;
     }
     case GS_REG_TRXPOS:

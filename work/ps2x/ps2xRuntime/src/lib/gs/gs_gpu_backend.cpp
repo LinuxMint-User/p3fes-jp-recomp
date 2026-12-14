@@ -3052,6 +3052,101 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         }
     }
 
+    // [PROBE] TODO(remove) C-252 诊断探针，默认关，结论落盘后删除。
+    // 标题淡入层是"整屏 T8 512×512"（tbw=8、UV 0..1），但同一块 256KB 显存实际只被
+    // dpsm=CT32/dbw=4/256×256 的上传写过（同页 CLUT 在 tbp+0x400），屏上因此呈 32 块拼贴。
+    // 本探针一次判断"这块显存按哪种布局解码才是正确的那张图"：
+    // PS2X_GS_TEXVAR=<起始帧号>（未设置或为 "0" 时不启用）命中首个整屏淡入层时，
+    // 把同一块显存按 4 种布局各解码一张并导出 PNG 到 /tmp，只触发一次。只读，不改渲染路径。
+#if !defined(PLATFORM_VITA)
+    {
+        static const bool s_texVarEnabled = []
+        {
+            const char *value = std::getenv("PS2X_GS_TEXVAR");
+            return value != nullptr && value[0] != '\0' && value[0] != '0';
+        }();
+        static const uint64_t s_texVarStartFrame = []
+        {
+            const char *value = std::getenv("PS2X_GS_TEXVAR");
+            return value != nullptr ? static_cast<uint64_t>(std::strtoull(value, nullptr, 0)) : 0ull;
+        }();
+        static bool s_texVarFired = false;
+        if (s_texVarEnabled && !s_texVarFired && batch.state.prim.tme && batch.vertexCount > 0)
+        {
+            const uint64_t frame = GSCpuBackend::PresentCount();
+            const GSContext &ctx = batch.state.context;
+            const uint32_t psm = static_cast<uint32_t>(ctx.tex0.psm & 0x3Fu);
+            const uint32_t tw = static_cast<uint32_t>(batch.state.textureWidth);
+            const uint32_t th = static_cast<uint32_t>(batch.state.textureHeight);
+            float minX = batch.vertices[0].x, maxX = minX;
+            float minY = batch.vertices[0].y, maxY = minY;
+            for (int i = 1; i < batch.vertexCount; ++i)
+            {
+                minX = std::min(minX, batch.vertices[i].x);
+                maxX = std::max(maxX, batch.vertices[i].x);
+                minY = std::min(minY, batch.vertices[i].y);
+                maxY = std::max(maxY, batch.vertices[i].y);
+            }
+            const double area = static_cast<double>(std::max(0.0f, maxX - minX)) *
+                                static_cast<double>(std::max(0.0f, maxY - minY));
+            if (frame >= s_texVarStartFrame && psm == static_cast<uint32_t>(GS_PSM_T8) &&
+                tw == 512u && th == 512u &&
+                area >= 640.0 * 448.0 * 0.6)
+            {
+                s_texVarFired = true;
+                std::printf("[texvar] fired f=%llu tick=%llu tbp=0x%04x cbp=0x%04x\n",
+                            (unsigned long long)frame, (unsigned long long)batch.tick,
+                            (unsigned)ctx.tex0.tbp0, (unsigned)ctx.tex0.cbp);
+                std::fflush(stdout);
+                // 同一块显存的 4 种解码布局：调色板布局（T8/T4）保留原 CLUT 字段，
+                // 直接色布局（CT32/CT16）清空调色板字段。
+                auto exportLayout = [&](const char *name, uint8_t layoutPsm, uint8_t layoutTbw,
+                                        int w, int h, bool keepClut, const char *path)
+                {
+                    GSTex0Reg tex = ctx.tex0;
+                    tex.psm = layoutPsm;
+                    tex.tbw = layoutTbw;
+                    if (!keepClut)
+                    {
+                        tex.cbp = 0u;
+                        tex.cpsm = 0u;
+                        tex.csm = 0u;
+                        tex.csa = 0u;
+                    }
+                    uint64_t key = 0u;
+                    std::shared_ptr<const std::vector<uint8_t>> pixels;
+                    uint32_t outWidth = 0u;
+                    uint32_t outHeight = 0u;
+                    if (!SnapshotTexture(ctx, tex, batch.state.texa, w, h, key, pixels, outWidth, outHeight) ||
+                        pixels == nullptr || pixels->empty())
+                    {
+                        std::printf("[texvar] skip %s\n", name);
+                        std::fflush(stdout);
+                        return;
+                    }
+                    // SnapshotTexture 输出 RGBA8888、行优先、y=0 在顶部，
+                    // 与 PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 一致（照抄进程内其它 ExportImage 写法）。
+                    Image image{};
+                    image.data = const_cast<uint8_t *>(pixels->data());
+                    image.width = static_cast<int>(outWidth);
+                    image.height = static_cast<int>(outHeight);
+                    image.mipmaps = 1;
+                    image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+                    ExportImage(image, path);
+                };
+                exportLayout("t8_512x512", static_cast<uint8_t>(GS_PSM_T8), 8u, 512, 512, true,
+                             "/tmp/ps2x_texvar_1_t8_512x512.png");
+                exportLayout("ct32_256x256", static_cast<uint8_t>(GS_PSM_CT32), 4u, 256, 256, false,
+                             "/tmp/ps2x_texvar_2_ct32_256x256.png");
+                exportLayout("ct16_512x256", static_cast<uint8_t>(GS_PSM_CT16), 8u, 512, 256, false,
+                             "/tmp/ps2x_texvar_3_ct16_512x256.png");
+                exportLayout("t4_1024x512", static_cast<uint8_t>(GS_PSM_T4), 16u, 1024, 512, true,
+                             "/tmp/ps2x_texvar_4_t4_1024x512.png");
+            }
+        }
+    }
+#endif
+
     // 纹理快照必须在 CPU 光栅化之前取：那正是 CPU 采样纹理的时刻。
     // （反馈效果里纹理与帧缓冲重叠，绘制后的内容已经包含这一笔，不能用。）
     if (batch.state.prim.tme)

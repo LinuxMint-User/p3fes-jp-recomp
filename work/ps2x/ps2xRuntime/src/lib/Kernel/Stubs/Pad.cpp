@@ -178,21 +178,12 @@ namespace ps2_stubs
         bool g_padOverrideEnabled = false;
         PadInputState g_padOverrideState{};
         PadPortState g_padPorts[kPadPortCount]{};
-        int g_padReadLogCount = 0;
 
         uint8_t axisToByte(float axis)
         {
             axis = std::clamp(axis, -1.0f, 1.0f);
             const float mapped = (axis + 1.0f) * 127.5f;
             return static_cast<uint8_t>(std::lround(mapped));
-        }
-
-        // [PROBE] TODO(remove) PS2X_PAD_PROBE=1：只在输入变化时打印，
-        // 替代只截前若干次调用的 [pad:out]（C-197 的采样盲区）。
-        bool padProbeEnabled()
-        {
-            static const bool enabled = std::getenv("PS2X_PAD_PROBE") != nullptr;
-            return enabled;
         }
 
         void setButton(PadInputState &state, uint16_t mask, bool pressed)
@@ -451,33 +442,6 @@ namespace ps2_stubs
             }
 
             fillPadStatus(outData, state, portState);
-
-            // [PROBE] TODO(remove) PS2X_PAD_PROBE=1
-            if (padProbeEnabled())
-            {
-                static std::mutex s_probeMutex;
-                static PadInputState s_lastProbe{};
-                static uint32_t s_changes = 0u;
-                static uint32_t s_printed = 0u;
-                std::lock_guard<std::mutex> probeLock(s_probeMutex);
-                if (state.buttons != s_lastProbe.buttons || state.lx != s_lastProbe.lx ||
-                    state.ly != s_lastProbe.ly || state.rx != s_lastProbe.rx || state.ry != s_lastProbe.ry)
-                {
-                    s_lastProbe = state;
-                    ++s_changes;
-                    if (s_printed < 200u)
-                    {
-                        ++s_printed;
-                        RUNTIME_LOG("[pad:chg] n=" << s_changes << " b=0x" << std::hex << state.buttons
-                                                   << std::dec << " lx/ly=" << static_cast<int>(state.lx) << "/"
-                                                   << static_cast<int>(state.ly) << " rx/ry="
-                                                   << static_cast<int>(state.rx) << "/"
-                                                   << static_cast<int>(state.ry) << " gp=" << findFirstGamepad()
-                                                   << " override=" << (useOverride ? 1 : 0)
-                                                   << " backend=" << (usedBackend ? 1 : 0) << std::endl);
-                    }
-                }
-            }
 
             {
                 std::lock_guard<std::mutex> lock(g_padStateMutex);
@@ -859,47 +823,6 @@ namespace ps2_stubs
             }
         }
 
-        {
-            static std::atomic<uint32_t> s_padOutLog{0u};
-            const uint32_t n = s_padOutLog.fetch_add(1u, std::memory_order_relaxed);
-            if (n < 8u || (n % 120u) == 0u || scriptedPress != 0u)
-            {
-                char dump[64];
-                std::snprintf(dump, sizeof(dump), "%02x %02x %02x %02x %02x %02x %02x %02x",
-                              data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7]);
-                const uint8_t *stateMem = getMemPtr(rdram, 0x7E2930u);
-                const uint8_t *snapMem = getMemPtr(rdram, 0x7E28C0u);
-                RUNTIME_LOG("[pad:out] n=" << n << " port=" << port << " slot=" << slot
-                                           << " d=" << dump
-                                           << " st_c=0x" << std::hex
-                                           << (stateMem ? (uint32_t)(stateMem[12] | (stateMem[13] << 8)) : 0xDEADu)
-                                           << " snap_c=0x"
-                                           << (snapMem ? (uint32_t)(snapMem[12] | (snapMem[13] << 8)) : 0xDEADu)
-                                           << std::dec << std::endl);
-            }
-        }
-
-        PS2_IF_AGRESSIVE_LOGS({
-            if (g_padReadLogCount < 48)
-            {
-                const int gamepad = findFirstGamepad();
-                const bool gamepadStartPressed =
-                    (gamepad >= 0) && IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT);
-                const bool startPressed = (data[2] != 0xFFu || data[3] != 0xFFu ||
-                                           IsKeyDown(KEY_ENTER) || gamepadStartPressed);
-                if (startPressed)
-                {
-                    const uint32_t guestButtons =
-                        (static_cast<uint32_t>(static_cast<uint8_t>(data[2] ^ 0xFFu)) << 8) |
-                        static_cast<uint32_t>(static_cast<uint8_t>(data[3] ^ 0xFFu));
-                    std::printf("[padread] port=%d slot=%d data2=0x%02x data3=0x%02x guestButtons=0x%04x enter=%d gamepadStart=%d\n",
-                                port, slot, data[2], data[3], guestButtons,
-                                IsKeyDown(KEY_ENTER) ? 1 : 0, gamepadStartPressed ? 1 : 0);
-                    ++g_padReadLogCount;
-                }
-            }
-        });
-
         setReturnS32(ctx, 1);
     }
 
@@ -1049,7 +972,6 @@ namespace ps2_stubs
 
         {
             std::lock_guard<std::mutex> lock(g_padStateMutex);
-            snapshot.readLogCount = g_padReadLogCount;
             for (size_t port = 0; port < kPadDebugPortCount; ++port)
             {
                 for (size_t slot = 0; slot < kPadDebugSlotCount; ++slot)

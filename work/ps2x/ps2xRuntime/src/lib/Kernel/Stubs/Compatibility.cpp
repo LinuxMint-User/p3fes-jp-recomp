@@ -60,13 +60,6 @@ namespace ps2_stubs
     {
         const uint32_t size = getRegU32(ctx, 5); // $a1
         const uint32_t guestAddr = runtime ? runtime->guestMalloc(size) : 0u;
-        // C-212 [只读探针] 碰撞源缓冲区（0x316FC0 -> [0x962078] -> malloc_r，0x40000/个）
-        static const bool hitProbe = std::getenv("PS2X_HIT_PROBE") != nullptr;
-        if (hitProbe && size >= 0x10000u)
-        {
-            RUNTIME_LOG("[hit] malloc_r heap=0x" << std::hex << getRegU32(ctx, 4)
-                        << " size=0x" << size << " ret=0x" << guestAddr << std::dec << std::endl);
-        }
         setReturnU32(ctx, guestAddr);
     }
 

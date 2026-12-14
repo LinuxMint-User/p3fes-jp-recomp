@@ -79,12 +79,6 @@ namespace
     std::unordered_map<int, BlockWaitStat> g_evfBlockStats; // 事件标志 id -> 统计
     std::unordered_map<int, BlockWaitStart> g_blockWaitStarts; // threadId -> 进行中的阻塞
 
-    // [PROBE] 主线程 pc 轨迹：记录最近 32 次 pc 变化，用来定位“主线程跳飞到 0x0”的路径。
-    uint32_t g_pcTrace[32] = {};
-    uint32_t g_pcTraceWrite = 0u;
-    uint32_t g_pcTraceCount = 0u;
-    uint32_t g_pcTraceLast = 0u;
-
     uint64_t hostMicros()
     {
         return static_cast<uint64_t>(
@@ -545,25 +539,6 @@ void EeScheduler::postEvent(EeEvent event)
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 {
     accountCycles(cycles);
-
-    if (m_currentThreadId == kMainThreadId)
-    {
-        const GuestThread *traceThread = currentThread();
-        if (traceThread != nullptr)
-        {
-            const uint32_t pcNow = traceThread->context.pc;
-            if (pcNow != g_pcTraceLast)
-            {
-                g_pcTraceLast = pcNow;
-                g_pcTrace[g_pcTraceWrite] = pcNow;
-                g_pcTraceWrite = (g_pcTraceWrite + 1u) & 31u;
-                if (g_pcTraceCount < 32u)
-                {
-                    ++g_pcTraceCount;
-                }
-            }
-        }
-    }
 
     if (m_checkpointPending.load(std::memory_order_acquire) ||
         m_stopRequested.load(std::memory_order_acquire))
@@ -2224,44 +2199,6 @@ void EeScheduler::processEvent(const EeEvent &event)
                 wakeupThread(5, true);
                 wakeupThread(6, true);
             }
-        }
-        if (m_vsyncTick % 300ull == 0ull)
-        {
-            uint32_t g268c = 0u;
-            uint32_t g2688 = 0u;
-            if (m_rdram != nullptr)
-            {
-                std::memcpy(&g268c, m_rdram + 0x78268Cu, sizeof(g268c));
-                std::memcpy(&g2688, m_rdram + 0x782688u, sizeof(g2688));
-            }
-            RUNTIME_LOG("[vsync-cb] tick=" << m_vsyncTick
-                                           << " cb=0x" << std::hex << m_gsVSyncCallback
-                                           << " has=" << (m_gsVSyncCallback != 0u
-                                                              ? static_cast<int>(m_runtime.hasFunction(m_gsVSyncCallback))
-                                                              : -1)
-                                           << " gp=0x" << m_gsVSyncCallbackGp
-                                           << " g2688=" << g2688
-                                           << " g268C=" << g268c
-                                           << std::dec << std::endl);
-        }
-        if (g_pcTraceCount > 0u)
-        {
-            // [PROBE] 每 300 场打印主线程最近 32 次 pc 变化，定位跳飞路径。
-            char traceBuf[32 * 9 + 64];
-            int traceLen = std::snprintf(traceBuf, sizeof(traceBuf), "[pc-trace]");
-            for (uint32_t i = 0u; i < 32u && i < g_pcTraceCount; ++i)
-            {
-                const uint32_t idx = (g_pcTraceWrite + 32u - g_pcTraceCount + i) & 31u;
-                const int written = std::snprintf(traceBuf + traceLen,
-                                                  sizeof(traceBuf) - static_cast<size_t>(traceLen),
-                                                  " %08x", g_pcTrace[idx]);
-                if (written <= 0)
-                {
-                    break;
-                }
-                traceLen += written;
-            }
-            RUNTIME_LOG(traceBuf << std::endl);
         }
         if (m_gsVSyncCallback != 0u && m_runtime.hasFunction(m_gsVSyncCallback))
         {

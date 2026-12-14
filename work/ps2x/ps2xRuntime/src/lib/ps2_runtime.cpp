@@ -1551,310 +1551,6 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             std::fflush(stdout);
         }
     }
-    // [mvprobe] C-204：场地移动方向的两个角度（只读，PS2X_MOVE_PROBE=1 门控）
-    //   0x1E0F78 调用前 f12=f21：相机偏航角（来自 [[0x7D0050]+4]+0x10 矩阵 + atan2）
-    //   0x1E0F90 调用前 f12=f23：摇杆方向角（0x1B0460 -> atan2 变体）
-    // 每类独立计数，前 12 次全打，之后每 25 次一条（避免与两跳交替采样混淆）。
-    {
-        static const bool mvProbeEnabled = std::getenv("PS2X_MOVE_PROBE") != nullptr;
-        if (mvProbeEnabled)
-        {
-            if (sourcePc == 0x1E0F78u)
-            {
-                static uint32_t s_n21 = 0;
-                if (s_n21 < 12u || (s_n21 % 25u) == 0u)
-                {
-                    const uint32_t mAddr = (GPR_U32(ctx, 29) + 0xC0u) & 0x01FFFFFFu;
-                    float m[8];
-                    std::memcpy(m, rdram + mAddr, sizeof(m));
-                    RUNTIME_LOG("[mv] f21(camYaw)=" << ctx->f[12] << " n=" << s_n21
-                                << " pre=" << m[0] << "," << m[1] << "," << m[2] << "," << m[3]
-                                << "," << m[4] << "," << m[5] << "," << m[6] << "," << m[7] << std::endl);
-                }
-                ++s_n21;
-            }
-            else if (sourcePc == 0x1E0F90u)
-            {
-                static uint32_t s_n23 = 0;
-                if (s_n23 < 12u || (s_n23 % 25u) == 0u)
-                {
-                    const uint32_t mAddr = (GPR_U32(ctx, 29) + 0xC0u) & 0x01FFFFFFu;
-                    float m[8];
-                    std::memcpy(m, rdram + mAddr, sizeof(m));
-                    RUNTIME_LOG("[mv] f23(stick)=" << ctx->f[12] << " n=" << s_n23
-                                << " post=" << m[0] << "," << m[1] << "," << m[2] << "," << m[3]
-                                << "," << m[4] << "," << m[5] << "," << m[6] << "," << m[7] << std::endl);
-                }
-                ++s_n23;
-            }
-            else if (sourcePc == 0x1E0FA8u)
-            {
-                // 第二次 0x4C3DA0 之后的最终位移基（送给 0x1ADB80 的那块）
-                static uint32_t s_nFin = 0;
-                if (s_nFin < 12u || (s_nFin % 25u) == 0u)
-                {
-                    const uint32_t mAddr = (GPR_U32(ctx, 29) + 0xC0u) & 0x01FFFFFFu;
-                    float m[8];
-                    std::memcpy(m, rdram + mAddr, sizeof(m));
-                    RUNTIME_LOG("[mv] basis(final)=" << m[0] << "," << m[1] << "," << m[2] << "," << m[3]
-                                << "," << m[4] << "," << m[5] << "," << m[6] << "," << m[7]
-                                << " yawSum=" << ctx->f[13] << " n=" << s_nFin << std::endl);
-                    // 角色 unit 节点位置：[ctx+0x54] -> [+0x3C] -> [+0x10] -> +0x30(y/z=+0x34/+0x38)
-                    auto rd32 = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
-                    auto rdF = [&](uint32_t a) { float v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
-                    const uint32_t unitData = rd32(GPR_U32(ctx, 17) + 0x54u);
-                    const uint32_t node = rd32(rd32(unitData + 0x3Cu) + 0x10u);
-                    if (unitData && node)
-                    {
-                        RUNTIME_LOG("[mv] pos=" << rdF(node + 0x30u) << "," << rdF(node + 0x34u) << "," << rdF(node + 0x38u)
-                                    << " node=0x" << std::hex << node << std::dec << std::endl);
-                    }
-                }
-                ++s_nFin;
-            }
-        }
-    }
-    // [hitprobe] C-209/C-210：场地地面/碰撞查询链是否被调用（只读，PS2X_HIT_PROBE=1 门控）
-    //   判读：actor/upd4/colUpd 全 0 → 玩家更新没接碰撞；
-    //         colQ/colEnt/colSet/tri 有计数 → 查询在跑，转查“返回无地面/结果未用”；
-    //         hbn 全 0 → HBN 碰撞数据没装载；
-    //         reg350>0 而 regFC0/reg870=0 → 槽位注册被 unit+0xD8 bit0x1000 拦住（C-210）。
-    {
-        static const bool hitProbeEnabled = std::getenv("PS2X_HIT_PROBE") != nullptr;
-        if (hitProbeEnabled)
-        {
-            static uint32_t s_actor = 0, s_upd4 = 0, s_colUpd = 0, s_colQ = 0;
-            static uint32_t s_colEnt = 0, s_colSet = 0, s_tri = 0;
-            static uint32_t s_hbnA = 0, s_hbnB = 0, s_hbnC = 0;
-            static uint32_t s_mvSet = 0, s_mvBasis = 0, s_mvSpd = 0, s_srcCol = 0;
-            static uint32_t s_reg350 = 0, s_regFC0 = 0, s_reg590 = 0, s_regE70 = 0, s_reg870 = 0;
-            static uint32_t s_colCb = 0, s_colTgt = 0, s_colF4 = 0, s_3184 = 0, s_3133 = 0, s_314c = 0, s_31d5 = 0;
-            static uint32_t s_logTri = 0, s_logHbn = 0, s_logUpd = 0, s_logReg = 0, s_logFC0 = 0, s_log350 = 0, s_logJr = 0, s_dump = 0;
-            switch (targetPc)
-            {
-            case 0x1CEB00u: ++s_actor;  break; // 场地 actor 更新（0x1CEE98 -> 0x317630）
-            case 0x317630u: ++s_upd4;   break; // 碰撞管理器：更新 4 个碰撞源
-            case 0x311380u: ++s_colUpd; break; // 单个碰撞源更新管线
-            case 0x31E170u: ++s_colQ;   break; // -> 0x1EDBA0（命中查询起点）
-            case 0x1EDBA0u: ++s_colEnt; break; // -> 0x1EE480 / 0x1EED30
-            case 0x1EED30u: ++s_colSet; break; // -> 0x1E9020
-            case 0x1E9020u: ++s_tri;    break; // 三角网场景查询主体
-            case 0x1E6E50u: ++s_hbnA;   break; // HBN 加载（field/data）
-            case 0x1E7430u: ++s_hbnB;   break; // HBN 装载
-            case 0x1E7610u: ++s_hbnC;   break; // HBN 加载（field/pack）
-            case 0x1E1730u: ++s_mvSet;   break; // 移动参数写入
-            case 0x1ADB80u: ++s_mvBasis; break; // 位移基写入
-            case 0x1AE060u: ++s_mvSpd;   break; // 动画速度写入
-            case 0x317350u: ++s_reg350; break; // 单元碰撞装载入口（读 unit+0xD8 & 0x1000）
-            case 0x316FC0u: ++s_regFC0; break; // 写 manager+i*0x74+0x11C 槽
-            case 0x316590u: ++s_reg590; break; // 取碰撞源（0x317350 调）
-            case 0x316E70u: ++s_regE70; break; // 另一条注册入口
-            case 0x319870u: ++s_reg870; break; // 另一条注册入口（写 +0x11C）
-            case 0x31D8C0u: ++s_colCb;  break; // 0x317630 内调
-            case 0x31DCA0u: ++s_colTgt; break; // 0x317630 内调
-            case 0x31F4C0u: ++s_colF4;  break; // 0x317630 内调
-            case 0x3184B0u: ++s_3184;   break; // 0x317630 内：单元第 i 个碰撞条目是否存在
-            case 0x313390u: ++s_3133;   break; // 0x317630 内：碰撞条目解算
-            case 0x314C30u: ++s_314c;   break; // 0x317630 内：收尾
-            case 0x31D5B0u: ++s_31d5;   break; // 创建 mgr+0x3F4 动态碰撞目标
-            default: break;
-            }
-            if (sourcePc == 0x1CEE98u) ++s_srcCol;
-            if (targetPc == 0x1E9020u && s_logTri < 6u)
-            {
-                RUNTIME_LOG("[hit] query" << s_logTri
-                            << " a0=0x" << std::hex << GPR_U32(ctx, 4)
-                            << " a1=0x" << GPR_U32(ctx, 5)
-                            << " ra=0x" << sourcePc << std::dec << std::endl);
-                ++s_logTri;
-            }
-            if (targetPc == 0x317630u && s_logUpd < 4u)
-            {
-                RUNTIME_LOG("[hit] upd4#" << s_logUpd << " mgr=0x" << std::hex << GPR_U32(ctx, 4)
-                            << " ra=0x" << sourcePc << std::dec << std::endl);
-                ++s_logUpd;
-            }
-            if (targetPc == 0x317350u && s_log350 < 6u)
-            {
-                auto rd16p = [&](uint32_t a) { uint16_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 2); return (uint32_t)v; };
-                auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
-                const uint32_t u = GPR_U32(ctx, 4);
-                RUNTIME_LOG("[hit] reg350 unit=0x" << std::hex << u
-                            << " d8=0x" << rd16p(u + 0xD8u)
-                            << " d4=0x" << rd16p(u + 0xD4u)
-                            << " d6=0x" << rd16p(u + 0xD6u)
-                            << " uDC=0x" << rd32p(u + 0xDCu) << std::dec << std::endl);
-                ++s_log350;
-            }
-            if (targetPc == 0x316FC0u && s_logFC0 < 8u)
-            {
-                auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
-                const uint32_t m = GPR_U32(ctx, 5);
-                const uint32_t d = rd32p(GPR_U32(ctx, 4) + 0xDCu);
-                RUNTIME_LOG("[hit] regFC0 unit=0x" << std::hex << GPR_U32(ctx, 4)
-                            << " mgr=0x" << m
-                            << " uDC=0x" << d
-                            << " uDC14=0x" << rd32p(d + 0x14u)
-                            << " m3F4=0x" << rd32p(m + 0x3F4u)
-                            << " mgr11C=0x" << rd32p(m + 0x11Cu) << std::dec << std::endl);
-                ++s_logFC0;
-            }
-            if (sourcePc == 0x31716Cu && s_logJr < 4u)
-            {
-                auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
-                RUNTIME_LOG("[hit] jr962078 tgt=0x" << std::hex << targetPc
-                            << " heap=0x" << rd32p(0x7849F0u)
-                            << " a0=0x" << GPR_U32(ctx, 4)
-                            << " size=0x" << GPR_U32(ctx, 5) << std::dec << std::endl);
-                ++s_logJr;
-            }
-            if (targetPc == 0x319870u && s_logReg < 6u)
-            {
-                auto rd32p = [&](uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4); return v; };
-                auto rd16p = [&](uint32_t a) { uint16_t v; std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 2); return (uint32_t)v; };
-                const uint32_t u = GPR_U32(ctx, 4);
-                RUNTIME_LOG("[hit] reg870 unit=0x" << std::hex << u
-                            << " d8=0x" << rd16p(u + 0xD8u)
-                            << " uDC=0x" << rd32p(u + 0xDCu)
-                            << " u1E8=0x" << rd32p(u + 0x1E8u)
-                            << " u3F4=0x" << rd32p(u + 0x3F4u)
-                            << " a1=0x" << GPR_U32(ctx, 5) << " ra=0x" << sourcePc << std::dec << std::endl);
-                ++s_logReg;
-            }
-            if ((targetPc == 0x1E6E50u || targetPc == 0x1E7430u || targetPc == 0x1E7610u) && s_logHbn < 6u)
-            {
-                RUNTIME_LOG("[hit] hbnload tgt=0x" << std::hex << targetPc
-                            << " a0=0x" << GPR_U32(ctx, 4)
-                            << " a1=0x" << GPR_U32(ctx, 5)
-                            << " ra=0x" << sourcePc << std::dec << std::endl);
-                ++s_logHbn;
-            }
-            if ((++s_dump % 1000000u) == 0u)
-            {
-                RUNTIME_LOG("[hit] actor=" << s_actor << " upd4=" << s_upd4
-                            << " colUpd=" << s_colUpd << " colQ=" << s_colQ
-                            << " colEnt=" << s_colEnt << " colSet=" << s_colSet
-                            << " tri=" << s_tri
-                            << " hbn=" << s_hbnA << "/" << s_hbnB << "/" << s_hbnC
-                            << " reg=" << s_reg350 << "/" << s_regFC0 << "/" << s_reg590
-                            << "/" << s_regE70 << "/" << s_reg870
-                            << " cb=" << s_colCb << "/" << s_colTgt << "/" << s_colF4
-                            << " q=" << s_3184 << "/" << s_3133 << "/" << s_314c << "/" << s_31d5
-                            << " mv=" << s_mvSet << "/" << s_mvBasis << "/" << s_mvSpd
-                            << " srcCol=" << s_srcCol << std::endl);
-            }
-        }
-    }
-    // [mvprobe] 电影播放关键阶段调用计数（临时埋点）
-    {
-        static uint32_t s_seq = 0, s_dec = 0, s_pic = 0, s_init = 0, s_disp = 0;
-        static uint32_t s_cbA = 0, s_cbB = 0, s_stream = 0;
-        static uint32_t s_c80 = 0, s_c3a8 = 0, s_c0a8 = 0, s_gpic = 0, s_graw = 0;
-        // 0x592880 内部逐调用点计数：定位 267 次执行停在 0x5928E0..0x592940 的哪一跳。
-        static uint32_t s_j1 = 0, s_j2 = 0, s_j3 = 0, s_j4 = 0, s_j5 = 0, s_j6 = 0, s_j7 = 0;
-        switch (sourcePc)
-        {
-        case 0x5928D8u: ++s_j1; break; // -> 0x592B38
-        case 0x5928F4u: ++s_j2; break; // -> 0x592E40
-        case 0x592904u: ++s_j3; break; // -> 0x593390
-        case 0x59290Cu: ++s_j4; break; // -> 0x592EC8
-        case 0x592914u: ++s_j5; break; // -> 0x59BFA8
-        case 0x592928u: ++s_j6; break; // -> 0x563A10
-        case 0x592940u: ++s_j7; break; // -> 0x595F90
-        default: break;
-        }
-        switch (targetPc)
-        {
-        case 0x590408u: ++s_seq; break;
-        case 0x592880u: ++s_dec; break;
-        case 0x595F90u: ++s_pic; break;
-        case 0x595838u: ++s_init; break;
-        case 0x595A60u: ++s_cbA; break;
-        case 0x595B68u: ++s_cbB; break;
-        case 0x5623C0u: ++s_stream; break;
-        // 解码链逐跳计数：0x595F90 -> 0x579C80 -> 0x5953A8 -> 0x5950A8 -> GetPicture
-        case 0x579C80u: ++s_c80; break;
-        case 0x5953A8u: ++s_c3a8; break;
-        case 0x5950A8u: ++s_c0a8; break;
-        case 0x501708u: ++s_gpic; break;
-        case 0x501750u: ++s_graw; break;
-        default: break;
-        }
-        if ((++s_disp % 3000000u) == 0u)
-        {
-            RUNTIME_LOG("[mvprobe] seq=" << s_seq << " dec=" << s_dec
-                        << " pic=" << s_pic << " init=" << s_init
-                        << " cbA=" << s_cbA << " cbB=" << s_cbB
-                        << " stream=" << s_stream
-                        << " c80=" << s_c80 << " c3a8=" << s_c3a8
-                        << " c0a8=" << s_c0a8 << " gpic=" << s_gpic
-                        << " graw=" << s_graw
-                        << " j=" << s_j1 << "/" << s_j2 << "/" << s_j3 << "/"
-                        << s_j4 << "/" << s_j5 << "/" << s_j6 << "/" << s_j7
-                        << std::endl);
-        }
-    }
-    // [sjtrace] "向流对象要数据"调用链探针（只读）
-    // 0x553258(模块回调体) -> 0x554BA8 -> 0x554770 -> 0x5547C0 -> 0x5551D8
-    //   -> 0x54BB38 -> 0x54BBD8 -> 0x54BC28 -> 0x54BC70 -> 0x54BCD8 -> 0x54BE30([rdreq])
-    {
-        static const uint32_t kSjTrace[] = {
-            0x553258u, 0x554BA8u, 0x554770u, 0x5547C0u, 0x5551D8u,
-            0x54BB38u, 0x54BBD8u, 0x54BC28u, 0x54BC70u, 0x54BCD8u,
-            0x547BA0u, 0x562F88u, 0x547BF8u, 0x5491D8u, 0x57C3F0u, 0x55E7E8u, 0x554438u
-        };
-        constexpr unsigned kNSjTrace = sizeof(kSjTrace) / sizeof(kSjTrace[0]);
-        for (unsigned i = 0; i < kNSjTrace; ++i)
-        {
-            if (targetPc != kSjTrace[i]) continue;
-            static uint32_t s_cnt[kNSjTrace] = {0};
-            const uint32_t n = s_cnt[i]++;
-            if (n < 12u || (n % 4000u) == 0u)
-            {
-                RUNTIME_LOG("[sjtrace] f=0x" << std::hex << targetPc
-                            << " n=" << std::dec << n
-                            << " a0=0x" << std::hex << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0))
-                            << " a1=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0))
-                            << " a2=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0))
-                            << " a3=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0))
-                            << " ra=0x" << static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0))
-                            << std::endl);
-            }
-            break;
-        }
-    }
-    // [mvst] 电影播放器流状态机 0x596910 入口探针（只读）
-    if (targetPc == 0x596910u)
-    {
-        static uint32_t s_n = 0u;
-        static uint32_t s_last48 = 0xFFFFFFFFu;
-        ++s_n;
-        const uint32_t objNow = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0));
-        const uint32_t now48 = Load32(rdram, ctx, objNow + 0x48u);
-        if (s_n <= 20u || now48 != s_last48 || (s_n % 200000u) == 0u)
-        {
-            s_last48 = now48;
-            const uint32_t obj = objNow;
-            const uint32_t a44 = Load32(rdram, ctx, obj + 0x44u);
-            const uint32_t a48 = now48;
-            const uint32_t a4c = Load32(rdram, ctx, obj + 0x4Cu);
-            const uint32_t base = obj + 0x1F30u;
-            const uint32_t c5w0 = Load32(rdram, ctx, base + 5u * 0x44u);
-            const uint32_t c6w0 = Load32(rdram, ctx, base + 6u * 0x44u);
-            const uint32_t c6w1 = Load32(rdram, ctx, base + 6u * 0x44u + 4u);
-            const uint32_t c7w0 = Load32(rdram, ctx, base + 7u * 0x44u);
-            const uint32_t c7w1 = Load32(rdram, ctx, base + 7u * 0x44u + 4u);
-            RUNTIME_LOG("[mvst] n=" << std::dec << s_n
-                        << " obj=0x" << std::hex << obj
-                        << " s44=" << std::dec << a44
-                        << " s48=" << a48
-                        << " s4c=" << a4c
-                        << " c5w0=" << c5w0
-                        << " c6=" << c6w0 << "/" << c6w1
-                        << " c7=" << c7w0 << "/" << c7w1
-                        << std::endl);
-        }
-    }
     const bool isCall = (kind == GuestBranchKind::DirectCall || kind == GuestBranchKind::IndirectCall);
 
     // Every inter-function transfer is also a deterministic EE safe point.
@@ -1930,19 +1626,6 @@ void PS2Runtime::SignalException(R5900Context *ctx, PS2Exception exception)
 void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint32_t address)
 {
     (void)rdram;
-
-    // [PROBE] TODO(remove) PS2X_VU0_PROBE=1：VU0 微程序启动次数（vcallms/vcallmsr/VIF0）。
-    // 判读：3D 场景中若恒为 0，说明相机不走 VU0 微程序，只可能走 EE 侧 VU0 宏模式。
-    static const bool vu0Probe = std::getenv("PS2X_VU0_PROBE") != nullptr;
-    if (vu0Probe)
-    {
-        static std::atomic<uint64_t> s_runs{0};
-        const uint64_t n = s_runs.fetch_add(1u, std::memory_order_relaxed) + 1u;
-        if (n <= 8u || (n % 300u) == 0u)
-        {
-            RUNTIME_LOG("[vu0mp] n=" << n << " start=0x" << std::hex << (address & ~0x7u) << std::dec << std::endl);
-        }
-    }
 
     uint8_t *const vu0Code = m_memory.getVU0Code();
     uint8_t *const vu0Data = m_memory.getVU0Data();
@@ -2613,21 +2296,13 @@ static uint32_t s_tex0ProbeKickHit = 0u;
 static uint64_t s_tex0ProbeRaw = 0u;
 static std::atomic<uint32_t> s_tex0ProbeHits{0u};
 static uint32_t s_tex0ProbeGp = 0u;
-static bool s_tex0ProbeBaseLocked = false;
 
 static bool ps2Tex0ProbeEnabled()
 {
     static const bool enabled = []()
     {
         const char *v = std::getenv("PS2X_GS_TEX0PROBE");
-        if (v != nullptr && v[0] == '1')
-        {
-            // R195：固定监视 VRAM 分配记录表 [0x780CD4]（0x9b1300 起，12B/项），抓分配器写入者 pc/ra。
-            g_ps2SlotWatchBase = 0x9b1300u;
-            s_tex0ProbeBaseLocked = true;
-            return true;
-        }
-        return false;
+        return v != nullptr && v[0] == '1';
     }();
     return enabled;
 }
@@ -2707,8 +2382,6 @@ void ps2Tex0ProbeNote(uint64_t raw)
     }
     if (n < 4u && s_tex0ProbeRdram != nullptr)
     {
-        uint32_t found = 0u;
-        uint32_t foundHeap = 0u;
         uint32_t foundCount = 0u;
         for (uint32_t off = 0u; off + 8u <= PS2_RAM_SIZE; off += 4u)
         {
@@ -2728,20 +2401,6 @@ void ps2Tex0ProbeNote(uint64_t raw)
                 std::printf("[tex0pkt] guest=0x%08x prev64=%016llx next64=%016llx\n", off,
                             static_cast<unsigned long long>(prev), static_cast<unsigned long long>(next));
             }
-            if (found == 0u)
-                found = off;
-            // 优先挂 heap 区（0x01000000..0x02000000）里的常驻缓冲/模板，它在后续帧会被重写。
-            if (foundHeap == 0u && off >= 0x01000000u && off < 0x02000000u)
-                foundHeap = off;
-        }
-        const uint32_t armAt = (foundHeap != 0u) ? foundHeap : found;
-        if (armAt != 0u && !s_tex0ProbeBaseLocked)
-        {
-            const uint32_t newBase = (armAt > 0x40u) ? (armAt - 0x40u) : armAt;
-            const bool changed = (newBase != g_ps2SlotWatchBase);
-            g_ps2SlotWatchBase = newBase;
-            std::printf("[tex0pkt] matches=%u armed slotwatch base=0x%08x%s\n", foundCount, newBase,
-                        changed ? "" : " (same)");
         }
     }
     std::fflush(stdout);
@@ -2863,7 +2522,6 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
             return;
         const uint32_t avail = static_cast<uint32_t>(PS2_RAM_SIZE - phys);
         const uint32_t maxLen = (avail < 0x40000u) ? avail : 0x40000u;
-        uint32_t foundGuest = 0u;
         for (uint32_t off = 0u; off + 8u <= maxLen; off += 4u)
         {
             uint64_t v = 0u;
@@ -2880,13 +2538,6 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
             std::printf("[tex0pkt] guest=0x%08x (tadr+0x%x) prev64=%016llx next64=%016llx\n",
                         gaddr, off, static_cast<unsigned long long>(prev),
                         static_cast<unsigned long long>(next));
-            if (foundGuest == 0u)
-                foundGuest = gaddr;
-        }
-        if (foundGuest != 0u)
-        {
-            g_ps2SlotWatchBase = (foundGuest > 0x40u) ? (foundGuest - 0x40u) : foundGuest;
-            std::printf("[tex0pkt] armed slotwatch base=0x%08x\n", g_ps2SlotWatchBase);
         }
         std::fflush(stdout);
     };

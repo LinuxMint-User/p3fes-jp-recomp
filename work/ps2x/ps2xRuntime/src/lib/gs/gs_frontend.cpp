@@ -1356,25 +1356,6 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         t.csm = static_cast<uint8_t>((value >> 55) & 0x1);
         t.csa = static_cast<uint8_t>((value >> 56) & 0x1F);
         t.cld = static_cast<uint8_t>((value >> 61) & 0x7);
-        // [PROBE] PS2X_GS_TEX0LOG=1：打印 0x2B00~0x3B00 的 TEX0 写入（含 0x2BC0 整屏层与
-        // 0x3780 图集区），用于确认游戏实际写的 tbw/tw/th 与所属 context（C-216）。
-        {
-            static const bool s_tex0Log = []
-            {
-                const char *v = std::getenv("PS2X_GS_TEX0LOG");
-                return v != nullptr && v[0] == '1';
-            }();
-            if (s_tex0Log && t.tbp0 >= 0x2B00u && t.tbp0 <= 0x3B00u)
-            {
-                std::printf("[tex0] t=%llu ctx=%d raw=%016llx tbp=0x%04x tbw=%u psm=0x%02x tw=%u th=%u "
-                            "cbp=0x%04x cpsm=0x%02x csm=%u csa=%u\n",
-                            (unsigned long long)(m_privRegs ? m_privRegs->vsyncTick.load(std::memory_order_relaxed) : 0ull),
-                            ci, (unsigned long long)value, t.tbp0, (unsigned)t.tbw, (unsigned)t.psm,
-                            (unsigned)t.tw, (unsigned)t.th, t.cbp, (unsigned)t.cpsm,
-                            (unsigned)t.csm, (unsigned)t.csa);
-                std::fflush(stdout);
-            }
-        }
         // [PROBE] PS2X_GS_TEX0PROBE=1：命中目标淡入层 TEX0（T8 512×512，tbp 0x2B00..0x3B00）时通知 runtime。
         {
             static const bool s_tex0Probe = []
@@ -1514,37 +1495,6 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         m_bitbltbuf.dbp = static_cast<uint32_t>((value >> 32) & 0x3FFF);
         m_bitbltbuf.dbw = static_cast<uint8_t>((value >> 48) & 0x3F);
         m_bitbltbuf.dpsm = static_cast<uint8_t>((value >> 56) & 0x3F);
-        // [PROBE] TODO(remove) PS2X_GS_BTBLG=1：打印 raw 与两种解码，前 24 条；
-        // PS2X_GS_BTBLG_DBP=0x31c0：只打印解码 dbp 等于该值的那条（用于精确抓目标上传的 raw）。
-        {
-            static const bool s_btbLog = []
-            {
-                const char *v = std::getenv("PS2X_GS_BTBLG");
-                return v != nullptr && v[0] == '1';
-            }();
-            static const uint32_t s_btbDbp = []
-            {
-                const char *v = std::getenv("PS2X_GS_BTBLG_DBP");
-                return (v != nullptr && v[0] != '\0') ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0xFFFFFFFFu;
-            }();
-            static int s_btbCount = 0;
-            const uint32_t curDbp = static_cast<uint32_t>((value >> 32) & 0x3FFF);
-            const bool wanted = (s_btbDbp == 0xFFFFFFFFu) ? (s_btbCount < 24) : (curDbp == s_btbDbp);
-            if (s_btbLog && wanted)
-            {
-                ++s_btbCount;
-                std::printf("[btb] n=%d raw=%016llx cur(dbp=0x%04x sbw=%u spsm=0x%02x dbw=%u dpsm=0x%02x) "
-                            "spec(dbp=0x%04x sbw=%u spsm=0x%02x dbw=%u dpsm=0x%02x)\n",
-                            s_btbCount - 1, (unsigned long long)value,
-                            (unsigned)((value >> 32) & 0x3FFF),
-                            (unsigned)((value >> 16) & 0x3F), (unsigned)((value >> 24) & 0x3F),
-                            (unsigned)((value >> 48) & 0x3F), (unsigned)((value >> 56) & 0x3F),
-                            (unsigned)((value >> 32) & 0x3FFF),
-                            (unsigned)((value >> 14) & 0x3F), (unsigned)((value >> 20) & 0x3F),
-                            (unsigned)((value >> 46) & 0x3F), (unsigned)((value >> 52) & 0x3F));
-                std::fflush(stdout);
-            }
-        }
         break;
     }
     case GS_REG_TRXPOS:

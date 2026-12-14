@@ -158,13 +158,6 @@ namespace
         return index;
     }
 
-    // [PROBE] 抓取 3 帧的完整图层清单（第 0..330 个图元），用于离线定位乱画层。
-    int &GsLayerCaptureFrames()
-    {
-        static int frames = 0;
-        return frames;
-    }
-
     // [EXPERIMENT] 定点抓取若干 vsync 的完整绘制列表（默认抓 5 个 tick）。
     bool shouldDumpDrawTick(uint64_t tick)
     {
@@ -1513,40 +1506,6 @@ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
             const uint64_t layer = primIndex >> 1;
             if (layer >= s_skipLayers.first && layer < s_skipLayers.second)
                 return;
-        }
-        if (GsLayerCaptureFrames() > 0 && primIndex < 330u)
-        {
-            const auto &ctx = batch.state.context;
-            float minX = 1.0e9f, minY = 1.0e9f, maxX = -1.0e9f, maxY = -1.0e9f;
-            for (uint8_t i = 0u; i < batch.vertexCount; ++i)
-            {
-                minX = std::min(minX, batch.vertices[i].x);
-                minY = std::min(minY, batch.vertices[i].y);
-                maxX = std::max(maxX, batch.vertices[i].x);
-                maxY = std::max(maxY, batch.vertices[i].y);
-            }
-            const GSVertex &v0 = batch.vertices[0];
-            std::printf("[lay] i=%llu prim=%d v=%u pos=(%.0f,%.0f)-(%.0f,%.0f) tbp=0x%04x psm=0x%02x "
-                        "tw=%u th=%u tbw=%u fst=%u tme=%d s=%.4f t=%.4f u=%u vv=%u q=%.3f fbp=%u"
-                        " st0=(%.4f,%.4f,%.3f) st1=(%.4f,%.4f,%.3f) st2=(%.4f,%.4f,%.3f)"
-                        " scissor=(%d,%d)-(%d,%d) ofx=%d ofy=%d xyoff=(%d,%d)\n",
-                        (unsigned long long)primIndex, (int)batch.state.prim.type,
-                        (unsigned)batch.vertexCount, minX, minY, maxX, maxY,
-                        ctx.tex0.tbp0, ctx.tex0.psm, ctx.tex0.tw, ctx.tex0.th, ctx.tex0.tbw,
-                        batch.state.prim.fst ? 1u : 0u, batch.state.prim.tme ? 1 : 0,
-                        v0.s, v0.t, (unsigned)v0.u, (unsigned)v0.v, v0.q, ctx.frame.fbp,
-                        v0.s, v0.t, v0.q,
-                        (batch.vertexCount > 1u) ? batch.vertices[1].s : 0.0f,
-                        (batch.vertexCount > 1u) ? batch.vertices[1].t : 0.0f,
-                        (batch.vertexCount > 1u) ? batch.vertices[1].q : 0.0f,
-                        (batch.vertexCount > 2u) ? batch.vertices[2].s : 0.0f,
-                        (batch.vertexCount > 2u) ? batch.vertices[2].t : 0.0f,
-                        (batch.vertexCount > 2u) ? batch.vertices[2].q : 0.0f,
-                        static_cast<int>(ctx.scissor.x0), static_cast<int>(ctx.scissor.y0),
-                        static_cast<int>(ctx.scissor.x1), static_cast<int>(ctx.scissor.y1),
-                        static_cast<int>(ctx.xyoffset.ofx), static_cast<int>(ctx.xyoffset.ofy),
-                        static_cast<int>(ctx.xyoffset.ofx >> 4), static_cast<int>(ctx.xyoffset.ofy >> 4));
-            std::fflush(stdout);
         }
         if (s_skipIds.second > s_skipIds.first && primIndex >= s_skipIds.first && primIndex < s_skipIds.second)
             return;
@@ -4026,42 +3985,6 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
         }
     }
 
-    // [PROBE] TODO(remove) C-226：把落到 0x2BC000 的 CT32 256×256 上传原文导出 PNG，供人眼确认这块
-    // VRAM 里被写进的到底是什么图（标题层究竟是 T8 还是 CT32）。只读，PS2X_GS_DUMPCT32=1 门控。
-    {
-        static const bool s_dumpCt32 = []
-        {
-            const char *v = std::getenv("PS2X_GS_DUMPCT32");
-            return v != nullptr && v[0] == '1';
-        }();
-        static const uint64_t s_dumpCt32From = []
-        {
-            const char *v = std::getenv("PS2X_GS_DUMPCT32_F");
-            return (v != nullptr) ? static_cast<uint64_t>(std::strtoull(v, nullptr, 0)) : 0ull;
-        }();
-        static const uint32_t s_dumpCt32Dbp = []
-        {
-            const char *v = std::getenv("PS2X_GS_DUMPCT32_DBP");
-            return (v != nullptr && v[0] != '\0') ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0x2bc0u;
-        }();
-        static uint32_t s_dumpCount = 0u;
-        if (s_dumpCt32 && s_dumpCount < 4u && sizeBytes >= 262144u &&
-            GsPresentCount() >= s_dumpCt32From &&
-            m_transfer.bitbltbuf.dpsm == GS_PSM_CT32 &&
-            (static_cast<uint32_t>(m_transfer.bitbltbuf.dbp) << 8u) == (s_dumpCt32Dbp << 8u))
-        {
-            Image image{};
-            image.data = const_cast<unsigned char *>(data);
-            image.width = 256;
-            image.height = 256;
-            image.mipmaps = 1;
-            image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
-            const std::string path = "/tmp/ps2x_ct32_" + std::to_string(s_dumpCount++) +
-                                     "_f" + std::to_string(GsPresentCount()) + ".png";
-            ExportImage(image, path.c_str());
-        }
-    }
-
     // [PROBE] PS2X_GS_TRXLOG=1：记录每个 image 数据包进来时的传输状态，以及是否被丢弃。
     // 用来判定"通用路径"是否因为 direction 门控把上传数据静默吞掉（原生快速路径不会）。
     if (m_transferState.direction != 0u)
@@ -4321,34 +4244,6 @@ void GSCpuBackend::PerformLocalToLocalTransfer()
     if (!m_vram)
         return;
     InvalidateDecodedTextures();
-
-    // [PROBE] TODO(remove) C-237：local→local（VRAM 内转换）的调用记录。
-    // 此前 [trxa]/[upw]/[trx] 都只在 UploadImageBytes（host→local）里，看不到这里的转换；
-    // 用来判“游戏是否用 local→local 把 CT32 源转成 T8/T4 调色板纹理”。
-    {
-        static const bool s_l2l = []
-        {
-            const char *v = std::getenv("PS2X_GS_L2L");
-            return v != nullptr && v[0] != '\0' && v[0] != '0';
-        }();
-        static uint64_t s_l2lCount = 0u;
-        if (s_l2l && s_l2lCount < 400u)
-        {
-            ++s_l2lCount;
-            std::printf("[l2l] n=%llu sbp=0x%04x sbw=%u spsm=0x%02x dbp=0x%04x dbw=%u dpsm=0x%02x "
-                        "rrw=%u rrh=%u ssax=%u ssay=%u dsax=%u dsay=%u dir=%u\n",
-                        (unsigned long long)s_l2lCount,
-                        (unsigned)m_transfer.bitbltbuf.sbp, (unsigned)m_transfer.bitbltbuf.sbw,
-                        (unsigned)m_transfer.bitbltbuf.spsm,
-                        (unsigned)m_transfer.bitbltbuf.dbp, (unsigned)m_transfer.bitbltbuf.dbw,
-                        (unsigned)m_transfer.bitbltbuf.dpsm,
-                        (unsigned)m_transfer.trxreg.rrw, (unsigned)m_transfer.trxreg.rrh,
-                        (unsigned)m_transfer.trxpos.ssax, (unsigned)m_transfer.trxpos.ssay,
-                        (unsigned)m_transfer.trxpos.dsax, (unsigned)m_transfer.trxpos.dsay,
-                        (unsigned)m_transfer.trxpos.dir);
-            std::fflush(stdout);
-        }
-    }
 
     const uint32_t rrw = m_transfer.trxreg.rrw;
     const uint32_t rrh = m_transfer.trxreg.rrh;
@@ -4727,23 +4622,6 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
             std::fflush(stdout);
             if (count > 2u * s_dumpEvery)
                 std::remove(("/tmp/ps2x_vram_" + std::to_string(count - 2u * s_dumpEvery) + ".bin").c_str());
-        }
-    }
-
-    // 60 秒后抓取连续 3 帧的图层清单（此时应已进入标题/菜单界面）。
-    {
-        static const auto s_start = std::chrono::steady_clock::now();
-        static bool s_captured = false;
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - s_start).count();
-        if (!s_captured && elapsed > 60000)
-        {
-            s_captured = true;
-            GsLayerCaptureFrames() = 3;
-        }
-        else if (GsLayerCaptureFrames() > 0)
-        {
-            --GsLayerCaptureFrames();
         }
     }
 

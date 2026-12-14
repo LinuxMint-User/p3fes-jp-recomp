@@ -2891,6 +2891,7 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         struct FsGroup
         {
             uint32_t fbp, tbp, psm, tw, th, tbw;
+            uint32_t fst;
             double area;
             uint64_t n;
             unsigned aMin, aMax;
@@ -2922,10 +2923,10 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
                     continue;
                 s_seenGroups.push_back(g);
                 std::printf("[fslayer] #%zu f=%llu fbp=%u tbp=0x%04x psm=0x%02x tw=%u th=%u tbw=%u "
-                            "area=%.0f n=%llu alpha=%u..%u uv=%.2f..%.2f,%.2f..%.2f\n",
+                            "area=%.0f n=%llu alpha=%u..%u fst=%u uv=%.3f..%.3f,%.3f..%.3f\n",
                             s_seenGroups.size() - 1u, (unsigned long long)s_frame,
                             g.fbp, g.tbp, g.psm, g.tw, g.th, g.tbw,
-                            g.area, (unsigned long long)g.n, g.aMin, g.aMax,
+                            g.area, (unsigned long long)g.n, g.aMin, g.aMax, g.fst,
                             g.uMin, g.uMax, g.vMin, g.vMax);
                 std::fflush(stdout);
             }
@@ -2949,8 +2950,10 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
             maxY = std::max(maxY, v.y);
             aMin = std::min(aMin, static_cast<unsigned>(v.a));
             aMax = std::max(aMax, static_cast<unsigned>(v.a));
-            const float u01 = primFst ? (static_cast<float>(v.u >> 4) / twf) : v.s;
-            const float v01 = primFst ? (static_cast<float>(v.v >> 4) / thf) : v.t;
+            const float u01 = primFst ? (static_cast<float>(v.u >> 4) / twf)
+                                      : (v.w != 0.0f ? v.s / v.w : v.s);
+            const float v01 = primFst ? (static_cast<float>(v.v >> 4) / thf)
+                                      : (v.w != 0.0f ? v.t / v.w : v.t);
             uMin = std::min(uMin, u01);
             uMax = std::max(uMax, u01);
             vMin = std::min(vMin, v01);
@@ -2965,11 +2968,12 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         const uint32_t tw = static_cast<uint32_t>(batch.state.textureWidth);
         const uint32_t th = static_cast<uint32_t>(batch.state.textureHeight);
         const uint32_t tbw = static_cast<uint32_t>(ctx.tex0.tbw);
+        const uint32_t fst = batch.state.prim.fst != 0u ? 1u : 0u;
         FsGroup *hit = nullptr;
         for (FsGroup &g : s_frameGroups)
         {
             if (g.fbp == fbp && g.tbp == tbp && g.psm == psm &&
-                g.tw == tw && g.th == th && g.tbw == tbw)
+                g.tw == tw && g.th == th && g.tbw == tbw && g.fst == fst)
             {
                 hit = &g;
                 break;
@@ -2984,6 +2988,7 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
             g.tw = tw;
             g.th = th;
             g.tbw = tbw;
+            g.fst = fst;
             g.aMin = 255u;
             g.aMax = 0u;
             g.uMin = 1e9f;

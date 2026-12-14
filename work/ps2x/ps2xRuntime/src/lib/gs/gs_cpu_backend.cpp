@@ -4139,9 +4139,31 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
         }
     }
 
+    // [PROBE] PS2X_GS_TRXPSM=1：只记录"目标为 8 位/4 位调色板格式"的上传（dpsm=0x13 T8 / 0x14 T4），
+    // 用来确认 8 位图到底有没有以调色板格式写进显存（C-254）。量很小，默认关。
+    {
+        static const bool s_psmProbe = []
+        {
+            const char *value = std::getenv("PS2X_GS_TRXPSM");
+            return value != nullptr && value[0] != '\0' && value[0] != '0';
+        }();
+        static uint64_t s_psmCount = 0u;
+        if (s_psmProbe && s_psmCount < 400u && (dpsm == 0x13u || dpsm == 0x14u))
+        {
+            ++s_psmCount;
+            uint64_t sig = 0u;
+            for (uint32_t i = 0u; i < 8u && i < sizeBytes; ++i)
+                sig = (sig << 8u) | data[i];
+            std::printf("[trxpsm] f=%llu dbp=0x%04x dpsm=0x%02x dbw=%u rrw=%u rrh=%u dsax=%u dsay=%u bytes=%u src0=%016llx\n",
+                        (unsigned long long)GsPresentCount(), dbp, dpsm, dbw, rrw,
+                        m_transfer.trxreg.rrh, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay,
+                        sizeBytes, (unsigned long long)sig);
+            std::fflush(stdout);
+        }
+    }
+
     const uint32_t dsax = m_transfer.trxpos.dsax;
     uint32_t offset = 0u;
-
     auto advancePixel = [&](uint32_t count)
     {
         const uint32_t totalPixels = m_transferState.totalPixels;

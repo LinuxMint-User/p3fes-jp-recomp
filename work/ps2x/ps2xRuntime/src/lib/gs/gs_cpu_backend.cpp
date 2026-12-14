@@ -4511,9 +4511,13 @@ bool GSCpuBackend::CopyFrameToHostRgba(const GSFrameReg &frame,
     return true;
 }
 
-PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
+uint64_t GSCpuBackend::PresentCount()
 {
-    // Snapshot local memory under the backend lock, then perform the expensive
+    return GsPresentCount();
+}
+
+PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
+{    // Snapshot local memory under the backend lock, then perform the expensive
     // display conversion without holding the producer-side raster lock.
     thread_local std::vector<uint8_t> snapshot;
 

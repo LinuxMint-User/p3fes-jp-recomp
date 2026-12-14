@@ -1690,7 +1690,7 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
             maxU = std::max(maxU, vertices[i].u);
             maxV = std::max(maxV, vertices[i].v);
         }
-        std::printf("[gpu:prim] tick=%llu fbp=%u fbw=%u psm=%u n=%d sprite=%d "
+        std::printf("[gpu:prim] tick=%llu f=%llu fbp=%u fbw=%u psm=%u n=%d sprite=%d "
                     "scissor=%u,%u-%u,%u ofx=%.0f ofy=%.0f "
                     "tbp=0x%04x tbw=%u tw=%u th=%u tp=0x%02x tfx=%u tcc=%u "
                     "cbp=0x%04x cpsm=%u csm=%u csa=%u tme=%d "
@@ -1700,7 +1700,8 @@ void GsGlRenderer::drawPrimitive(const GSPrimitiveBatch &batch, const GSGpuBacke
                     "v0=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
                     "v1=(%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u) "
                     "v2=(xyz=%.1f,%.1f,%.1f stq=%.4f,%.4f,%.4f rgba=%u,%u,%u,%u)\n",
-                    (unsigned long long)batch.tick, (unsigned)ctx.frame.fbp,
+                    (unsigned long long)batch.tick,
+                    (unsigned long long)GSCpuBackend::PresentCount(), (unsigned)ctx.frame.fbp,
                     (unsigned)ctx.frame.fbw, (unsigned)ctx.frame.psm,
                     vertexCount, isSprite ? 1 : 0,
                     (unsigned)ctx.scissor.x0, (unsigned)ctx.scissor.y0,

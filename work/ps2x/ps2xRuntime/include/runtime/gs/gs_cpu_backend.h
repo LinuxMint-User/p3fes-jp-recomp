@@ -26,6 +26,10 @@ public:
     void Sync(GSSyncReason reason) override;
     PresentationFrame Present(const GSPresentationRequest &request) override;
 
+    // [PROBE] TODO(remove) C-230：把进程级 present 计数暴露给 GPU 后端，便于把
+    // [gpu:prim]（tick）与 [upw]（f）放到同一时钟上逐帧对齐。
+    static uint64_t PresentCount();
+
     bool ClearFramebuffer(const GSContext &context, uint32_t rgba) override;
     uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) override;
 

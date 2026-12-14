@@ -52,8 +52,9 @@ namespace
         return value != nullptr && value[0] != '\0' && value[0] != '0';
     }
 
-    // [EXPERIMENT] PS2X_GS_TEXFORCE_CT32=<tbp>：把该 tbp 的图元强制按 CT32/tbw=4/256×256 解码上屏。
+    // [EXPERIMENT] PS2X_GS_TEXFORCE_CT32=<tbp>：把该 tbp 的 **T8 图元** 强制按 CT32/tbw=4/256×256 解码上屏。
     // 验证 C-241：同一 256KB 区域"按 CT32 256×256 写、按 T8 512×512 读"是否为 32 块拼贴的根因。
+    // C-243：同 tbp 上的 T4 1024×512（汉化组 logo 等）是合法独立图层，不过滤会把它一起改坏。
     // UV 分母仍用 TEX0 的 tw/th（512），因此整张 256×256 云图会铺满原图元（约 2× 放大，仅诊断用）。
     // TODO(re-eval)：诊断开关，默认关（未设置=不生效）；结论落盘后删除。
     uint32_t texForceCt32Tbp()
@@ -2890,25 +2891,68 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
         std::shared_ptr<const std::vector<uint8_t>> pixels;
         uint32_t texWidth = 0u;
         uint32_t texHeight = 0u;
-        // [EXPERIMENT] C-241：命中 TEXFORCE 的 tbp 时，按"上传时的真实写入布局"（CT32/tbw=4/256×256）解码。
+        // [EXPERIMENT] C-241/C-243：命中 TEXFORCE 的 tbp 且提交格式为 T8 时，
+        // 按"上传时的真实写入布局"（CT32/tbw=4/256×256）解码。
+        // T4 1024×512 等其它格式在同一 tbp 上是合法的独立图层（汉化组 logo），不能改。
         GSTex0Reg tex0 = batch.state.context.tex0;
         int texW = static_cast<int>(batch.state.textureWidth);
         int texH = static_cast<int>(batch.state.textureHeight);
         const uint32_t forceTbp = texForceCt32Tbp();
         if (forceTbp != 0xFFFFFFFFu && tex0.tbp0 == forceTbp)
         {
-            tex0.psm = GS_PSM_CT32;
-            tex0.tbw = 4u;
-            texW = 256;
-            texH = 256;
-            static int s_forceLogCount = 0;
-            if (s_forceLogCount < 6)
+            const uint8_t srcPsm = static_cast<uint8_t>(tex0.psm & 0x3Fu);
+            static uint64_t s_nT8 = 0u;
+            static uint64_t s_nT4 = 0u;
+            static uint64_t s_nOther = 0u;
+            static bool s_firstT8 = false;
+            static bool s_firstT4 = false;
+            static bool s_firstOther = false;
+            if (srcPsm == GS_PSM_T8)
             {
-                ++s_forceLogCount;
-                std::printf("[texforce] tbp=0x%04x psm=0x%02x->0x00 tbw=%u->4 decode=%dx%d uvDenom=%ux%u\n",
-                            (unsigned)tex0.tbp0, (unsigned)batch.state.context.tex0.psm,
-                            (unsigned)batch.state.context.tex0.tbw, texW, texH,
-                            (unsigned)batch.state.textureWidth, (unsigned)batch.state.textureHeight);
+                if (!s_firstT8)
+                {
+                    s_firstT8 = true;
+                    std::printf("[texforce] first T8 tbp=0x%04x tbw=%u tw/th=%u/%u -> CT32 256x256\n",
+                                (unsigned)tex0.tbp0, (unsigned)tex0.tbw,
+                                (unsigned)batch.state.textureWidth, (unsigned)batch.state.textureHeight);
+                    std::fflush(stdout);
+                }
+                ++s_nT8;
+                tex0.psm = GS_PSM_CT32;
+                tex0.tbw = 4u;
+                texW = 256;
+                texH = 256;
+            }
+            else if (srcPsm == GS_PSM_T4)
+            {
+                if (!s_firstT4)
+                {
+                    s_firstT4 = true;
+                    std::printf("[texforce] first T4 tbp=0x%04x tbw=%u tw/th=%u/%u (保持原解码)\n",
+                                (unsigned)tex0.tbp0, (unsigned)tex0.tbw,
+                                (unsigned)batch.state.textureWidth, (unsigned)batch.state.textureHeight);
+                    std::fflush(stdout);
+                }
+                ++s_nT4;
+            }
+            else
+            {
+                if (!s_firstOther)
+                {
+                    s_firstOther = true;
+                    std::printf("[texforce] first other psm=0x%02x tbp=0x%04x tbw=%u tw/th=%u/%u (保持原解码)\n",
+                                (unsigned)srcPsm, (unsigned)tex0.tbp0, (unsigned)tex0.tbw,
+                                (unsigned)batch.state.textureWidth, (unsigned)batch.state.textureHeight);
+                    std::fflush(stdout);
+                }
+                ++s_nOther;
+            }
+            const uint64_t statTotal = s_nT8 + s_nT4 + s_nOther;
+            if ((statTotal % 600u) == 0u)
+            {
+                std::printf("[texforce] stat n=%llu t8=%llu t4=%llu other=%llu\n",
+                            (unsigned long long)statTotal, (unsigned long long)s_nT8,
+                            (unsigned long long)s_nT4, (unsigned long long)s_nOther);
                 std::fflush(stdout);
             }
         }

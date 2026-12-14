@@ -3986,6 +3986,31 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
     GSInternal::GsUploadBytes().fetch_add(sizeBytes, std::memory_order_relaxed);
     GSInternal::GsUploadCount().fetch_add(1u, std::memory_order_relaxed);
 
+    // [PROBE] TODO(remove) C-226：把落到 0x2BC000 的 CT32 256×256 上传原文导出 PNG，供人眼确认这块
+    // VRAM 里被写进的到底是什么图（标题层究竟是 T8 还是 CT32）。只读，PS2X_GS_DUMPCT32=1 门控。
+    {
+        static const bool s_dumpCt32 = []
+        {
+            const char *v = std::getenv("PS2X_GS_DUMPCT32");
+            return v != nullptr && v[0] == '1';
+        }();
+        static uint32_t s_dumpCount = 0u;
+        if (s_dumpCt32 && s_dumpCount < 4u && sizeBytes >= 262144u &&
+            m_transfer.bitbltbuf.dpsm == GS_PSM_CT32 &&
+            (static_cast<uint32_t>(m_transfer.bitbltbuf.dbp) << 8u) == 0x2BC000u)
+        {
+            Image image{};
+            image.data = const_cast<unsigned char *>(data);
+            image.width = 256;
+            image.height = 256;
+            image.mipmaps = 1;
+            image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+            const std::string path = "/tmp/ps2x_ct32_" + std::to_string(s_dumpCount++) +
+                                     "_f" + std::to_string(GsPresentCount()) + ".png";
+            ExportImage(image, path.c_str());
+        }
+    }
+
     // [PROBE] PS2X_GS_TRXLOG=1：记录每个 image 数据包进来时的传输状态，以及是否被丢弃。
     // 用来判定"通用路径"是否因为 direction 门控把上传数据静默吞掉（原生快速路径不会）。
     if (m_transferState.direction != 0u)

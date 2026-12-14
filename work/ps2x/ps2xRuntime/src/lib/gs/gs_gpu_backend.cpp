@@ -2950,10 +2950,9 @@ void GSGpuBackend::Submit(const GSPrimitiveBatch &batch)
             maxY = std::max(maxY, v.y);
             aMin = std::min(aMin, static_cast<unsigned>(v.a));
             aMax = std::max(aMax, static_cast<unsigned>(v.a));
-            const float u01 = primFst ? (static_cast<float>(v.u >> 4) / twf)
-                                      : (v.w != 0.0f ? v.s / v.w : v.s);
-            const float v01 = primFst ? (static_cast<float>(v.v >> 4) / thf)
-                                      : (v.w != 0.0f ? v.t / v.w : v.t);
+            const float q = (std::fabs(v.q) > 1.0e-8f) ? std::fabs(v.q) : 1.0f;
+            const float u01 = primFst ? (static_cast<float>(v.u >> 4) / twf) : (v.s / q);
+            const float v01 = primFst ? (static_cast<float>(v.v >> 4) / thf) : (v.t / q);
             uMin = std::min(uMin, u01);
             uMax = std::max(uMax, u01);
             vMin = std::min(vMin, v01);

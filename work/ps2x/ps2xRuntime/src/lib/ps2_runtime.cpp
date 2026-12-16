@@ -1530,19 +1530,20 @@ struct Ps2xCallRingEnt
     uint32_t source;
     uint32_t kind;
 };
-Ps2xCallRingEnt g_ps2xCallRing[64];
+constexpr uint32_t kPs2xGuestCallRingSize = 4096u;
+Ps2xCallRingEnt g_ps2xCallRing[kPs2xGuestCallRingSize];
 std::atomic<uint32_t> g_ps2xCallRingIdx{0u};
 }
 
 extern "C" void ps2x_dump_guest_call_ring()
 {
     const uint32_t idx = g_ps2xCallRingIdx.load(std::memory_order_relaxed);
-    const uint32_t count = idx < 64u ? idx : 64u;
+    const uint32_t count = idx < kPs2xGuestCallRingSize ? idx : kPs2xGuestCallRingSize;
     const uint32_t start = idx - count;
     std::printf("[callring] recent=%u\n", count);
     for (uint32_t i = 0u; i < count; ++i)
     {
-        const Ps2xCallRingEnt &e = g_ps2xCallRing[(start + i) & 63u];
+        const Ps2xCallRingEnt &e = g_ps2xCallRing[(start + i) & (kPs2xGuestCallRingSize - 1u)];
         if (e.target != 0u)
         {
             std::printf("[callring] target=0x%08x src=0x%08x kind=%u\n", e.target, e.source, e.kind);
@@ -1560,7 +1561,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                      const char *debugName)
 {
     ctx->pc = targetPc;
-    // [PROBE] PS2X_GS_UPWATCH 非空时维护最近 64 次 guest 调用目标环，供 [upw] 捕获上传时打印调用链（C-290）。
+    // [PROBE] PS2X_GS_UPWATCH 非空时维护最近 4096 次 guest 调用目标环，供 [upw] 捕获上传时打印调用链（C-290；C-296 由 64 扩至 4096）。
     static const bool s_callRing = []()
     {
         const char *v = std::getenv("PS2X_GS_UPWATCH");
@@ -1569,7 +1570,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     if (s_callRing)
     {
         const uint32_t idx = g_ps2xCallRingIdx.fetch_add(1u, std::memory_order_relaxed);
-        g_ps2xCallRing[idx & 63u] = Ps2xCallRingEnt{targetPc, sourcePc, static_cast<uint32_t>(kind)};
+        g_ps2xCallRing[idx & (kPs2xGuestCallRingSize - 1u)] = Ps2xCallRingEnt{targetPc, sourcePc, static_cast<uint32_t>(kind)};
     }
     // [PROBE] PS2X_GS_TEX0PROBE=1：记录淡入层贴图路径上的调用边（源 pc → 目标 pc 与实参），用于定位
     //   sub_004F0ED0(a0,a1,a2,a3) 的 node+4（VRAM 字节地址/4）来源以及 0x4D7780/0x4F1B20/0x4F1C10 的调用者。

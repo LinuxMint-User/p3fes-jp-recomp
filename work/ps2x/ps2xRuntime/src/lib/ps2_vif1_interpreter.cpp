@@ -1,6 +1,7 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_probe_stats.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -436,6 +437,31 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
         guestBase = static_cast<uint32_t>(data - m_rdram);
     else if (data >= m_scratchpad && data < m_scratchpad + PS2_SCRATCHPAD_SIZE)
         guestBase = PS2_SCRATCHPAD_BASE + static_cast<uint32_t>(data - m_scratchpad);
+
+    // [PROBE] PS2X_GS_UPSRC_PROBE=1：C-297 标题淡入 cloud 上传源判定。扫描 VIF1 数据是否含
+    //   上传首 8 字节 66 5d 4c 4a 62 56 4a 49；命中打印来源与 guest 物理基址。
+    // TODO(remove): C-297 一次性探针，判定后删除。
+    static const bool s_upSrcProbe = []()
+    {
+        const char *v = std::getenv("PS2X_GS_UPSRC_PROBE");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_upSrcProbe && sizeBytes >= 8u)
+    {
+        static const uint8_t marker[8] = {0x66u, 0x5du, 0x4cu, 0x4au, 0x62u, 0x56u, 0x4au, 0x49u};
+        const uint8_t *hit = std::search(data, data + sizeBytes, marker, marker + 8u);
+        if (hit != data + sizeBytes)
+        {
+            static std::atomic<uint32_t> s_count{0u};
+            const uint32_t n = s_count.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u)
+            {
+                std::printf("[upsrc] path=vif1 base=0x%08x size=%u off=%u n=%u\n",
+                            guestBase, sizeBytes, static_cast<unsigned>(hit - data), n);
+                std::fflush(stdout);
+            }
+        }
+    }
 
     uint32_t pos = 0;
 

@@ -1186,6 +1186,32 @@ void VU1Interpreter::finishXgkick()
         ++kickDumpSeq;
     }
 
+    // [PROBE] PS2X_GS_UPSRC_PROBE=1：C-297 检查 VU1 XGKICK 包是否含 cloud 上传首 8 字节。
+    // TODO(remove): C-297 一次性探针，判定后删除。
+    static const bool s_upSrcProbe = []()
+    {
+        const char *v = std::getenv("PS2X_GS_UPSRC_PROBE");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_upSrcProbe && m_xgkick.totalBytes >= 8u)
+    {
+        static const uint8_t marker[8] = {0x66u, 0x5du, 0x4cu, 0x4au, 0x62u, 0x56u, 0x4au, 0x49u};
+        const uint8_t *begin = m_xgkick.packet.data();
+        const uint8_t *end = begin + m_xgkick.totalBytes;
+        const uint8_t *hit = std::search(begin, end, marker, marker + 8u);
+        if (hit != end)
+        {
+            static std::atomic<uint32_t> s_count{0u};
+            const uint32_t n = s_count.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u)
+            {
+                std::printf("[upsrc] path=vu1 size=%u off=%u srcAddr=0x%x n=%u\n",
+                            m_xgkick.totalBytes, static_cast<unsigned>(hit - begin),
+                            m_xgkick.sourceAddress, n);
+                std::fflush(stdout);
+            }
+        }
+    }
     if (m_unit == Unit::VU1)
     {
         g_vu1Probe.xgkicks.fetch_add(1, std::memory_order_relaxed);

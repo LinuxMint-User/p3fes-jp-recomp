@@ -96,6 +96,37 @@ inline void ps2TraceGuestWrite(uint8_t *rdram,
                                        << std::dec << std::endl);
         }
     }
+    // [PROBE] C-306：把 0x2c60 的 BITBLTBUF 头值写入者抓出来（用户已同意改本头并全量重编）。
+    // TODO(remove): C-306 一次性探针，判定后删除。
+    static const bool s_valueWatchEnabled = []()
+    {
+        const char *env = std::getenv("PS2X_GS_VALWATCH");
+        return env != nullptr && env[0] == '1';
+    }();
+    if (s_valueWatchEnabled)
+    {
+        constexpr uint64_t kTargetValue = 0x00042c6000040000ull;
+        constexpr uint32_t kTargetHigh32 = 0x00042c60u;
+        const bool fullMatch = (valueLo == kTargetValue) || (valueHi == kTargetValue);
+        const bool halfMatch = (valueLo == kTargetHigh32) || ((valueLo >> 32) == kTargetHigh32) ||
+                               (valueHi == kTargetHigh32) || ((valueHi >> 32) == kTargetHigh32);
+        if (fullMatch || halfMatch)
+        {
+            static std::atomic<uint32_t> s_valueWatchHits{0u};
+            const uint32_t n = s_valueWatchHits.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 64u)
+            {
+                RUNTIME_LOG("[valwatch] " << op
+                                           << " addr=0x" << std::hex << guestAddr
+                                           << " size=" << std::dec << size
+                                           << " vlo=0x" << std::hex << valueLo
+                                           << " vhi=0x" << valueHi
+                                           << " pc=0x" << (ctx != nullptr ? static_cast<uint32_t>(ctx->pc) : 0u)
+                                           << " ra=0x" << (ctx != nullptr ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0)) : 0u)
+                                           << std::dec << std::endl);
+            }
+        }
+    }
     static uint32_t s_watchAddrs[4] = {0u, 0u, 0u, 0u};    static uint32_t s_watchCount = 0u;
     static std::atomic<uint32_t> s_watchHits{0u};
     static const bool s_watchEnabled = []()

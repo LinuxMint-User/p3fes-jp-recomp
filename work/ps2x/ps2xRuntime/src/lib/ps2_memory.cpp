@@ -2260,6 +2260,37 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
     if (!data || sizeBytes < 16)
         return;
 
+    // [PROBE] PS2X_GS_UPSRC_PROBE=1：C-298 在所有 GIF 路径汇合点（Path1/2/3）扫描 cloud 上传首 8 字节，
+    //   命中打印路径与 guest 缓冲基址；用于判定 VIF1/VU1 原始数据无命中时的实际来源。
+    // TODO(remove): C-298 一次性探针，判定后删除。
+    static const bool s_upSrcProbe = []()
+    {
+        const char *v = std::getenv("PS2X_GS_UPSRC_PROBE");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_upSrcProbe && sizeBytes >= 8u)
+    {
+        static const uint8_t marker[8] = {0x66u, 0x5du, 0x4cu, 0x4au, 0x62u, 0x56u, 0x4au, 0x49u};
+        const uint8_t *hit = std::search(data, data + sizeBytes, marker, marker + 8u);
+        if (hit != data + sizeBytes)
+        {
+            uint32_t guestBase = 0xFFFFFFFFu;
+            if (data >= m_rdram && data < m_rdram + PS2_RAM_SIZE)
+                guestBase = static_cast<uint32_t>(data - m_rdram);
+            else if (data >= m_scratchpad && data < m_scratchpad + PS2_SCRATCHPAD_SIZE)
+                guestBase = PS2_SCRATCHPAD_BASE + static_cast<uint32_t>(data - m_scratchpad);
+            static std::atomic<uint32_t> s_count{0u};
+            const uint32_t n = s_count.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 8u)
+            {
+                std::printf("[upsrc] path=%u base=0x%08x size=%u off=%u n=%u\n",
+                            static_cast<unsigned>(pathId), guestBase, sizeBytes,
+                            static_cast<unsigned>(hit - data), n);
+                std::fflush(stdout);
+            }
+        }
+    }
+
     if (pathId == GifPathId::Path3)
     {
         if (m_path3Masked)

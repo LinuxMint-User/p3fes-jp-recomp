@@ -1572,8 +1572,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         const uint32_t idx = g_ps2xCallRingIdx.fetch_add(1u, std::memory_order_relaxed);
         g_ps2xCallRing[idx & (kPs2xGuestCallRingSize - 1u)] = Ps2xCallRingEnt{targetPc, sourcePc, static_cast<uint32_t>(kind)};
     }
-    // [PROBE] C-303：T8/T4 路径专用；PS2X_GS_CALLRING_AT=<targetPc> 命中时 dump 4096 调用环（需 UPWATCH 非空）。
-    // TODO(remove): C-303 一次性探针，判定后删除。
+    // [PROBE] C-303/C-308：PS2X_GS_CALLRING_AT=<targetPc> 命中时 dump 4096 调用环（需 UPWATCH 非空；上限 C-308 由 4 提到 8）。
+    // TODO(remove): C-303/C-308 一次性探针，判定后删除。
     static const uint32_t s_callRingAt = []()
     {
         const char *v = std::getenv("PS2X_GS_CALLRING_AT");
@@ -1582,7 +1582,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     if (s_callRing && s_callRingAt != 0u && targetPc == s_callRingAt)
     {
         static std::atomic<uint32_t> s_callRingAtHits{0u};
-        if (s_callRingAtHits.fetch_add(1u, std::memory_order_relaxed) < 4u)
+        if (s_callRingAtHits.fetch_add(1u, std::memory_order_relaxed) < 8u)
         {
             std::printf("[callringat] target=0x%08x src=0x%08x kind=%u\n", targetPc, sourcePc, static_cast<uint32_t>(kind));
             std::fflush(stdout);

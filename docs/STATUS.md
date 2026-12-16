@@ -1,6 +1,6 @@
 # 当前状态
 
-> 最后更新：2026-12-16 22:11 CST（改本页前用 `date` 核对）。
+> 最后更新：2026-12-16 22:17 CST（改本页前用 `date` 核对）。
 > 现行结论以 `docs/DECISIONS.md` 的 `active` 行为准；本页只做索引，不写历史。
 > 记录方式见 `docs/RECORDING.md`。
 
@@ -44,7 +44,7 @@
 
 ## 下一步
 
-1. 当前主线（C-274/C-277/C-278/C-280/C-281/C-282/C-283/C-284/C-285/C-286/C-287/C-288/C-289/C-290/C-291/C-294/C-295/C-296/C-297/C-298/C-299/C-300/C-301/C-302/C-303/C-304/C-305/C-306/C-307/C-308/C-309/C-310/C-311/C-312/C-313/C-314/C-315/C-316/C-317 标题淡入拼贴上传侧归因）：覆盖已由 C-277 确认；C-291 `[callring]` 抓到 cloud `dbp=0x2c60` 上传时调用链末尾为 `0x4D5650→0x504798→0x50DFA0→0x5046F0→0x4D4F40`，`0x4D4F40` 是 VIF1/DMA kick（写 `0x5000($a0)`、`0x1000A030`），说明上传包由这条渲染/上传链生成；C-292 静态确认这条链 6 个函数只是通用 VIF/DMA 打包/缓存维护/kick，不含 0x50 BITBLTBUF 或 `0x2c60` 构造；C-294 更正 C-293：构造点仍是 `0x4F0130`/`0x4F0360`（DBP 分别取 a2/a3 低 14 位），上游 `0x4F0ED0`/`0x4F2370`→`0x4F05F0`；`0x4F0360` 有 3 处调用（非 1 处），`0x4F0978` 的 `a2` 来源不是该点直接读 `[fp+8]`。C-295（20:00）确认 `[upw] f=830 dbp=0x2c60` 与 `[bltpack]`=0（UPWATCH 正对照）⇒ 已排除 `0x4F0130`/`0x4F0360` 构造路径；C-317（22:11）8 次描述符是 W/H=32×32；a1 步进由 desc+0x64 的 size（0x800）决定，`0x4F0ED0` 写 command record 时对齐 0x800；0x2c60 槽 size=0x800。C-268 的“8KB 钳位”仍证据不足（C-269～C-273）。
+1. 当前主线（C-274/C-277/C-278/C-280/C-281/C-282/C-283/C-284/C-285/C-286/C-287/C-288/C-289/C-290/C-291/C-294/C-295/C-296/C-297/C-298/C-299/C-300/C-301/C-302/C-303/C-304/C-305/C-306/C-307/C-308/C-309/C-310/C-311/C-312/C-313/C-314/C-315/C-316/C-317/C-318 标题淡入拼贴上传侧归因）：覆盖已由 C-277 确认；C-291 `[callring]` 抓到 cloud `dbp=0x2c60` 上传时调用链末尾为 `0x4D5650→0x504798→0x50DFA0→0x5046F0→0x4D4F40`，`0x4D4F40` 是 VIF1/DMA kick（写 `0x5000($a0)`、`0x1000A030`），说明上传包由这条渲染/上传链生成；C-292 静态确认这条链 6 个函数只是通用 VIF/DMA 打包/缓存维护/kick，不含 0x50 BITBLTBUF 或 `0x2c60` 构造；C-294 更正 C-293：构造点仍是 `0x4F0130`/`0x4F0360`（DBP 分别取 a2/a3 低 14 位），上游 `0x4F0ED0`/`0x4F2370`→`0x4F05F0`；`0x4F0360` 有 3 处调用（非 1 处），`0x4F0978` 的 `a2` 来源不是该点直接读 `[fp+8]`。C-295（20:00）确认 `[upw] f=830 dbp=0x2c60` 与 `[bltpack]`=0（UPWATCH 正对照）⇒ 已排除 `0x4F0130`/`0x4F0360` 构造路径；C-318（22:17）`PS2X_WATCH` 地址监视 desc+0x64（`0xC3C7EC`/`0xC3BB8C`）抓 size（0x800/0x2800）写入者；无代码改动，待跑机。C-268 的“8KB 钳位”仍证据不足（C-269～C-273）。
 2. 碰撞线（C-213）：再跑一轮，看 `reg870 … d8/uDC/u1E8/u3F4`、`regFC0 … uDC14/m3F4`、`q=…/0x31D5B0`：`uDC14=0` → 条目源为空（碰撞数据未绑定）；`u1E8` 与 `regFC0 mgr` 不同 → 两套 manager；`0x31D5B0` 有计数 → `0x3F4` 创建路径在跑。
 3. 备查（C-206）：移动用的 `[[0x7D0050]+4]+0x10` 矩阵不随相机旋转更新，但该角度 `f21` 在 `0x1E0F90` 被丢弃，不是方向固定的原因；碰撞修好后再评估。
 4. 已暂停：首句语音循环（C-166～C-189，C-190 记录暂停点）。恢复时先跑 `[evtctx]` 判“表 `[0x95D624]` 未装载”还是“键不匹配”。
@@ -62,7 +62,7 @@
 ⑰C-266（仿真复核）：C-260 的“CT32 写↔T8 读不等价”作废（`/tmp/swizcheck.py` 表索引错）；按 `ps2_gs_memory.h` 的 `AddressCT32`/`AddressP8` 仿真，上传原文 CT32 256×256 写入后按 T8 512×512 读出恰为清晰 512×512 云图（套绿白 CLUT 即绿色云层）。故该组合合法，拼贴只能来自“当帧采样页没有云图数据”（已由 C-267/C-268 查明）。 ⑱C-267/C-268（R183/R184，运行证据）：上传 dbp 与下一帧淡入 tbp 逐帧一致、CT32 布局逐字节正确（页23..31 与上传仿真 8192/8192×9 相同）；但同 present 内 guest 随后上传的小纹理/CLUT（dbp 0x2c00/0x2c80/0x2ca0/0x2d40/0x2d60/0x2d80/0x2e80/0x2ea0/0x2f20…）落在 cloud 的 256KB 区间并覆盖页0..22，造成淡入层拼贴。地址序列显示 bump 分配器 cloud 基址 0x2c60→下一分配 0x2c80 只 +0x20 块(8KB/1页)，即 guest 把 512×512 T8 纹理只按 1 页计入（实际 0x400 块）。R188–R196（C-269～C-273）：TEX0 的 tbp 实际由精灵提交路径 `sub_004F1B20/0x4F1C10` 写为 `((node+4)>>6)&0x3FFF`，node 来自命令记录数组 `[0x780CD4]=0x9B1300`（`sub_004F0ED0` 写入、`0x4F21D0` 清理），该数组不是 VRAM 分配器；其中 cloud 范围 0x10800 字≈264KB 记账连续无重叠，但不能证实/推翻 C-268 的“8KB 钳位”。`UPWATCH=0x2c6000` 已实测确认 f=834 云图上传后同帧小上传覆盖页 0..22（C-277）；层 1 静态已查到上传包 DBP 由 `sp+0x1C0` 经 swizzle 表从运行偏移 `t4` 算出（C-278）；运行期 `UPDESC_PROBE` 证实描述符只有 `w/h/bpp`、无基址字段，380 次调用全来自 `src=0x4CED78`（C-280）；C-290 确认 `sub_004CECE0` 只调 `0x4C4900/0x4DBF40/0x4C70A0`，描述符注册路径不生成 fade `dbp=0x2c60`；C-291 已跑：`[callring]` 抓到 cloud 上传经 VIF/DMA kick；C-295 两开关重跑确认 `[upw] f=830 dbp=0x2c60` 时 `[bltpack]`=0 ⇒ `0x4F0130`/`0x4F0360` 构造路径排除。2026-12-14 探针清理（C-275/C-276）：已删除已结束调查的探针与无门控日志，`run.env` 诊断开关全关；保留 `UPLOG/UPWATCH/FSLAYER/TEX0PROBE`（默认关）与暂停中的 `EVT_PROBE`（默认关）；`TEX0PROBE` 已去掉固定 slotwatch `0x9B1300`。
 6. 已验证（C-153）：`0x5016C0` 已入表，OP 播完能进标题，不再 `missing-target 0x5016c0`。
 7. 回归：`PS2X_MOVIE_QALIGN=0` 复验，若闸门自然打开则删除托底补丁（`MPEG.cpp:2646-2671`、`:7942-7958`）。
-8. 开关现状：`RUN_SECONDS=1800`、`PS2X_GS_BACKEND=gl`、`PS2X_MOVIE_CLOCK_EXP=1`、`PS2X_MOVIE_QALIGN=1`、`PS2X_IPUCAP=0`、`PS2X_IPUDMA=1`、`PS2X_STOP_ON_MISSING=1`、`PS2X_CD_SYNC_PATCH=0`、`PS2X_GS_XFERLOG=0`；全部诊断探针默认关（`UPLOG/UPWATCH/FSLAYER/TEX0PROBE/EVT_PROBE`，C-276 新增的 `THREAD/SCHED/MOVIE_RING/SEM/PAD/GS_SPIKE_PROBE`，以及 C-294 新增的 `BLTPACK`，签名见 `docs/PROBES.md`）；C-317 后探针保持复位；下一步查谁写描述符 +0x64（暂无需运行）；已删除 `VU0/MOVE/HIT` 等探针（C-275）；`PS2X_PAD_PROBE` 现仅控制 `[pad:call]/[pad:raw]/[pad:key]`（默认关）。手柄映射默认开启，`PS2X_PAD_MAP=0` 可关。
+8. 开关现状：`RUN_SECONDS=1800`、`PS2X_GS_BACKEND=gl`、`PS2X_MOVIE_CLOCK_EXP=1`、`PS2X_MOVIE_QALIGN=1`、`PS2X_IPUCAP=0`、`PS2X_IPUDMA=1`、`PS2X_STOP_ON_MISSING=1`、`PS2X_CD_SYNC_PATCH=0`、`PS2X_GS_XFERLOG=0`；全部诊断探针默认关（`UPLOG/UPWATCH/FSLAYER/TEX0PROBE/EVT_PROBE`，C-276 新增的 `THREAD/SCHED/MOVIE_RING/SEM/PAD/GS_SPIKE_PROBE`，以及 C-294 新增的 `BLTPACK`，签名见 `docs/PROBES.md`）；本轮到 C-318 验证时 `run.env` 设 `PS2X_WATCH=0x00c3c7ec,0x80c3c7ec,0x00c3bb8c,0x80c3bb8c`，无需重编直接跑，跑完复位；已删除 `VU0/MOVE/HIT` 等探针（C-275）；`PS2X_PAD_PROBE` 现仅控制 `[pad:call]/[pad:raw]/[pad:key]`（默认关）。手柄映射默认开启，`PS2X_PAD_MAP=0` 可关。
 
 ## 冷启动验收（待做）
 

@@ -41,7 +41,7 @@
 | `PS2X_GS_FBHASH` / `PS2X_GS_PAGEHASH` | 帧缓冲/页面哈希日志 | `gs/gs_gpu_backend.cpp` |
 | `PS2X_GS_VRAMDUMP_EVERY` / `PS2X_GS_VRAM_DUMP` / `PS2X_GS_FRAME_DUMP` | 4MB VRAM / 帧缓冲 dump | `gs/gs_cpu_backend.cpp` |
 | `PS2X_GS_GPU_PIXTRACE` / `PS2X_GS_GPU_DUMP_*` | 像素追踪 / GPU 帧导出（`_FROM` `_INTERVAL` `_LIMIT` `_TO`） | `gs/gs_gpu_backend.cpp` |
-| `PS2X_WATCH` | `[watch]` / `[slotwatch]` 内存地址写入监视（逗号分隔地址，空=关） | `ps2_runtime.cpp`；注意刷屏 |
+| `PS2X_WATCH` | `[watch]` / `[slotwatch]` 内存地址写入监视（逗号分隔地址，空=关） | `ps2_runtime.h` `ps2TraceGuestWrite`；注意刷屏 |
 | `PS2X_SIF_PROBE` | `[sif-chain]` `[sif-dma]` `[sif-desc]` SIF 通道传输日志 | `Kernel/Stubs/SIF.cpp` |
 | `PS2X_MOVIE_*_PROBE`（如 `PS2X_MOVIE_PUB_PROBE`、`PS2X_MOVIE_OUTCB_WATCH`） | 影片发布/输出回调诊断 | `Kernel/Stubs/MPEG.cpp` |
 | `PS2X_IPUCAP` / `PS2X_IPUWATCH` | IPU DMA 提交记录 / 地址监视 | `ps2_memory.cpp` |

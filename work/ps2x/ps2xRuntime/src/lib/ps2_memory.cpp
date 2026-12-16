@@ -1602,6 +1602,12 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 
                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                     {
+                        static const bool s_upSrcProbe = []()
+                        {
+                            const char *v = std::getenv("PS2X_GS_UPSRC_PROBE");
+                            return v != nullptr && v[0] == '1';
+                        }();
+                        static const uint8_t kCloudMarker[8] = {0x66u, 0x5du, 0x4cu, 0x4au, 0x62u, 0x56u, 0x4au, 0x49u};
                         const uint64_t bytes64 = static_cast<uint64_t>(qwCount) * 16ull;
                         uint32_t bytes = (bytes64 > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(bytes64);
                         const bool scratch = isScratchpad(srcAddr);
@@ -1629,6 +1635,26 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                                 chunk = maxSz2 - src;
                             if (chunk == 0)
                                 break;
+                            // [PROBE] PS2X_GS_UPSRC_PROBE=1：C-299 在链组装时定位 cloud 首 8 字节的 guest 源地址。
+                            // TODO(remove): C-299 一次性探针，判定后删除。
+                            if (s_upSrcProbe && chunk >= 8u)
+                            {
+                                const uint8_t *chunkStart = base2 + src;
+                                const uint8_t *hit = std::search(chunkStart, chunkStart + chunk, kCloudMarker, kCloudMarker + 8u);
+                                if (hit != chunkStart + chunk)
+                                {
+                                    static std::atomic<uint32_t> s_chainCount{0u};
+                                    const uint32_t n = s_chainCount.fetch_add(1u, std::memory_order_relaxed);
+                                    if (n < 8u)
+                                    {
+                                        const uint32_t phys = src + static_cast<uint32_t>(hit - chunkStart);
+                                        const uint32_t guest = scratch ? (PS2_SCRATCHPAD_BASE + phys) : phys;
+                                        std::printf("[upsrc] path3chain channel=0x%08x guest=0x%08x srcAddr=0x%08x size=%u off=%u n=%u\n",
+                                                    channelBase, guest, srcAddr, chunk, static_cast<unsigned>(hit - chunkStart), n);
+                                        std::fflush(stdout);
+                                    }
+                                }
+                            }
                             chainBuf.insert(chainBuf.end(), base2 + src, base2 + src + chunk);
                             bytes -= chunk;
                             src += chunk;
@@ -2279,6 +2305,15 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
                 guestBase = static_cast<uint32_t>(data - m_rdram);
             else if (data >= m_scratchpad && data < m_scratchpad + PS2_SCRATCHPAD_SIZE)
                 guestBase = PS2_SCRATCHPAD_BASE + static_cast<uint32_t>(data - m_scratchpad);
+            static std::atomic<bool> s_chainDumped{false};
+            if (!s_chainDumped.exchange(true, std::memory_order_relaxed))
+            {
+                if (FILE *fp = std::fopen("/tmp/ps2x_upsrc_chain.bin", "wb"))
+                {
+                    std::fwrite(data, 1u, sizeBytes, fp);
+                    std::fclose(fp);
+                }
+            }
             static std::atomic<uint32_t> s_count{0u};
             const uint32_t n = s_count.fetch_add(1u, std::memory_order_relaxed);
             if (n < 8u)

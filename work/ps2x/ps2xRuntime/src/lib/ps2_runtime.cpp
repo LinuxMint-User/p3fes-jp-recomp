@@ -1572,7 +1572,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         const uint32_t idx = g_ps2xCallRingIdx.fetch_add(1u, std::memory_order_relaxed);
         g_ps2xCallRing[idx & (kPs2xGuestCallRingSize - 1u)] = Ps2xCallRingEnt{targetPc, sourcePc, static_cast<uint32_t>(kind)};
     }
-    // [PROBE] C-303/C-308/C-315：PS2X_GS_CALLRING_AT=<targetPc> 命中时 dump 4096 调用环（需 UPWATCH 非空；上限 8）；
+    // [PROBE] C-303/C-308/C-315/C-334：PS2X_GS_CALLRING_AT=<targetPc> 命中时 dump 4096 调用环（需 UPWATCH 非空；上限 C-334 由 8 提到 32）；
     //   可选 PS2X_GS_CALLRING_DUMP=1 时另 dump target 的 a0 起 0x200 字节（C-315 抓 0x4F05F0 源记录）。
     // TODO(remove): C-303/C-308/C-315 一次性探针，判定后删除。
     static const uint32_t s_callRingAt = []()
@@ -1583,7 +1583,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     if (s_callRing && s_callRingAt != 0u && targetPc == s_callRingAt)
     {
         static std::atomic<uint32_t> s_callRingAtHits{0u};
-        if (s_callRingAtHits.fetch_add(1u, std::memory_order_relaxed) < 8u)
+        if (s_callRingAtHits.fetch_add(1u, std::memory_order_relaxed) < 32u)
         {
             const uint32_t a0 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0)) : 0u;
             const uint32_t a1 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0)) : 0u;

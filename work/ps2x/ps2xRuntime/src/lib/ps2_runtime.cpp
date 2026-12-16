@@ -1615,6 +1615,33 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             std::fflush(stdout);
         }
     }
+    // [PROBE] PS2X_GS_UPDESC_PROBE=1：追踪上传族 0x4DBF40..0x4DE070 内部调用边，
+    //   并打印 s4 描述符 +0x20..+0x23 字节，确认 func_4DA110 之后的实际格式路径（C-283）。
+    if (s_upDescProbe && sourcePc >= 0x004DBF40u && sourcePc < 0x004DE070u)
+    {
+        static std::atomic<uint32_t> s_upTraceCount{0u};
+        const uint32_t n = s_upTraceCount.fetch_add(1u, std::memory_order_relaxed);
+        if (n < 5000u)
+        {
+            const uint32_t a0 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0));
+            const uint32_t a1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0));
+            const uint32_t a2 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0));
+            const uint32_t a3 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0));
+            const uint32_t s4 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[20], 0));
+            uint32_t fmt = 0u;
+            const bool fmtOk = (s4 < 0x02000000u && 0x24u <= 0x02000000u - s4);
+            if (fmtOk)
+            {
+                std::memcpy(&fmt, rdram + s4 + 0x20u, 4u);
+            }
+            std::printf("[uptrace] n=%u f=%llu src=0x%08x target=0x%08x kind=%u a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x s4=0x%08x fmt=%02x,%02x,%02x,%02x\n",
+                        n, static_cast<unsigned long long>(GSCpuBackend::PresentCount()),
+                        sourcePc, targetPc, static_cast<unsigned>(kind), a0, a1, a2, a3, s4,
+                        fmtOk ? (fmt & 0xFFu) : 0u, fmtOk ? ((fmt >> 8) & 0xFFu) : 0u,
+                        fmtOk ? ((fmt >> 16) & 0xFFu) : 0u, fmtOk ? ((fmt >> 24) & 0xFFu) : 0u);
+            std::fflush(stdout);
+        }
+    }
     const bool isCall = (kind == GuestBranchKind::DirectCall || kind == GuestBranchKind::IndirectCall);
 
     // Every inter-function transfer is also a deterministic EE safe point.

@@ -1522,6 +1522,35 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
     }
 }
 
+namespace
+{
+struct Ps2xCallRingEnt
+{
+    uint32_t target;
+    uint32_t source;
+    uint32_t kind;
+};
+Ps2xCallRingEnt g_ps2xCallRing[64];
+std::atomic<uint32_t> g_ps2xCallRingIdx{0u};
+}
+
+extern "C" void ps2x_dump_guest_call_ring()
+{
+    const uint32_t idx = g_ps2xCallRingIdx.load(std::memory_order_relaxed);
+    const uint32_t count = idx < 64u ? idx : 64u;
+    const uint32_t start = idx - count;
+    std::printf("[callring] recent=%u\n", count);
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const Ps2xCallRingEnt &e = g_ps2xCallRing[(start + i) & 63u];
+        if (e.target != 0u)
+        {
+            std::printf("[callring] target=0x%08x src=0x%08x kind=%u\n", e.target, e.source, e.kind);
+        }
+    }
+    std::fflush(stdout);
+}
+
 bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                      R5900Context *ctx,
                                      uint32_t targetPc,
@@ -1531,6 +1560,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                      const char *debugName)
 {
     ctx->pc = targetPc;
+    // [PROBE] PS2X_GS_UPWATCH 非空时维护最近 64 次 guest 调用目标环，供 [upw] 捕获上传时打印调用链（C-290）。
+    static const bool s_callRing = []()
+    {
+        const char *v = std::getenv("PS2X_GS_UPWATCH");
+        return v != nullptr && v[0] != '\0';
+    }();
+    if (s_callRing)
+    {
+        const uint32_t idx = g_ps2xCallRingIdx.fetch_add(1u, std::memory_order_relaxed);
+        g_ps2xCallRing[idx & 63u] = Ps2xCallRingEnt{targetPc, sourcePc, static_cast<uint32_t>(kind)};
+    }
     // [PROBE] PS2X_GS_TEX0PROBE=1：记录淡入层贴图路径上的调用边（源 pc → 目标 pc 与实参），用于定位
     //   sub_004F0ED0(a0,a1,a2,a3) 的 node+4（VRAM 字节地址/4）来源以及 0x4D7780/0x4F1B20/0x4F1C10 的调用者。
     static const bool s_tex0ProbeCallLog = []()
@@ -1594,6 +1634,91 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                 std::printf("-");
             }
             std::printf("\n");
+            std::fflush(stdout);
+        }
+    }
+    // [PROBE] PS2X_GS_UPDESC_PROBE=1：格式 4 调分配回调 0x4DCE48 前打印描述符与 s3 状态，
+    //   核对 func_4DA110 后的 W/H/bpp/格式及 s3+0x30/s3+0x10 实际值（C-287）。只读。
+    if (s_upDescProbe && sourcePc == 0x004DCE48u)
+    {
+        static std::atomic<uint32_t> s_upFmtCount{0u};
+        const uint32_t n = s_upFmtCount.fetch_add(1u, std::memory_order_relaxed);
+        if (n < 3000u)
+        {
+            const uint32_t s4 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[20], 0));
+            const uint32_t s3 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[19], 0));
+            uint32_t dW = 0u, dH = 0u, dBpp = 0u, d18 = 0u, d20 = 0u;
+            uint32_t s310 = 0u, s330 = 0u, s32c = 0u;
+            const bool dOk = (s4 < 0x02000000u && 0x28u <= 0x02000000u - s4);
+            if (dOk)
+            {
+                std::memcpy(&dW, rdram + s4 + 0x0Cu, 4u);
+                std::memcpy(&dH, rdram + s4 + 0x10u, 4u);
+                std::memcpy(&dBpp, rdram + s4 + 0x14u, 4u);
+                std::memcpy(&d18, rdram + s4 + 0x18u, 4u);
+                std::memcpy(&d20, rdram + s4 + 0x20u, 4u);
+            }
+            const bool sOk = (s3 < 0x02000000u && 0x34u <= 0x02000000u - s3);
+            if (sOk)
+            {
+                std::memcpy(&s310, rdram + s3 + 0x10u, 4u);
+                std::memcpy(&s32c, rdram + s3 + 0x2Cu, 4u);
+                std::memcpy(&s330, rdram + s3 + 0x30u, 4u);
+            }
+            std::printf("[upfmt] n=%u f=%llu s4=0x%08x s3=0x%08x dW=%u dH=%u dBpp=%u d18=0x%08x d20=0x%08x s32c=0x%08x s330=0x%08x s310=0x%08x\n",
+                        n, static_cast<unsigned long long>(GSCpuBackend::PresentCount()),
+                        s4, s3, dW, dH, dBpp, d18, d20, s32c, s330, s310);
+            std::fflush(stdout);
+        }
+    }
+    // [PROBE] PS2X_GS_UPDESC_PROBE=1：记录调用者 sub_004CECE0 范围内的全部间接调用目标与 a1 描述符字段，
+    //   用于发现除 0x4DBF40（类型 4）之外的上传处理器（C-289）。只读。
+    if (s_upDescProbe && sourcePc >= 0x004CEC80u && sourcePc < 0x004CEDF0u)
+    {
+        static std::atomic<uint32_t> s_upCallCount{0u};
+        const uint32_t n = s_upCallCount.fetch_add(1u, std::memory_order_relaxed);
+        if (n < 3000u)
+        {
+            const uint32_t a0 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0));
+            const uint32_t a1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0));
+            const uint32_t a2 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0));
+            const uint32_t a3 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0));
+            uint32_t dW = 0u, dH = 0u, dBpp = 0u, d20 = 0u;
+            const bool dOk = (a1 < 0x02000000u && 0x24u <= 0x02000000u - a1);
+            if (dOk)
+            {
+                std::memcpy(&dW, rdram + a1 + 0x0Cu, 4u);
+                std::memcpy(&dH, rdram + a1 + 0x10u, 4u);
+                std::memcpy(&dBpp, rdram + a1 + 0x14u, 4u);
+                std::memcpy(&d20, rdram + a1 + 0x20u, 4u);
+            }
+            std::printf("[upcall] n=%u f=%llu src=0x%08x target=0x%08x a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x dW=%u dH=%u dBpp=%u d20=0x%08x\n",
+                        n, static_cast<unsigned long long>(GSCpuBackend::PresentCount()),
+                        sourcePc, targetPc, a0, a1, a2, a3, dW, dH, dBpp, d20);
+            std::fflush(stdout);
+        }
+    }
+    // [PROBE] PS2X_GS_UPDESC_PROBE=1：在 0x4DD3E4（BITBLTBUF 记录构造之后、sceSDC 之前）再打印 s310/s330，
+    //   确认 s3+0x10 是否在 0x4DCE48 之后被改写（C-288）。只读。
+    if (s_upDescProbe && sourcePc == 0x004DD3E4u)
+    {
+        static std::atomic<uint32_t> s_upFmt2Count{0u};
+        const uint32_t n = s_upFmt2Count.fetch_add(1u, std::memory_order_relaxed);
+        if (n < 3000u)
+        {
+            const uint32_t s4 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[20], 0));
+            const uint32_t s3 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[19], 0));
+            uint32_t s310 = 0u, s330 = 0u, s32c = 0u;
+            const bool sOk = (s3 < 0x02000000u && 0x34u <= 0x02000000u - s3);
+            if (sOk)
+            {
+                std::memcpy(&s310, rdram + s3 + 0x10u, 4u);
+                std::memcpy(&s32c, rdram + s3 + 0x2Cu, 4u);
+                std::memcpy(&s330, rdram + s3 + 0x30u, 4u);
+            }
+            std::printf("[upfmt2] n=%u f=%llu s4=0x%08x s3=0x%08x s32c=0x%08x s330=0x%08x s310=0x%08x\n",
+                        n, static_cast<unsigned long long>(GSCpuBackend::PresentCount()),
+                        s4, s3, s32c, s330, s310);
             std::fflush(stdout);
         }
     }

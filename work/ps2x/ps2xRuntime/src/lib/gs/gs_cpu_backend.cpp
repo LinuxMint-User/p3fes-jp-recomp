@@ -25,6 +25,8 @@
 
 using namespace GSInternal;
 
+extern "C" void ps2x_dump_guest_call_ring();
+
 namespace
 {
     // [PROBE] 全屏图层用到的贴图基址（由 [fsq] 探针登记），用于精准 dump 解码结果。
@@ -4080,6 +4082,17 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
                             m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, sizeBytes,
                             (unsigned long long)sig, (unsigned long long)before);
                 std::fflush(stdout);
+                if (dst == 0x2C6000u && sizeBytes == 0x40000u)
+                {
+                    static std::atomic<uint32_t> s_upwRingCount{0u};
+                    if (s_upwRingCount.fetch_add(1u, std::memory_order_relaxed) < 4u)
+                    {
+                        std::printf("[upwring] f=%llu dbp=0x%04x dst=0x%06x bytes=%u\n",
+                                    (unsigned long long)GsPresentCount(), dbp, dst, sizeBytes);
+                        std::fflush(stdout);
+                        ps2x_dump_guest_call_ring();
+                    }
+                }
             }
         }
     }

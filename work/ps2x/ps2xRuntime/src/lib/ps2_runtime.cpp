@@ -1572,8 +1572,9 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         const uint32_t idx = g_ps2xCallRingIdx.fetch_add(1u, std::memory_order_relaxed);
         g_ps2xCallRing[idx & (kPs2xGuestCallRingSize - 1u)] = Ps2xCallRingEnt{targetPc, sourcePc, static_cast<uint32_t>(kind)};
     }
-    // [PROBE] C-303/C-308：PS2X_GS_CALLRING_AT=<targetPc> 命中时 dump 4096 调用环（需 UPWATCH 非空；上限 C-308 由 4 提到 8）。
-    // TODO(remove): C-303/C-308 一次性探针，判定后删除。
+    // [PROBE] C-303/C-308/C-315：PS2X_GS_CALLRING_AT=<targetPc> 命中时 dump 4096 调用环（需 UPWATCH 非空；上限 8）；
+    //   可选 PS2X_GS_CALLRING_DUMP=1 时另 dump target 的 a0 起 0x200 字节（C-315 抓 0x4F05F0 源记录）。
+    // TODO(remove): C-303/C-308/C-315 一次性探针，判定后删除。
     static const uint32_t s_callRingAt = []()
     {
         const char *v = std::getenv("PS2X_GS_CALLRING_AT");
@@ -1584,7 +1585,27 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         static std::atomic<uint32_t> s_callRingAtHits{0u};
         if (s_callRingAtHits.fetch_add(1u, std::memory_order_relaxed) < 8u)
         {
-            std::printf("[callringat] target=0x%08x src=0x%08x kind=%u\n", targetPc, sourcePc, static_cast<uint32_t>(kind));
+            const uint32_t a0 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0)) : 0u;
+            const uint32_t a1 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0)) : 0u;
+            std::printf("[callringat] target=0x%08x src=0x%08x kind=%u a0=0x%08x a1=0x%08x\n",
+                        targetPc, sourcePc, static_cast<uint32_t>(kind), a0, a1);
+            static const bool s_callRingDump = []()
+            {
+                const char *v = std::getenv("PS2X_GS_CALLRING_DUMP");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (s_callRingDump && a0 < 0x02000000u && 0x200u <= 0x02000000u - a0)
+            {
+                for (uint32_t off = 0u; off < 0x200u; off += 16u)
+                {
+                    std::printf("[callrec] %08x:", a0 + off);
+                    for (uint32_t i = 0u; i < 16u; ++i)
+                    {
+                        std::printf(" %02x", rdram[a0 + off + i]);
+                    }
+                    std::printf("\n");
+                }
+            }
             std::fflush(stdout);
             ps2x_dump_guest_call_ring();
         }

@@ -96,20 +96,29 @@ inline void ps2TraceGuestWrite(uint8_t *rdram,
                                        << std::dec << std::endl);
         }
     }
-    // [PROBE] C-306：把 0x2c60 的 BITBLTBUF 头值写入者抓出来（用户已同意改本头并全量重编）。
-    // TODO(remove): C-306 一次性探针，判定后删除。
-    static const bool s_valueWatchEnabled = []()
+    // [PROBE] C-306/C-311：按 BITBLTBUF 头值抓写入者（用户已同意改本头并全量重编）。
+    // TODO(remove): C-306/C-311 一次性探针，判定后删除。
+    // C-311：PS2X_GS_VALWATCH 现在直接是目标 BITBLTBUF 64 位值（0/空=关；旧值 "1" 仍映射到 cloud 0x00042c6000040000）。
+    static const uint64_t s_valueWatchTarget = []()
     {
         const char *env = std::getenv("PS2X_GS_VALWATCH");
-        return env != nullptr && env[0] == '1';
+        if (env == nullptr)
+        {
+            return 0ull;
+        }
+        if (env[0] == '1' && env[1] == '\0')
+        {
+            return 0x00042c6000040000ull;
+        }
+        return static_cast<uint64_t>(std::strtoull(env, nullptr, 0));
     }();
-    if (s_valueWatchEnabled)
+    if (s_valueWatchTarget != 0ull)
     {
-        constexpr uint64_t kTargetValue = 0x00042c6000040000ull;
-        constexpr uint32_t kTargetHigh32 = 0x00042c60u;
-        const bool fullMatch = (valueLo == kTargetValue) || (valueHi == kTargetValue);
-        const bool halfMatch = (valueLo == kTargetHigh32) || ((valueLo >> 32) == kTargetHigh32) ||
-                               (valueHi == kTargetHigh32) || ((valueHi >> 32) == kTargetHigh32);
+        const uint32_t targetHigh32 = static_cast<uint32_t>(s_valueWatchTarget >> 32);
+        const bool fullMatch = (valueLo == s_valueWatchTarget) || (valueHi == s_valueWatchTarget);
+        const bool halfMatch = (targetHigh32 != 0u) &&
+                               ((valueLo == targetHigh32) || ((valueLo >> 32) == targetHigh32) ||
+                                (valueHi == targetHigh32) || ((valueHi >> 32) == targetHigh32));
         if (fullMatch || halfMatch)
         {
             static std::atomic<uint32_t> s_valueWatchHits{0u};

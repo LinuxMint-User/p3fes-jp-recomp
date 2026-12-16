@@ -99,7 +99,7 @@ inline void ps2TraceGuestWrite(uint8_t *rdram,
     // [PROBE] C-306/C-311：按 BITBLTBUF 头值抓写入者（用户已同意改本头并全量重编）。
     // TODO(remove): C-306/C-311 一次性探针，判定后删除。
     // C-311：PS2X_GS_VALWATCH 现在直接是目标 BITBLTBUF 64 位值（0/空=关；旧值 "1" 仍映射到 cloud 0x00042c6000040000）。
-    static const uint64_t s_valueWatchTarget = []()
+    static const uint64_t s_valueWatchTarget = []() -> uint64_t
     {
         const char *env = std::getenv("PS2X_GS_VALWATCH");
         if (env == nullptr)

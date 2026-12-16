@@ -1,6 +1,6 @@
 # 调试探针与日志开关签名表
 
-> 最后更新：2026-12-14 21:40 CST。
+> 最后更新：2026-12-16 19:32 CST。
 > 用途：快速查询 `work/ps2x/ps2xRuntime` 里的调试探针开关（环境变量）及其控制的日志标签。
 > 约定：`1` 开启，`0` 或空关闭（默认必须安静）；临时探针用完在代码里标 `TODO(remove)`。新增开关必须按值判断（`v[0] != '0'`），不要写 `getenv(...) != nullptr`（否则 `run.env` 里写 `=0` 也会开启）。部分旧探针仍按“是否设置”判断，关闭时请从 `run.env` 删除/注释整行，不要写 `=0`。行为补丁开关（`PS2X_MOVIE_QALIGN`、`PS2X_MOVIE_CLOCK_EXP`、`PS2X_IPUDMA`、`PS2X_STOP_ON_MISSING`、`PS2X_GS_BACKEND` 等）不属于探针，见 `tools/run.env` 注释与 `docs/DECISIONS.md`。
 
@@ -26,6 +26,7 @@
 | `PS2X_GS_UPLOG` | `[upl]` 上传上下文（仅 `size≥256KB`） | `gs/gs_cpu_backend.cpp` |
 | `PS2X_GS_UPWATCH` | `[upw]` 指定 VRAM 区块的上传监视（值=地址，空=关） | `gs/gs_cpu_backend.cpp` / `gs_frontend.cpp` |
 | `PS2X_GS_UPDESC_PROBE` | `[updesc]` 记录上传构造函数 `0x4DBF40` 入口 `f/a0..a3/ra/sp` 与 `a1` 结构前 `0x40` 字节；`[upalloc]` 记录 `src=0x4DD9E0` 或回退 `src=0x4CEDA4` 的间接调用 `target/a0..a3`；`[uptrace]` 记录 `src∈[0x4DBF40,0x4DE070)` 的调用边与 `s4+0x20` 格式字节（`[uptrace]` ≤5000 条）；`[upfmt]` 在 `src=0x4DCE48` 前打印 `s4/s3/dW/dH/dBpp/d18/d20/s32c/s330/s310`（≤3000 条）；`[upfmt2]` 在 `src=0x4DD3E4` 前打印 `s4/s3/s32c/s330/s310`（≤3000 条）；`[upcall]` 在 `src∈[0x4CEC80,0x4CEDF0)` 记录全部调用目标与 `a1` 描述符字段（≤3000 条）；`PS2X_GS_UPWATCH` 非空时在 `dispatchGuestBranch` 维护最近 64 次 guest 调用环，`gs_cpu_backend` 在 `[upw]` 命中 `dst=0x2c6000,bytes=0x40000` 时打印 `[upwring]/[callring]`（≤4 次） | `ps2_runtime.cpp` `dispatchGuestBranch`、`gs_cpu_backend.cpp`；C-278/C-281/C-282/C-283/C-287/C-288/C-289/C-290 运行期描述符/基址回调/实际路径/DBP 字段/上传处理器/调用链证据，默认关 |
+| `PS2X_GS_BLTPACK_PROBE` | `[bltpack]` GIF A+D 包构造入口 0x4F0130/0x4F0360：打印 f/src/a0..a3/t0/t1/s6/fp/[fp+8]/dbp（0x4F0130 DBP=a2&0x3FFF，0x4F0360 DBP=a3&0x3FFF，≤5000 条） | `ps2_runtime.cpp` `dispatchGuestBranch`；C-294 路径验证，默认关，TODO(remove) |
 | `PS2X_EVT_PROBE` | `[evt]` `[evtload]` `[evtread]` 等事件/对话循环探针 | `game_overrides.cpp`；C-158~C-190 暂停分支，恢复首句语音排查时再开 |
 | `PS2X_GS_XFERLOG` | `[xfer]` 每 60 场 GS 包/顶点/纹理上传吞吐 | `Kernel/EeScheduler.cpp` |
 | `PS2X_GS_TRXLOG` / `PS2X_GS_TRXALL` / `PS2X_GS_TRXPSM` / `PS2X_GS_TRXCHK` | `[trx]` / `[trxa]` / `[trxpsm]` 图传记录与规格检查 | `gs/gs_cpu_backend.cpp`、`gs/gs_frontend.cpp` |

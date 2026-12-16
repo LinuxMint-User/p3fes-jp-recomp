@@ -1597,6 +1597,42 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             std::fflush(stdout);
         }
     }
+    // [PROBE] PS2X_GS_BLTPACK_PROBE=1：在 GIF A+D 包构造入口 0x4F0130/0x4F0360 打印调用点与实参，
+    //   验证标题淡入 cloud 上传的 dbp=0x2c60 是否由这两个函数构造，并对照 a2/s6 与 [fp+8]（C-293/C-294）。
+    // TODO(remove): C-294 探针，跑机判定后删除。
+    static const bool s_bltPackProbe = []()
+    {
+        const char *v = std::getenv("PS2X_GS_BLTPACK_PROBE");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_bltPackProbe && (targetPc == 0x004F0130u || targetPc == 0x004F0360u))
+    {
+        static std::atomic<uint32_t> s_bltPackCount{0u};
+        const uint32_t n = s_bltPackCount.fetch_add(1u, std::memory_order_relaxed);
+        if (n < 5000u)
+        {
+            const uint32_t a0 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0));
+            const uint32_t a1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0));
+            const uint32_t a2 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[6], 0));
+            const uint32_t a3 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[7], 0));
+            const uint32_t t0 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[8], 0));
+            const uint32_t t1 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[9], 0));
+            const uint32_t s6 = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[22], 0));
+            const uint32_t fp = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[30], 0));
+            uint32_t fp8 = 0u;
+            const bool fpOk = (fp != 0u && fp < 0x02000000u && 0x0Cu <= 0x02000000u - fp);
+            if (fpOk)
+            {
+                std::memcpy(&fp8, rdram + fp + 8u, 4u);
+            }
+            const uint32_t dbp = (targetPc == 0x004F0130u) ? (a2 & 0x3FFFu) : (a3 & 0x3FFFu);
+            std::printf("[bltpack] n=%u f=%llu src=0x%08x target=0x%08x kind=%u a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x t0=0x%08x t1=0x%08x s6=0x%08x fp=0x%08x fp8=0x%08x dbp=0x%04x\n",
+                        n, static_cast<unsigned long long>(GSCpuBackend::PresentCount()),
+                        sourcePc, targetPc, static_cast<unsigned>(kind), a0, a1, a2, a3,
+                        t0, t1, s6, fp, fp8, dbp);
+            std::fflush(stdout);
+        }
+    }
     // [PROBE] PS2X_GS_UPDESC_PROBE=1：记录上传构造函数 0x4DBF40 入口实参与 a1 结构前 0x40 字节，
     //   并记录 0x4DD9E0（*(0x00962078)）与失败回退 0x4CEDA4（*(0x0096208C)）的间接调用目标/入参，
     //   用于把标题淡入 [upw] 的 dbp 与描述符字段及基址分配回调对齐（C-278/C-281/C-282）。

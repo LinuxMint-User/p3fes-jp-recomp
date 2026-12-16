@@ -1608,6 +1608,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                             return v != nullptr && v[0] == '1';
                         }();
                         static const uint8_t kCloudMarker[8] = {0x66u, 0x5du, 0x4cu, 0x4au, 0x62u, 0x56u, 0x4au, 0x49u};
+                        static const uint8_t kBitbltMarker[8] = {0x00u, 0x00u, 0x04u, 0x00u, 0x60u, 0x2cu, 0x04u, 0x00u};
                         const uint64_t bytes64 = static_cast<uint64_t>(qwCount) * 16ull;
                         uint32_t bytes = (bytes64 > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(bytes64);
                         const bool scratch = isScratchpad(srcAddr);
@@ -1651,6 +1652,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                                         const uint32_t guest = scratch ? (PS2_SCRATCHPAD_BASE + phys) : phys;
                                         std::printf("[upsrc] path3chain channel=0x%08x guest=0x%08x srcAddr=0x%08x size=%u off=%u n=%u\n",
                                                     channelBase, guest, srcAddr, chunk, static_cast<unsigned>(hit - chunkStart), n);
+                                        std::fflush(stdout);
+                                    }
+                                }
+                                // [PROBE] C-300：同一块内找 BITBLTBUF(DBP=0x2c60) 值，定位 GIF 头来源。
+                                const uint8_t *bitHit = std::search(chunkStart, chunkStart + chunk, kBitbltMarker, kBitbltMarker + 8u);
+                                if (bitHit != chunkStart + chunk)
+                                {
+                                    static std::atomic<uint32_t> s_bitbltCount{0u};
+                                    const uint32_t n = s_bitbltCount.fetch_add(1u, std::memory_order_relaxed);
+                                    if (n < 8u)
+                                    {
+                                        const uint32_t phys = src + static_cast<uint32_t>(bitHit - chunkStart);
+                                        const uint32_t guest = scratch ? (PS2_SCRATCHPAD_BASE + phys) : phys;
+                                        std::printf("[upsrc] bitblt channel=0x%08x guest=0x%08x srcAddr=0x%08x size=%u off=%u n=%u\n",
+                                                    channelBase, guest, srcAddr, chunk, static_cast<unsigned>(bitHit - chunkStart), n);
                                         std::fflush(stdout);
                                     }
                                 }

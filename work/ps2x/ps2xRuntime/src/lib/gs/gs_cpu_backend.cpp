@@ -4075,11 +4075,12 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
                 for (uint32_t i = 0u; i < 8u; ++i)
                     before = (before << 8u) | m_vram[(dst + i) & (GSMem::MEMORY_SIZE - 1u)];
                 std::printf("[upw] f=%llu seq=%llu dbp=0x%04x dst=0x%06x dpsm=0x%02x dbw=%u rrw=%u rrh=%u dsax=%u dsay=%u bytes=%u "
-                            "src0=%016llx vram_before=%016llx\n",
+                            "dptr=0x%016llx src0=%016llx vram_before=%016llx\n",
                             (unsigned long long)GsPresentCount(),
                             (unsigned long long)GsFramePrimIndex(),
                             dbp, dst, dpsm, dbw, rrw, m_transfer.trxreg.rrh,
                             m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, sizeBytes,
+                            (unsigned long long)(uintptr_t)data,
                             (unsigned long long)sig, (unsigned long long)before);
                 std::fflush(stdout);
                 if (dst == 0x2C6000u && sizeBytes == 0x40000u)

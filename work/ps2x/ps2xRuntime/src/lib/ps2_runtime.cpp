@@ -1834,9 +1834,10 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             {
                 std::memcpy(&fmt, rdram + s4 + 0x20u, 4u);
             }
-            std::printf("[uptrace] n=%u f=%llu src=0x%08x target=0x%08x kind=%u a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x s4=0x%08x fmt=%02x,%02x,%02x,%02x\n",
+            std::printf("[uptrace] n=%u f=%llu src=0x%08x target=0x%08x kind=%u a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x s4=0x%08x h0=0x%016llx fmt=%02x,%02x,%02x,%02x\n",
                         n, static_cast<unsigned long long>(GSCpuBackend::PresentCount()),
                         sourcePc, targetPc, static_cast<unsigned>(kind), a0, a1, a2, a3, s4,
+                        (a0 < 0x02000000u) ? static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(rdram + a0)) : 0ull,
                         fmtOk ? (fmt & 0xFFu) : 0u, fmtOk ? ((fmt >> 8) & 0xFFu) : 0u,
                         fmtOk ? ((fmt >> 16) & 0xFFu) : 0u, fmtOk ? ((fmt >> 24) & 0xFFu) : 0u);
             std::fflush(stdout);

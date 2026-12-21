@@ -1,5 +1,8 @@
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 GifArbiter::GifArbiter(ProcessPacketFn processFn)
@@ -52,11 +55,29 @@ void GifArbiter::drain()
                          return pathPriority(a.pathId) < pathPriority(b.pathId);
                      });
 
+    // [PROBE] PS2X_GS_UPSRC_PROBE=1：C-345 drain 记录的 pkt.data 基址是 GS 实际读取的 host 指针；
+    // submitGifPacket 的 host 是链组装缓冲，二者因 submit 的 memcpy 不同。TODO(remove)。
+    static const bool s_upSrcProbe = []()
+    {
+        const char *v = std::getenv("PS2X_GS_UPSRC_PROBE");
+        return v != nullptr && v[0] == '1';
+    }();
     for (size_t i = 0; i < m_queue.size(); ++i)
     {
         auto &pkt = m_queue[i];
         if (!pkt.data.empty())
         {
+            if (s_upSrcProbe)
+            {
+                static std::atomic<uint32_t> s_arbCount{0u};
+                if (s_arbCount.fetch_add(1u, std::memory_order_relaxed) < 32u)
+                {
+                    std::printf("[upsrc] arbiter pkt=0x%016llx size=%u\n",
+                                (unsigned long long)(uintptr_t)pkt.data.data(),
+                                static_cast<unsigned>(pkt.data.size()));
+                    std::fflush(stdout);
+                }
+            }
             m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));
         }
     }

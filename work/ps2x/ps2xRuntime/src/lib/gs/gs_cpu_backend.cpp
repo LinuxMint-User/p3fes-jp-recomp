@@ -4098,6 +4098,36 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
         }
     }
 
+    // [PROBE] PS2X_GS_RAWDATA=1：C-364 导出云图 0x2c60 与 5 个小层上传的源数据，供离线 GS 布局合成。
+    // TODO(remove): C-364 一次性探针，判定后删除。
+    {
+        static const bool s_rawData = []()
+        {
+            const char *v = std::getenv("PS2X_GS_RAWDATA");
+            return v != nullptr && v[0] == '1';
+        }();
+        if (s_rawData)
+        {
+            const bool target = (dbp == 0x2C00u) || (dbp == 0x2C60u) || (dbp == 0x2C80u) ||
+                                (dbp == 0x2CA0u) || (dbp == 0x2D40u) || (dbp == 0x2D60u) ||
+                                (dbp == 0x2D80u) || (dbp == 0x2E80u) || (dbp == 0x2EA0u) ||
+                                (dbp == 0x2F20u);
+            if (target)
+            {
+                char path[128];
+                std::snprintf(path, sizeof(path), "/tmp/ps2x_raw_%04x_%u.bin", dbp, sizeBytes);
+                if (FILE *fp = std::fopen(path, "wb"))
+                {
+                    std::fwrite(data, 1u, sizeBytes, fp);
+                    std::fclose(fp);
+                }
+                std::printf("[rawdata] f=%llu dbp=0x%04x bytes=%u path=%s\n",
+                            (unsigned long long)GsPresentCount(), dbp, sizeBytes, path);
+                std::fflush(stdout);
+            }
+        }
+    }
+
     // [PROBE] PS2X_GS_TRXALL=1：记录所有图片传输的格式/地址，用来确认某类 PSM（如 T8）的上传到底有没有发生。
     {
         static const bool s_allProbe = []

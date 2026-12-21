@@ -67,15 +67,19 @@ void GifArbiter::drain()
         auto &pkt = m_queue[i];
         if (!pkt.data.empty())
         {
-            if (s_upSrcProbe)
+            if (s_upSrcProbe && pkt.data.size() >= 8u)
             {
-                static std::atomic<uint32_t> s_arbCount{0u};
-                if (s_arbCount.fetch_add(1u, std::memory_order_relaxed) < 32u)
+                static const uint8_t kCloudMarker[8] = {0x66u, 0x5du, 0x4cu, 0x4au, 0x62u, 0x56u, 0x4au, 0x49u};
+                if (std::search(pkt.data.begin(), pkt.data.end(), kCloudMarker, kCloudMarker + 8u) != pkt.data.end())
                 {
-                    std::printf("[upsrc] arbiter pkt=0x%016llx size=%u\n",
-                                (unsigned long long)(uintptr_t)pkt.data.data(),
-                                static_cast<unsigned>(pkt.data.size()));
-                    std::fflush(stdout);
+                    static std::atomic<uint32_t> s_arbCount{0u};
+                    if (s_arbCount.fetch_add(1u, std::memory_order_relaxed) < 64u)
+                    {
+                        std::printf("[upsrc] arbiter pkt=0x%016llx size=%u\n",
+                                    (unsigned long long)(uintptr_t)pkt.data.data(),
+                                    static_cast<unsigned>(pkt.data.size()));
+                        std::fflush(stdout);
+                    }
                 }
             }
             m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));

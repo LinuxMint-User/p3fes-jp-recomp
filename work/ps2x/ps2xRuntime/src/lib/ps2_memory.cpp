@@ -1599,6 +1599,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
                     const int kMaxChainTags = 4096;
                     std::vector<uint8_t> chainBuf;
+                    // [PROBE] C-345：本链是否含 cloud marker；链日志只在含 cloud 的链上打印，避免上限被早期链耗尽。
+                    bool chainHasCloud = false;
 
                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                     {
@@ -1644,6 +1646,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                                 const uint8_t *hit = std::search(chunkStart, chunkStart + chunk, kCloudMarker, kCloudMarker + 8u);
                                 if (hit != chunkStart + chunk)
                                 {
+                                    chainHasCloud = true;
                                     static std::atomic<uint32_t> s_chainCount{0u};
                                     const uint32_t n = s_chainCount.fetch_add(1u, std::memory_order_relaxed);
                                     if (n < 8u)
@@ -1671,11 +1674,11 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                                     }
                                 }
                             }
-                            if (s_upSrcProbe)
+                            if (s_upSrcProbe && chainHasCloud)
                             {
                                 static std::atomic<uint32_t> s_segCount{0u};
                                 const uint32_t segN = s_segCount.fetch_add(1u, std::memory_order_relaxed);
-                                if (segN < 64u)
+                                if (segN < 4096u)
                                 {
                                     const uint32_t guest = scratch ? (PS2_SCRATCHPAD_BASE + src) : src;
                                     const uint32_t chainOff = static_cast<uint32_t>(chainBuf.size());

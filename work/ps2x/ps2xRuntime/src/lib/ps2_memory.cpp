@@ -1671,6 +1671,19 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                                     }
                                 }
                             }
+                            if (s_upSrcProbe)
+                            {
+                                static std::atomic<uint32_t> s_segCount{0u};
+                                const uint32_t segN = s_segCount.fetch_add(1u, std::memory_order_relaxed);
+                                if (segN < 64u)
+                                {
+                                    const uint32_t guest = scratch ? (PS2_SCRATCHPAD_BASE + src) : src;
+                                    const uint32_t chainOff = static_cast<uint32_t>(chainBuf.size());
+                                    std::printf("[upsrc] seg channel=0x%08x srcAddr=0x%08x guest=0x%08x chainOff=%u len=%u n=%u\n",
+                                                channelBase, srcAddr, guest, chainOff, chunk, segN);
+                                    std::fflush(stdout);
+                                }
+                            }
                             chainBuf.insert(chainBuf.end(), base2 + src, base2 + src + chunk);
                             bytes -= chunk;
                             src += chunk;
@@ -2334,8 +2347,9 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
             const uint32_t n = s_count.fetch_add(1u, std::memory_order_relaxed);
             if (n < 8u)
             {
-                std::printf("[upsrc] path=%u base=0x%08x size=%u off=%u n=%u\n",
-                            static_cast<unsigned>(pathId), guestBase, sizeBytes,
+                std::printf("[upsrc] path=%u base=0x%08x host=0x%016llx size=%u off=%u n=%u\n",
+                            static_cast<unsigned>(pathId), guestBase,
+                            (unsigned long long)(uintptr_t)data, sizeBytes,
                             static_cast<unsigned>(hit - data), n);
                 std::fflush(stdout);
             }

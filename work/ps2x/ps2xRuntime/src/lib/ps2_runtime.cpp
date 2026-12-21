@@ -1572,9 +1572,10 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         const uint32_t idx = g_ps2xCallRingIdx.fetch_add(1u, std::memory_order_relaxed);
         g_ps2xCallRing[idx & (kPs2xGuestCallRingSize - 1u)] = Ps2xCallRingEnt{targetPc, sourcePc, static_cast<uint32_t>(kind)};
     }
-    // [PROBE] C-303/C-308/C-315/C-334：PS2X_GS_CALLRING_AT=<targetPc> 命中时 dump 4096 调用环（需 UPWATCH 非空；上限 C-334 由 8 提到 32）；
+    // [PROBE] C-303/C-308/C-315/C-334/C-350：PS2X_GS_CALLRING_AT=<targetPc> 命中时 dump 4096 调用环（需 UPWATCH 非空；上限 C-334 由 8 提到 32，C-350 提到 64）；
+    //   C-350 只记录 6 个目标 a0（真云图 0x136dd48、5 个 artifact 描述符、0xC3BB28），避免早期 C3 重复耗尽记录；
     //   可选 PS2X_GS_CALLRING_DUMP=1 时另 dump target 的 a0 起 0x200 字节（C-315 抓 0x4F05F0 源记录）。
-    // TODO(remove): C-303/C-308/C-315 一次性探针，判定后删除。
+    // TODO(remove): C-303/C-308/C-315/C-350 一次性探针，判定后删除。
     static const uint32_t s_callRingAt = []()
     {
         const char *v = std::getenv("PS2X_GS_CALLRING_AT");
@@ -1582,13 +1583,18 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     }();
     if (s_callRing && s_callRingAt != 0u && targetPc == s_callRingAt)
     {
-        static std::atomic<uint32_t> s_callRingAtHits{0u};
-        if (s_callRingAtHits.fetch_add(1u, std::memory_order_relaxed) < 32u)
+        const uint32_t a0 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0)) : 0u;
+        const bool s_callRingWanted = (a0 == 0x0136DD48u) || (a0 == 0x0136D4D8u) ||
+                                      (a0 == 0x0136D8C8u) || (a0 == 0x0136D838u) ||
+                                      (a0 == 0x0136D568u) || (a0 == 0x00C3BB28u);
+        if (s_callRingWanted)
         {
-            const uint32_t a0 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[4], 0)) : 0u;
-            const uint32_t a1 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0)) : 0u;
-            std::printf("[callringat] target=0x%08x src=0x%08x kind=%u a0=0x%08x a1=0x%08x\n",
-                        targetPc, sourcePc, static_cast<uint32_t>(kind), a0, a1);
+            static std::atomic<uint32_t> s_callRingAtHits{0u};
+            if (s_callRingAtHits.fetch_add(1u, std::memory_order_relaxed) < 64u)
+            {
+                const uint32_t a1 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0)) : 0u;
+                std::printf("[callringat] target=0x%08x src=0x%08x kind=%u a0=0x%08x a1=0x%08x\n",
+                            targetPc, sourcePc, static_cast<uint32_t>(kind), a0, a1);
             static const bool s_callRingDump = []()
             {
                 const char *v = std::getenv("PS2X_GS_CALLRING_DUMP");
@@ -1608,6 +1614,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
             }
             std::fflush(stdout);
             ps2x_dump_guest_call_ring();
+        }
         }
     }
     // [PROBE] PS2X_GS_TEX0PROBE=1：记录淡入层贴图路径上的调用边（源 pc → 目标 pc 与实参），用于定位

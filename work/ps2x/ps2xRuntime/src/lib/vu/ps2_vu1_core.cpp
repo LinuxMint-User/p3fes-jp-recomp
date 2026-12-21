@@ -1205,8 +1205,9 @@ void VU1Interpreter::finishXgkick()
             const uint32_t n = s_count.fetch_add(1u, std::memory_order_relaxed);
             if (n < 8u)
             {
-                std::printf("[upsrc] path=vu1 size=%u off=%u srcAddr=0x%x n=%u\n",
-                            m_xgkick.totalBytes, static_cast<unsigned>(hit - begin),
+                std::printf("[upsrc] path=vu1 size=%u pkt=0x%016llx off=%u srcAddr=0x%x n=%u\n",
+                            m_xgkick.totalBytes, (unsigned long long)(uintptr_t)begin,
+                            static_cast<unsigned>(hit - begin),
                             m_xgkick.sourceAddress, n);
                 std::fflush(stdout);
             }

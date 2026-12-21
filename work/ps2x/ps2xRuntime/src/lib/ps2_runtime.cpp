@@ -1613,7 +1613,13 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                 }
             }
             std::fflush(stdout);
-            ps2x_dump_guest_call_ring();
+            static const bool s_callRingRing = []()
+            {
+                const char *v = std::getenv("PS2X_GS_CALLRING_RING");
+                return v != nullptr && v[0] == '1';
+            }();
+            if (s_callRingRing)
+                ps2x_dump_guest_call_ring();
         }
         }
     }

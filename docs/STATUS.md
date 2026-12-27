@@ -1,6 +1,6 @@
 # 当前状态
 
-> 最后更新：2026-12-27 20:47 CST（改本页前用 `date` 核对）。
+> 最后更新：2026-12-27 20:49 CST（改本页前用 `date` 核对）。
 > 现行结论以 `docs/DECISIONS.md` 的 `active` 行为准；本页只做索引，不写历史。
 > 记录方式见 `docs/RECORDING.md`。
 
@@ -23,7 +23,7 @@
 ## 当前分支（2026-12-27 20:42）
 
 - **标题主线（pinned，未关闭）**：结论固定在 C-386/C-390/C-392/C-395/C-396/C-398。PS2 GS dump：cloud draw p582-583 先、5 层上传 p730+ 后；port 反向；5 层 alpha=0 两边一致；ELF 标题链 9 函数逐字节相同；GifArbiter 与 VIF1/DMA 均排除；两条链同主线程 id=1。**下一步：同主线程 title scene 调用/数据顺序**，为什么 5 层先于 cloud draw。
-- **调度器支线（active，C-397–C-405）**：用户要求修 EeScheduler；协作式是正确语义，现为默认（`PS2X_EE_COOP_SCHED=0` 仅紧急回退）；C-399 协作式默认启动黑屏（C-400），C-401 查启动忙等 0x102340 无 HLE syscall，C-403/C-404 确认 IRQ invocation 已送达；**下一步：更深层 0x54xxxx syscall / `0x7E2304`/`0x7E8F00` 数据写者、id=3/5/6 阻塞点**。本条是支线，不替代标题主线。
+- **调度器支线（active，C-397–C-406）**：用户要求修 EeScheduler；协作式是正确语义，现为默认（`PS2X_EE_COOP_SCHED=0` 仅紧急回退）；C-399 协作式默认启动黑屏（C-400），C-401 查启动忙等 0x102340 无 HLE syscall，C-403/C-404 确认 IRQ invocation 已送达；C-406 深层子代理无结论，已拆两路重派。**下一步：0x54xxxx 的 HLE syscall/阻塞点、`0x7E2304`/`0x7E8F00` 写者**。本条是支线，不替代标题主线。
 
 ## 当前主线（标题淡入画面 + 3D 内移动/相机/碰撞）
 

@@ -41,7 +41,7 @@
 | `PS2X_GS_RAWDATA` | `1` 时导出云图 `0x2c60` 与 5 个小层（10 个目标 DBP）的上传源数据到 `/tmp/ps2x_raw_<dbp>_<size>.bin`，并打 `[rawdata]`；C-364 离线 GS 布局合成用 | `gs/gs_cpu_backend.cpp`；C-364，默认关，TODO(remove) |
 | `PS2X_GS_PCSX2_TEXINV` | `1` 时 `UploadImageBytes` 改为只失效与上传页范围重叠的已解码纹理（整条目；PCSX2 风格 A/B，非最终修法） | `gs/gs_cpu_backend.cpp`；C-383，默认关 |
 | `PS2X_GS_GIFORDER` | `1` 时 `GifArbiter::submit/drain` 打 `[giford] sub/drn`，含顺序号、path、p2hl、p3img、size、tag；判读层2是否重排 | `gs/ps2_gif_arbiter.cpp`；C-387，默认关 |
-| `PS2X_EE_COOP_SCHED` | 默认 `1`：按 PS2 EE 协作式语义关闭同优先级时间片轮转；`0` 回退旧时间片（A/B） | `Kernel/EeScheduler.cpp`；C-399，默认开 |
+| `PS2X_EE_COOP_SCHED` | `1` 时按 PS2 EE 协作式语义关闭同优先级时间片轮转；默认 `0` 用旧时间片（C-400 证明默认开启动黑屏） | `Kernel/EeScheduler.cpp`；C-399/C-400，默认关 |
 | `PS2X_GS_DISPLAY_DUMP_EVERY`（及 `_FROM` `_LIMIT`） | 定期显示帧 PNG 导出 | `gs/gs_gpu_backend.cpp` |
 | `PS2X_GS_FBHASH` / `PS2X_GS_PAGEHASH` | 帧缓冲/页面哈希日志 | `gs/gs_gpu_backend.cpp` |
 | `PS2X_GS_VRAMDUMP_EVERY` / `PS2X_GS_VRAM_DUMP` / `PS2X_GS_FRAME_DUMP` | 4MB VRAM / 帧缓冲 dump | `gs/gs_cpu_backend.cpp` |

@@ -581,12 +581,12 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         return false;
     }
 
-    // [A/B] C-399：PS2 EE 内核是协作式、绝对优先级，只在 syscall/事件时重调度，
-    // 不用定时器抢占同优先级线程。默认按 PS2 行为；PS2X_EE_COOP_SCHED=0 可回退旧时间片。
+    // [A/B] C-399/C-400：PS2 EE 内核是协作式、绝对优先级；但 port 启动路径仍依赖
+    // 时间片切换，默认开启会黑屏（C-400）。因此默认关闭，仅在 PS2X_EE_COOP_SCHED=1 时实验。
     static const bool s_coopSched = []()
     {
         const char *v = std::getenv("PS2X_EE_COOP_SCHED");
-        return v == nullptr || v[0] != '0';
+        return v != nullptr && v[0] == '1';
     }();
     if (s_coopSched)
     {

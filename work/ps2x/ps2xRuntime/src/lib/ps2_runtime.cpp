@@ -1595,6 +1595,32 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                 const uint32_t a1 = (ctx != nullptr) ? static_cast<uint32_t>(_mm_extract_epi32(ctx->r[5], 0)) : 0u;
                 std::printf("[callringat] target=0x%08x src=0x%08x kind=%u a0=0x%08x a1=0x%08x\n",
                             targetPc, sourcePc, static_cast<uint32_t>(kind), a0, a1);
+                if (targetPc == 0x004F0ED0u)
+                {
+                    // C-377 只读：0x4F0ED0 入口时的分配器全局与当前表项，判定 5 层 0x2c00 走链项还是回绕。
+                    auto rd32 = [&](uint32_t addr) -> uint32_t
+                    {
+                        if (addr > 0x02000000u - 4u)
+                            return 0u;
+                        return static_cast<uint32_t>(rdram[addr]) |
+                               (static_cast<uint32_t>(rdram[addr + 1u]) << 8u) |
+                               (static_cast<uint32_t>(rdram[addr + 2u]) << 16u) |
+                               (static_cast<uint32_t>(rdram[addr + 3u]) << 24u);
+                    };
+                    const uint32_t idx = rd32(0x00780CC4u);
+                    const uint32_t cd8 = rd32(0x00780CD8u);
+                    const uint32_t cdc = rd32(0x00780CDCu);
+                    const uint32_t tbl = rd32(0x00780CD4u);
+                    const uint32_t ent = (tbl + 12u * idx) & 0x01FFFFFFu;
+                    const uint32_t entBase = rd32(ent + 4u);
+                    const uint32_t entSize = rd32(ent + 8u);
+                    const uint32_t chainEnd = entBase + entSize;
+                    const uint32_t wrapEnd = cd8 + cdc;
+                    std::printf("[dbpalloc] src=0x%08x a0=0x%08x a1=0x%08x idx=0x%08x cd8=0x%08x cdc=0x%08x "
+                                "tbl=0x%08x entBase=0x%08x entSize=0x%08x chainEnd=0x%08x wrapEnd=0x%08x\n",
+                                sourcePc, a0, a1, idx, cd8, cdc, tbl, entBase, entSize, chainEnd, wrapEnd);
+                    std::fflush(stdout);
+                }
             static const bool s_callRingDump = []()
             {
                 const char *v = std::getenv("PS2X_GS_CALLRING_DUMP");

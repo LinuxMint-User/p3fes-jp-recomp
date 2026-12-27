@@ -581,12 +581,12 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         return false;
     }
 
-    // [A/B] C-399/C-400：PS2 EE 内核是协作式、绝对优先级；但 port 启动路径仍依赖
-    // 时间片切换，默认开启会黑屏（C-400）。因此默认关闭，仅在 PS2X_EE_COOP_SCHED=1 时实验。
+    // C-405：PS2 EE 内核是协作式、绝对优先级；协作式是正确路径，保持默认。
+    // 启动黑屏（C-400/C-404）是 port 缺的让出点，继续修；PS2X_EE_COOP_SCHED=0 仅作紧急回退。
     static const bool s_coopSched = []()
     {
         const char *v = std::getenv("PS2X_EE_COOP_SCHED");
-        return v != nullptr && v[0] == '1';
+        return v == nullptr || v[0] != '0';
     }();
     if (s_coopSched)
     {

@@ -4007,7 +4007,23 @@ void GSCpuBackend::UploadImageBytes(const uint8_t *data, uint32_t sizeBytes)
         return;
     }
     m_transferBytesReceived += sizeBytes;
-    InvalidateDecodedTextures();
+    // [A/B] C-383：默认全清；PS2X_GS_PCSX2_TEXINV=1 时改为只失效与本次上传页范围重叠的
+    // 已解码纹理（整条目；先验证"多清"是否为标题顶部错误的原因，不是最终修法）。
+    static const bool s_pcsx2TexInv = []
+    {
+        const char *v = std::getenv("PS2X_GS_PCSX2_TEXINV");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_pcsx2TexInv)
+    {
+        const uint32_t firstPage = m_transfer.bitbltbuf.dbp / 32u;
+        const uint32_t pages = (sizeBytes + 8191u) / 8192u;
+        InvalidateDecodedTexturesOverlapping(firstPage, firstPage + pages);
+    }
+    else
+    {
+        InvalidateDecodedTextures();
+    }
     if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)
         return;
 

@@ -39,6 +39,7 @@
 | `PS2X_GS_PRIM3D` / `PS2X_GS_PRIM_BURST` | 3D 图元周期摘要 / 突发图元日志 | `gs/gs_gpu_backend.cpp` |
 | `PS2X_GS_3DTEXDUMP`（及 `_FROM` `_TBP`） | `/tmp/ps2x_3dtex_*.png` 3D 纹理导出 | `gs/gs_gpu_backend.cpp`；导出图必须用户亲眼确认 |
 | `PS2X_GS_RAWDATA` | `1` 时导出云图 `0x2c60` 与 5 个小层（10 个目标 DBP）的上传源数据到 `/tmp/ps2x_raw_<dbp>_<size>.bin`，并打 `[rawdata]`；C-364 离线 GS 布局合成用 | `gs/gs_cpu_backend.cpp`；C-364，默认关，TODO(remove) |
+| `PS2X_GS_PCSX2_TEXINV` | `1` 时 `UploadImageBytes` 改为只失效与上传页范围重叠的已解码纹理（整条目；PCSX2 风格 A/B，非最终修法） | `gs/gs_cpu_backend.cpp`；C-383，默认关 |
 | `PS2X_GS_DISPLAY_DUMP_EVERY`（及 `_FROM` `_LIMIT`） | 定期显示帧 PNG 导出 | `gs/gs_gpu_backend.cpp` |
 | `PS2X_GS_FBHASH` / `PS2X_GS_PAGEHASH` | 帧缓冲/页面哈希日志 | `gs/gs_gpu_backend.cpp` |
 | `PS2X_GS_VRAMDUMP_EVERY` / `PS2X_GS_VRAM_DUMP` / `PS2X_GS_FRAME_DUMP` | 4MB VRAM / 帧缓冲 dump | `gs/gs_cpu_backend.cpp` |

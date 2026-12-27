@@ -581,6 +581,19 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         return false;
     }
 
+    // [A/B] C-399：PS2 EE 内核是协作式、绝对优先级，只在 syscall/事件时重调度，
+    // 不用定时器抢占同优先级线程。默认按 PS2 行为；PS2X_EE_COOP_SCHED=0 可回退旧时间片。
+    static const bool s_coopSched = []()
+    {
+        const char *v = std::getenv("PS2X_EE_COOP_SCHED");
+        return v == nullptr || v[0] != '0';
+    }();
+    if (s_coopSched)
+    {
+        renewTimeSlice();
+        return false;
+    }
+
     const GuestThread *running = currentThread();
     if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
     {

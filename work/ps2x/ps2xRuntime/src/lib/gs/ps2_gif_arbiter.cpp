@@ -45,7 +45,7 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
     {
         static std::atomic<uint32_t> s_submitSeq{0u};
         const uint32_t seq = s_submitSeq.fetch_add(1u, std::memory_order_relaxed);
-        if (seq < 2048u)
+        if (seq < 8192u)
         {
             uint64_t lo = 0u, hi = 0u;
             if (sizeBytes >= 16u)

@@ -34,6 +34,32 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
     pkt.data.resize(sizeBytes);
     std::memcpy(pkt.data.data(), data, sizeBytes);
     m_queue.push_back(std::move(pkt));
+
+    // [A/B] C-387：记录 GIF packet 的 submit 顺序，与 drain 顺序对照；默认关。
+    static const bool s_orderProbe = []()
+    {
+        const char *v = std::getenv("PS2X_GS_GIFORDER");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (s_orderProbe)
+    {
+        static std::atomic<uint32_t> s_submitSeq{0u};
+        const uint32_t seq = s_submitSeq.fetch_add(1u, std::memory_order_relaxed);
+        if (seq < 2048u)
+        {
+            uint64_t lo = 0u, hi = 0u;
+            if (sizeBytes >= 16u)
+            {
+                std::memcpy(&lo, data, sizeof(lo));
+                std::memcpy(&hi, data + 8u, sizeof(hi));
+            }
+            std::printf("[giford] sub #%u path=%u p2hl=%u p3img=%u size=%u tag=%016llx/%016llx\n",
+                        (unsigned)seq, (unsigned)pkt.pathId, (unsigned)pkt.path2DirectHl,
+                        (unsigned)pkt.path3Image, (unsigned)sizeBytes,
+                        (unsigned long long)lo, (unsigned long long)hi);
+            std::fflush(stdout);
+        }
+    }
 }
 
 void GifArbiter::drain()
@@ -62,11 +88,32 @@ void GifArbiter::drain()
         const char *v = std::getenv("PS2X_GS_UPSRC_PROBE");
         return v != nullptr && v[0] == '1';
     }();
+    static const bool s_orderProbe = []()
+    {
+        const char *v = std::getenv("PS2X_GS_GIFORDER");
+        return v != nullptr && v[0] == '1';
+    }();
     for (size_t i = 0; i < m_queue.size(); ++i)
     {
         auto &pkt = m_queue[i];
         if (!pkt.data.empty())
         {
+            if (s_orderProbe)
+            {
+                static std::atomic<uint32_t> s_drainSeq{0u};
+                const uint32_t seq = s_drainSeq.fetch_add(1u, std::memory_order_relaxed);
+                uint64_t lo = 0u, hi = 0u;
+                if (pkt.data.size() >= 16u)
+                {
+                    std::memcpy(&lo, pkt.data.data(), sizeof(lo));
+                    std::memcpy(&hi, pkt.data.data() + 8u, sizeof(hi));
+                }
+                std::printf("[giford] drn #%u path=%u p2hl=%u p3img=%u size=%u tag=%016llx/%016llx\n",
+                            (unsigned)seq, (unsigned)pkt.pathId, (unsigned)pkt.path2DirectHl,
+                            (unsigned)pkt.path3Image, (unsigned)pkt.data.size(),
+                            (unsigned long long)lo, (unsigned long long)hi);
+                std::fflush(stdout);
+            }
             if (s_upSrcProbe && pkt.data.size() >= 8u)
             {
                 static const uint8_t kCloudMarker[8] = {0x66u, 0x5du, 0x4cu, 0x4au, 0x62u, 0x56u, 0x4au, 0x49u};

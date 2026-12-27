@@ -43,6 +43,7 @@
 | `ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp` | C-261/C-266 只读探针：`UploadImageBytes` 里 `PS2X_GS_UPLOG=1` 时打印 `[upl]`（present/size/sbp/sbw/spsm/dbp/dbw/dpsm/rrw/rrh/x/y/dir/totalPx）；C-266 起改为记录全部 `size>=262144` 上传（≤800 条），不再只盯 `dbp=0x2c60` | 已改，待用户重编跑机（TODO(remove)） |
 | `ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp` | C-364 只读探针 `PS2X_GS_RAWDATA=1`：对云图 0x2c60 与 5 个小层 10 个 DBP 把上传源数据写 `/tmp/ps2x_raw_<dbp>_<size>.bin`，打 `[rawdata]`；供离线 GS 布局合成；默认关，TODO(remove) | 已改，待用户增量重编跑机 |
 | `ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp` | C-383 A/B `PS2X_GS_PCSX2_TEXINV=1`：UploadImageBytes 不再全清，只按上传页范围重叠失效（整条目；PCSX2 风格，非最终修法）；默认全清 | 已改，待用户增量重编跑机 |
+| `ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp` | C-387 探针 `PS2X_GS_GIFORDER=1`：submit/drain 打 `[giford]` 顺序/path/p2hl/p3img/size/tag；默认关 | 已改，待用户增量重编跑机 |
 | `ps2xRuntime/src/lib/gs/gs_gpu_backend.cpp` | C-266 只读探针：`PS2X_GS_T8DUMP=<起始帧>` 时，对每个首次出现的整屏 T8 512×512 图元按真实路径 `SnapshotTexture` 解码导出 `/tmp/ps2x_t8dump_tbp<hex>_f<frame>.png`（≤16 张）并打印 `[t8dump]` | 已删除（2026-12-14，C-275） |
 | `ps2xRuntime/src/lib/ps2_runtime.cpp` | C-209/C-210 只读探针：`dispatchGuestBranch` 入口按 `targetPc` 计数地面/碰撞链（`0x1CEB00/0x317630/0x311380/0x31E170/0x1EDBA0/0x1EED30/0x1E9020`）、HBN 装载（`0x1E6E50/0x1E7430/0x1E7610`）、槽位注册（`0x317350/0x316FC0/0x316590/0x316E70/0x319870`）与 `0x317630` 内调（`0x31D8C0/0x31DCA0/0x31F4C0/0x3184B0/0x313390/0x314C30`），每 100 万次分发打印 `[hit]` 汇总 + 前几次 `upd4 mgr=`/`reg`/`hbnload` 参数（`PS2X_HIT_PROBE=1` 门控，只读）；C-211 追加 `reg350 unit/d8/d4/d6/uDC` 与 `regFC0 unit/mgr/uDC/mgr11C` 前几次打印 | 已删除（2026-12-14，C-275） |
 
